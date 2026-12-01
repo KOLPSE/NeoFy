@@ -15,17 +15,13 @@ for bin in "$librespot" "$sidecar"; do
     [ -x "$bin" ] || { echo "Falta $bin. Ejecuta tool/build_sidecars.sh primero." >&2; exit 1; }
 done
 
-echo "Actualizando yt-dlp (el descodificador de la via libre)..."
-bash ./tool/fetch_ytdlp.sh
-[ -x 'tool/ytdlp-build/bin/yt-dlp' ] || { echo "Falta tool/ytdlp-build/bin/yt-dlp" >&2; exit 1; }
-
 echo "Compilando la app..."
 flutter build linux --release
 
 bundle='build/linux/x64/release/bundle'
 [ -d "$bundle" ] || { echo "No aparece $bundle" >&2; exit 1; }
 
-for bin in librespot metadata-sidecar yt-dlp; do
+for bin in librespot metadata-sidecar; do
     [ -x "$bundle/$bin" ] || { echo "El bundle no trae $bin" >&2; exit 1; }
 done
 
@@ -37,6 +33,9 @@ mkdir -p dist
 nombre="NeoFy-$version-linux-x86_64"
 rm -rf "dist/$nombre" "dist/$nombre.tar.gz"
 cp -r "$bundle" "dist/$nombre"
+for obsoleto in yt-dlp lib/libmedia_kit_libs_linux_plugin.so lib/libdesktop_webview_window_plugin.so; do
+  rm -f -- "dist/$nombre/$obsoleto"
+done
 
 tar -czf "dist/$nombre.tar.gz" -C dist --owner=0 --group=0 "$nombre"
 

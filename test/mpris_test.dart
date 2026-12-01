@@ -75,7 +75,7 @@ void main() {
       expect(ruta.endsWith('/'), isFalse);
     });
 
-    test('un videoId de YouTube no deja una ruta invalida', () {
+    test('un identificador con guiones no deja una ruta invalida', () {
       final ruta = metadatosMpris(_track(id: 'dQw4w9WgX-Q'))['mpris:trackid'] as String;
       expect(ruta, '/xyz/neogex/neofy/track/dQw4w9WgX_Q');
       expect(RegExp(r'^(/[A-Za-z0-9_]+)+$').hasMatch(ruta), isTrue);

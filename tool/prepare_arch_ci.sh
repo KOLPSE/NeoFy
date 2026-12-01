@@ -9,8 +9,8 @@ fi
 
 packages=(
   clang cmake ninja pkgconf gcc git curl unzip zip xz file python rust \
-  gtk3 mpv mesa libepoxy libayatana-appindicator ayatana-ido webkit2gtk-4.1 \
-  libsecret libpulse openssl xorg-server-xvfb xorg-xauth dbus
+  gtk3 mesa libepoxy libayatana-appindicator ayatana-ido \
+  libpulse openssl xorg-server-xvfb xorg-xauth dbus
 )
 
 tools="$CI_PROJECT_DIR/.ci-tools"

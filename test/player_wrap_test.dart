@@ -134,6 +134,36 @@ void main() {
     addTearDown(player.dispose);
   });
 
+  test('una cuenta gratuita puede cargar su perfil sin activar Spotify Connect', () async {
+    player.state = _sonando();
+    player.ourDeviceId = 'dev';
+    player.aplicarPerfilSpotify({
+      'id': 'usuario',
+      'display_name': 'Mi cuenta',
+      'product': 'free',
+    });
+
+    player.start();
+    expect(await player.resolveDevice(), isFalse);
+    await player.ensurePausedAtStartup();
+    await player.playTrack('spotify:track:1');
+    await player.playContext('spotify:playlist:abc');
+    await player.playLista(['spotify:track:1']);
+    await player.togglePlay();
+    await player.next();
+    await player.seek(12000);
+    await player.setVolume(35);
+    await player.addToQueue('spotify:track:1');
+
+    expect(player.currentUserId, 'usuario');
+    expect(player.currentDisplayName, 'Mi cuenta');
+    expect(player.ourDeviceId, isNull);
+    expect(player.state.track, isNull);
+    expect(player.posicionActualMs, 0);
+    expect(api.llamadas, isEmpty);
+    expect(config.guardados, 0);
+  });
+
   group('Playback.fromJson y disallows', () {
     test('la última canción de la lista sale sin siguiente', () {
       final pb = Playback.fromJson({

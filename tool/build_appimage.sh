@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compila el bundle Linux (sidecars + yt-dlp + Flutter) y genera el AppImage x86_64.
+# Compila el bundle Linux (sidecars + Flutter) y genera el AppImage x86_64.
 set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,14 +18,11 @@ for bin in "$librespot" "$sidecar"; do
   [ -x "$bin" ] || { echo "Falta $bin tras compilar sidecars." >&2; exit 1; }
 done
 
-bash ./tool/fetch_ytdlp.sh
-[ -x 'tool/ytdlp-build/bin/yt-dlp' ] || { echo 'Falta tool/ytdlp-build/bin/yt-dlp' >&2; exit 1; }
-
 flutter pub get
 flutter build linux --release
 
 bundle='build/linux/x64/release/bundle'
-for bin in neofy librespot metadata-sidecar yt-dlp; do
+for bin in neofy librespot metadata-sidecar; do
   [ -x "$bundle/$bin" ] || { echo "El bundle no trae $bin" >&2; exit 1; }
 done
 
@@ -40,17 +37,16 @@ if [ ! -x "$appimagetool" ]; then
   chmod +x "$appimagetool"
 fi
 
-mpv="$(ldconfig -p | awk '/libmpv\.so\.2 / {path=$NF} END {print path}')"
-[ -n "$mpv" ] && [ -f "$mpv" ] || { echo 'Falta libmpv.so.2 para empaquetar AppImage' >&2; exit 1; }
-
 appdir="$PWD/dist/NeoFy.AppDir"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/lib" "$appdir/usr/share/icons/hicolor/256x256/apps"
 
 cp -a "$bundle/." "$appdir/"
+obsoletos=(yt-dlp lib/libmedia_kit_libs_linux_plugin.so lib/libdesktop_webview_window_plugin.so)
+for obsoleto in "${obsoletos[@]}"; do
+  rm -f -- "$appdir/$obsoleto"
+done
 cp LICENSE "$appdir/"
-cp -L "$mpv" "$appdir/usr/lib/libmpv.so.2"
-ln -s libmpv.so.2 "$appdir/usr/lib/libmpv.so"
 
 epoxy="$(ldconfig -p | awk '/libepoxy\.so\.0 / {path=$NF} END {print path}')"
 if [ -n "$epoxy" ] && [ -f "$epoxy" ]; then
@@ -71,7 +67,6 @@ cat > "$appdir/AppRun" <<'EOF'
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/lib:${LD_LIBRARY_PATH:-}"
-export LIBMPV_LIBRARY_PATH="$HERE/usr/lib/libmpv.so.2"
 export PATH="$HERE:${PATH:-}"
 exec "$HERE/neofy" "$@"
 EOF
@@ -94,13 +89,15 @@ trap 'rm -rf -- "$verificacion"' EXIT
   test -x "$app/neofy"
   test -x "$app/librespot"
   test -x "$app/metadata-sidecar"
-  "$app/yt-dlp" --version
+  for obsoleto in "${obsoletos[@]}"; do
+    test ! -e "$app/$obsoleto" || { echo "Componente obsoleto en el AppImage: $obsoleto" >&2; exit 1; }
+  done
   for f in data/icudtl.dat lib/libapp.so lib/libflutter_linux_gtk.so; do
     test -f "$app/$f" || { echo "Falta $f en el AppImage" >&2; exit 1; }
   done
   bibliotecas="$(LD_LIBRARY_PATH="$app/usr/lib:$app/lib" ldd \
     "$app/neofy" "$app/librespot" "$app/metadata-sidecar" \
-    "$app/usr/lib/libmpv.so.2" "$app/lib/"*.so)"
+    "$app/lib/"*.so)"
   if grep 'not found' <<< "$bibliotecas"; then
     echo 'Faltan bibliotecas para ejecutar AppImage.' >&2
     exit 1
@@ -113,7 +110,7 @@ trap 'rm -rf -- "$verificacion"' EXIT
       timeout --kill-after=5s 15s dbus-run-session -- \
       xvfb-run -a -s '-screen 0 1280x720x24' "$app/AppRun" \
       > arranque.log 2>&1 || estado=$?
-    if [ "$estado" -ne 124 ] || grep -qi 'sin libmpv' arranque.log; then
+    if [ "$estado" -ne 124 ]; then
       cat arranque.log >&2
       echo "Falló el arranque del AppImage (estado $estado)." >&2
       exit 1

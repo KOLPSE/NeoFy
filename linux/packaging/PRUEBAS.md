@@ -7,42 +7,9 @@ cada punto un ✅ o qué pasó exactamente, sobra.
 
 ## De dónde sacar el binario
 
-No hace falta instalar Flutter ni Rust. En la pestaña **Actions** del
-repositorio, workflow **Linux** → *Run workflow*; al terminar deja un artefacto
-`neofy-linux` con el tarball.
-
-Para las pruebas de los puntos 1 a 9 conviene usar **el tarball**, que se ejecuta
-sin instalar nada y se puede borrar de un tirón:
-
-```bash
-tar -xzf NeoFy-*-linux-x86_64.tar.gz
-cd NeoFy-*-linux-x86_64
-./neofy
-```
-
-El punto 10 es el paquete de Arch, que se monta con el PKGBUILD.
-
-> **Desde la 0.2.6 no hay `.deb` ni `.rpm`.** La única plataforma con paquete en
-> Linux es Arch. Estas pruebas, por tanto, **hay que hacerlas en Arch** (o en una
-> derivada); en otra distribución solo valdría el tarball, y el punto 10 no se
-> podría comprobar.
-
-Dependencias que tienen que estar (las declara el PKGBUILD, pero para probar el
-tarball suelto conviene comprobarlas):
-
-```bash
-sudo pacman -S --needed gtk3 libayatana-appindicator libpulse openssl \
-                        webkit2gtk-4.1 mpv
-```
-
-`python` ya **no** hace falta: desde la 0.2.5 yt-dlp va como binario autónomo,
-con su propio intérprete dentro.
-
-⚠️ **`mpv` (libmpv) no es opcional aunque tengas Premium y nunca uses la via libre**, y hasta la
-0.2.3 faltaba en el PKGBUILD. Se abre con `dlopen` al arrancar, antes de que
-haya ventana: sin ella, la app **abría y se cerraba sin decir nada**. Ahora
-sobrevive y Ajustes enseña qué instalar, pero sigue haciendo falta para que
-suene. Si ves ese mensaje, es que el paquete o el tarball se lo dejó: dilo.
+Descarga el AppImage x86_64 de la release de NeoFy o del job build:appimage
+de GitLab. Dale permiso de ejecución y ábrelo desde una sesión de escritorio.
+NeoFy usa GTK 3 y el sidecar de Spotify usa PulseAudio o su compatibilidad en PipeWire.
 
 Di también **qué escritorio usas** (KDE, GNOME, Hyprland…) y si es Wayland o
 X11: la mitad de los puntos de abajo dependen de eso.
@@ -153,38 +120,12 @@ Esto va por MPRIS, que sustituye al `RegisterHotKey` de Windows.
       la bajada será menor que en Windows. Eso es esperado; lo que importa es
       que las carátulas desaparezcan y el sidecar de metadatos se apague.
 
-## 10. El paquete
+## 10. El AppImage
 
-En Arch, con el PKGBUILD de este directorio en una carpeta vacía:
-
-```bash
-makepkg -si
-```
-
-O, si prefieres no compilar el paquete, instalando el `.pkg.tar.zst` que publica
-la release:
-
-```bash
-sudo pacman -U ./neofy-bin-*-x86_64.pkg.tar.zst
-```
-
-- [ ] ¿Instala sin quejarse? ¿Se resolvieron todas las dependencias solas?
-      **`mpv` es la que más importa**: si no la arrastra sola, la vía libre se queda
-      sin sonido y el paquete se publicó incompleto.
-- [ ] `which neofy` → `/usr/bin/neofy`, y lanzarlo desde ahí abre la app.
-- [ ] ¿Sale NeoFy en el menú de aplicaciones, **con su icono** y no con uno
-      genérico? (Si no aparece, cierra sesión y vuelve a entrar antes de darlo
-      por malo: las cachés del escritorio a veces tardan.)
-- [ ] Ánclalo a la barra de tareas y ábrelo: ¿la ventana se asocia al lanzador
-      (mismo icono, no una entrada duplicada)?
-- [ ] **La música tiene que sonar instalado igual que suelto.** Es el punto que
-      pilla si los sidecars no llegaron a `/opt/neofy`.
-- [ ] Desinstala: `sudo pacman -Rns neofy-bin`, `sudo apt remove neofy` o
-      `sudo dnf remove neofy`. ¿Limpio, sin ficheros huérfanos en `/opt/neofy`?
-- [ ] Tras desinstalar, `~/.config/neofy` **debe seguir ahí**: los tokens no se
-      borran, para que reinstalar no obligue a loguearse otra vez.
-
----
+- [ ] ¿Arranca desde una carpeta que no sea la del código?
+- [ ] ¿Reproduce una canción con Spotify Premium?
+- [ ] ¿Una cuenta gratuita puede consultar el catálogo y ve el aviso de Premium?
+- [ ] ¿Conserva preferencias y la sesión de Spotify al sustituir el AppImage?
 
 ## Si algo va mal
 

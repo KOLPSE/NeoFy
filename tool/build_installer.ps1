@@ -18,15 +18,9 @@ foreach ($f in @($librespot, $sidecar)) {
   if (-not (Test-Path $f)) { throw "No se encuentra $f" }
 }
 
-$ytdlp = "tool\ytdlp-build\bin\yt-dlp.exe"
-Paso "Actualizando yt-dlp (el descodificador de la via libre)"
-& powershell -ExecutionPolicy Bypass -File tool\fetch_ytdlp.ps1
-if ($LASTEXITCODE -ne 0) { throw "Falló la descarga de yt-dlp" }
-if (-not (Test-Path $ytdlp)) { throw "No se encuentra $ytdlp" }
-
 Paso "Compilando NeoFy"
 if (-not $NoCerrarProcesos) {
-  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar', 'yt-dlp')) {
+  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar')) {
     Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
   }
 }
@@ -76,8 +70,7 @@ $release = "build\windows\x64\runner\Release"
 Paso "Copiando los sidecars junto al ejecutable"
 Copy-Item $librespot $release -Force
 Copy-Item $sidecar   $release -Force
-Copy-Item $ytdlp     $release -Force
-foreach ($n in @('librespot.exe', 'metadata-sidecar.exe', 'yt-dlp.exe')) {
+foreach ($n in @('librespot.exe', 'metadata-sidecar.exe')) {
   if (-not (Test-Path (Join-Path $release $n))) { throw "No llegó $n al Release" }
 }
 Get-ChildItem $release -Filter *.exe | ForEach-Object {

@@ -1,4 +1,5 @@
 # Maintainer: KOLPSE <https://github.com/KOLPSE>
+# Receta histórica para el tarball publicado de la versión indicada.
 
 pkgname=neofy-bin
 _pkgname=neofy

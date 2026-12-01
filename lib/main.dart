@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
-import 'package:media_kit/media_kit.dart' hide Track;
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
@@ -25,8 +23,6 @@ import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
-import 'core/puente_yt.dart';
-import 'core/reproduccion_libre.dart';
 import 'core/resource_monitor.dart';
 import 'core/settings.dart';
 import 'core/smtc.dart';
@@ -35,9 +31,6 @@ import 'core/tema_store.dart';
 import 'core/traductor.dart';
 import 'core/ultima_reproduccion.dart';
 import 'core/updater.dart';
-import 'core/yt_auth.dart';
-import 'core/yt_music_api.dart';
-import 'core/yt_player.dart';
 import 'ui/atajos.dart';
 import 'ui/cristal.dart';
 import 'ui/login_screen.dart';
@@ -70,9 +63,8 @@ Future<bool> _acquireSingleInstance({VoidCallback? alMostrar}) async {
 
 VoidCallback? _onMostrarOtraInstancia;
 
-Future<void> main(List<String> args) async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (runWebViewTitleBarWidget(args)) return;
 
   if (!await _acquireSingleInstance(alMostrar: () => _onMostrarOtraInstancia?.call())) {
     exit(0);
@@ -147,9 +139,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     ..onCambioDeModo = _alCambiarDeModo
     ..onCambioDiscord = _alCambiarDiscord
     ..onCambioCanalActualizacion = _alCambiarCanalActualizacion
-    ..onCambioTransicion = (modo, segundos) {
-      _ytPlayer?.setCrossfadeConfig(YtPlayer.configurarTransicion(modo, segundos));
-    }
     ..onCambioIdioma = () {
       _traductor.refrescar();
     };
@@ -192,43 +181,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   late final Updater _updater = Updater(
     canalInicial: widget.config.canalActualizacion,
   );
-
-  static bool _mediaKitInicializado = false;
-  final YtAuth _ytAuth = YtAuth();
-  late final YtMusicApi _ytApi = YtMusicApi(_ytAuth);
-  YtPlayer? _ytPlayer;
-
-  YtPlayer _asegurarYtPlayer() {
-    final existente = _ytPlayer;
-    if (existente != null) return existente;
-    if (!_mediaKitInicializado) {
-      try {
-        MediaKit.ensureInitialized();
-      } catch (e) {
-        YtPlayer.libmpvDisponible = false;
-        debugPrint('[vía libre] sin libmpv, no se podrá reproducir por YouTube: $e');
-      }
-      _mediaKitInicializado = true;
-    }
-    final player = YtPlayer(
-      volumenInicial: widget.config.volumenNeoTube,
-      crossfadeConfig: YtPlayer.configurarTransicion(
-        _settings.modoTransicion,
-        _settings.crossfadeSegundos,
-      ),
-    );
-    player.alEmpezarAReproducir = _player.pause;
-    player.onVolumenFijado = (v) {
-      widget.config.volumenNeoTube = v;
-      unawaited(widget.config.save());
-    };
-    player.onSalto = (ms) {
-      _mpris.notificarSalto(ms * 1000);
-      _smtc.notificarSalto(ms);
-    };
-    _ytPlayer = player;
-    return player;
-  }
 
   late final MediaKeys _mediaKeys = MediaKeys(
     onPlayPause: () => _mandoDeFuera('playPause', _alternar),
@@ -349,9 +301,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _mediaKeys.stop();
     _player.removeListener(_avisarAlSistema);
     _player.onSalto = null;
-    _ytPlayer?.alEmpezarAReproducir = null;
-    _ytPlayer?.onVolumenFijado = null;
-    _ytPlayer?.onSalto = null;
     unawaited(_mpris.stop());
     unawaited(_smtc.stop());
     _audio.stop();
@@ -368,10 +317,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _updater.dispose();
     _librespot.dispose();
     _sidecar.dispose();
-    _ytPlayer?.dispose();
     _api.close();
     _auth.close();
-    _ytApi.close();
     super.dispose();
   }
 
@@ -398,16 +345,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         _player.state.track?.artMedium ?? _player.state.track?.artSmall;
     _mpris.notificarCambio();
     _smtc.notificarCambio();
-    if (_player.libre == null) {
-      _discordRpc.actualizarActividad(
-        track: _player.state.track,
-        sonando: _player.state.isPlaying,
-        progresoMs: _player.progressMs.value,
-        obtenerCola: _api.queue,
-      );
-    } else {
-      unawaited(_discordRpc.limpiar());
-    }
+    _discordRpc.actualizarActividad(
+      track: _player.state.track,
+      sonando: _player.state.isPlaying,
+      progresoMs: _player.progressMs.value,
+      obtenerCola: _api.queue,
+    );
   }
 
   Future<void> _boot() async {
@@ -415,9 +358,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (_auth.isLoggedIn) {
       await _startSession();
     }
-    unawaited(_ytAuth.loadStored().then((_) {
-      if (mounted) setState(() {});
-    }));
     if (mounted) setState(() => _booting = false);
   }
 
@@ -427,39 +367,32 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     final generacion = ++_generacionSesion;
     _player.aplicarPerfilSpotify(const {});
 
+    unawaited(_favoritos.cargar());
+    unawaited(_iniciarReproduccionSpotify(generacion));
+  }
+
+  Future<void> _iniciarReproduccionSpotify(int generacion) async {
+    try {
+      final perfil = await _api.me();
+      if (!mounted || generacion != _generacionSesion) return;
+      _player.aplicarPerfilSpotify(perfil);
+    } catch (_) {}
+
+    if (!mounted || generacion != _generacionSesion || !_player.isPremium) {
+      return;
+    }
     final ultima = await _memoria.cargar();
-    if (!mounted) return;
+    if (!mounted || generacion != _generacionSesion) return;
     if (ultima != null) _player.restaurar(ultima);
 
     await _librespot.start();
-
-    unawaited(_cargarCuenta(generacion));
-    unawaited(_favoritos.cargar());
+    if (!mounted || generacion != _generacionSesion) return;
     _player.start();
-    unawaited(_waitForDevice(generacion));
-  }
-
-  Future<void> _cargarCuenta(int generacion) async {
-    try {
-      final me = await _api.me();
-      if (!mounted || generacion != _generacionSesion) return;
-      _player.aplicarPerfilSpotify(me);
-
-      if (!_player.isPremium) {
-        _player.libre = ReproduccionLibre(
-          puente: PuenteYt(_ytApi),
-          ytPlayer: _asegurarYtPlayer(),
-          api: _api,
-          controller: _player,
-        );
-        _player.olvidarDispositivo();
-        await _librespot.stop();
-      }
-    } catch (_) {}
+    await _waitForDevice(generacion);
   }
 
   Future<void> _reiniciarAudio({bool porElUsuario = false, String motivo = '?'}) async {
-    if (!_sessionStarted || _reiniciandoAudio) return;
+    if (!_sessionStarted || _reiniciandoAudio || !_player.isPremium) return;
     debugPrint('Reiniciando el audio (motivo: $motivo)');
     final desde = DateTime.now().difference(_ultimoReinicioDeAudio);
     if (!porElUsuario && desde < const Duration(seconds: 20)) return;
@@ -543,13 +476,13 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     for (var i = 0; i < 15; i++) {
       if (!mounted ||
           generacion != _generacionSesion ||
-          _player.libre != null) {
+          !_player.isPremium) {
         return;
       }
       if (await _player.resolveDevice()) {
         if (!mounted ||
             generacion != _generacionSesion ||
-            _player.libre != null) {
+            !_player.isPremium) {
           return;
         }
         await _player.ensurePausedAtStartup();
@@ -777,7 +710,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         auth: _auth,
         config: widget.config,
         onLoggedIn: _onLoggedIn,
-        ytAuth: _ytAuth,
       );
     }
     return AtajosDeReproduccion(
@@ -803,18 +735,10 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         librespot: _librespot,
         sidecar: _sidecar,
         onReauth: _reauth,
-        ytAuth: _ytAuth,
         onLogout: () async {
           ++_generacionSesion;
           await _sidecar.stop();
           await _librespot.stop();
-          _player.libre?.dispose();
-          _player.libre = null;
-          _ytPlayer?.alEmpezarAReproducir = null;
-          _ytPlayer?.onVolumenFijado = null;
-          _ytPlayer?.onSalto = null;
-          _ytPlayer?.dispose();
-          _ytPlayer = null;
           _player.olvidarDispositivo();
           await _auth.logout();
           _favoritos.limpiar();

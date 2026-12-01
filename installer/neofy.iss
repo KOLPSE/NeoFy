@@ -39,7 +39,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startup"; Description: "Iniciar NeoFy al encender el equipo"; GroupDescription: "Inicio"; Flags: unchecked
 
 [Files]
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "yt-dlp.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll,desktop_webview_window_plugin.dll,Webview2Loader.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+Type: files; Name: "{app}\yt-dlp.exe"
+Type: files; Name: "{app}\libmpv-2.dll"
+Type: files; Name: "{app}\media_kit_libs_windows_audio_plugin.dll"
+Type: files; Name: "{app}\desktop_webview_window_plugin.dll"
+Type: files; Name: "{app}\Webview2Loader.dll"
 
 [Icons]
 Name: "{group}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"

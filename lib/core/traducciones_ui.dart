@@ -227,14 +227,6 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Set this exact Redirect URI: 127.0.0.1.',
     'Copia el Client ID de tu app y pégalo aquí.':
         'Copy your app’s Client ID and paste it here.',
-    '¿Sin Premium?': 'No Premium?',
-    'Esperando el login…': 'Waiting for login…',
-    'Volver a conectar YouTube Music': 'Reconnect YouTube Music',
-    'Conectar YouTube Music': 'Connect YouTube Music',
-    'YouTube Music está conectado. Si tu cuenta de Spotify no es Premium, la música sonará desde aquí.':
-        'YouTube Music is connected. If your Spotify account isn’t Premium, playback will stream from here.',
-    'La API de Spotify exige Premium para controlar la reproducción. Si tu cuenta es gratuita, conecta tu cuenta de YouTube Music para escuchar tu música en NeoFy.':
-        'Spotify’s API requires Premium for playback control. If you have a free account, connect YouTube Music to listen in NeoFy.',
     'Falta un permiso para la portada': 'Missing permission for Home',
     'Hace falta un permiso más': 'One more permission is needed',
     'Para ver tus canciones guardadas necesitas dar el permiso «user-library-read».\n\nSolo tienes que volver a iniciar sesión en Spotify. No perderás nada.':
@@ -257,25 +249,9 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Actualizar': 'Update',
     'Instalar': 'Install',
     'Reiniciar': 'Restart',
+    'La reproducción en NeoFy requiere Spotify Premium.':
+        'Playback in NeoFy requires Spotify Premium.',
     'Mostrar todos': 'Show all',
-
-    // Transiciones
-    'Transiciones': 'Transitions',
-    'Transiciones entre canciones': 'Track transitions',
-    'Disponible en la reproducción libre mediante YouTube.':
-        'Available in free playback through YouTube.',
-    'Si no hay análisis de audio, se aplica el desfase configurado.':
-        'Uses the configured crossfade duration when audio analysis is unavailable.',
-    'Desactivado': 'Off',
-    'Crossfade': 'Crossfade',
-    'AutoMix': 'AutoMix',
-    'Duración del desfase': 'Crossfade duration',
-    'Reproduce las pistas una tras otra sin solapamiento.':
-        'Plays tracks one after another with no overlap.',
-    'Desfase simple (crossfade) entre la pista saliente y la entrante.':
-        'Simple crossfade between the outgoing and incoming track.',
-    'Transición inteligente estilo DJ (AutoMix) con mezcla armónica y de ritmo.':
-        'DJ-style smart transition (AutoMix) with beat and harmonic matching.',
     'Mostrar menos': 'Show less',
   },
   'fr': {

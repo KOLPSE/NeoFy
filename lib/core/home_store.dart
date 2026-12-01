@@ -37,8 +37,6 @@ class HomeStore extends ChangeNotifier {
     notifyListeners();
     try {
       // Spotify a veces contesta [] en short_term y sí rellena medium/long.
-      // recently-played puede venir vacío si solo se escucha por la vía libre
-      // (YouTube), que no escribe el historial de Spotify.
       final res = await Future.wait([
         api.recentlyPlayed(limit: 20),
         _topConRespaldo((r, n) => api.topTracks(timeRange: r, limit: n)),

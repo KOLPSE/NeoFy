@@ -24,10 +24,8 @@ import '../core/temas.dart';
 import '../core/temporizador_apagado.dart';
 import '../core/updater.dart';
 import '../core/spotify_api.dart';
-import '../core/yt_auth.dart';
 import 'album_screen.dart';
 import 'art_image.dart';
-import 'conectar_youtube.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
 import 'movimiento.dart';
@@ -39,7 +37,6 @@ import 'now_playing_bar.dart';
 import 'idioma_dialog.dart';
 import 'settings_dialog.dart';
 import 'temas_dialog.dart';
-import 'transiciones_ajustes.dart';
 import 'playlist_screen.dart';
 import 'podcast_screen.dart';
 import 'queue_screen.dart';
@@ -111,7 +108,6 @@ class AppShell extends StatefulWidget {
     required this.onReiniciarAudio,
     required this.onLogout,
     required this.onReauth,
-    required this.ytAuth,
   });
 
   final SpotifyApi api;
@@ -135,7 +131,6 @@ class AppShell extends StatefulWidget {
   final Future<void> Function() onLogout;
   final Future<void> Function() onReauth;
 
-  final YtAuth ytAuth;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -570,9 +565,10 @@ class _AppShellState extends State<AppShell> {
                           hayCristal,
                           AnimatedBuilder(
                             animation: _escuchaSidebar,
-                            builder: (context, _) => _EscuchaReproductor(
+                            builder: (context, _) => _SelectorDeReproductor<String?>(
                               player: widget.player,
-                              builder: (context, playingContextUri, sinPremium) =>
+                              selector: (p) => p.state.contextUri,
+                              builder: (context, playingContextUri) =>
                                   _Sidebar(
                                     playlists: _playlists,
                                     carpetas: widget.carpetas.carpetas,
@@ -635,8 +631,6 @@ class _AppShellState extends State<AppShell> {
                                     onSalirParaActualizar:
                                         widget.onSalirParaActualizar,
                                     onReiniciarAudio: widget.onReiniciarAudio,
-                                    ytAuth: widget.ytAuth,
-                                    sinPremium: sinPremium,
                                   ),
                             ),
                           ),
@@ -928,7 +922,6 @@ class _AppShellState extends State<AppShell> {
           temporizador: _temporizador,
           playlists: _playlists,
           home: widget.home,
-          settings: widget.settings,
           plegado: plegado,
           expandido: expandido,
           mostrarCola: _colaAbierta,
@@ -1277,15 +1270,10 @@ class _AppShellState extends State<AppShell> {
   Widget _content(bool nocturno) {
     switch (_view) {
       case _View.settings:
-        return _SelectorDeReproductor<(bool, bool, bool)>(
+        return _SelectorDeReproductor<bool>(
           player: widget.player,
-          selector: (p) => (
-            p.premiumChecked,
-            p.isPremium,
-            p.libre != null,
-          ),
-          builder: (context, datos) {
-            final (premiumChecked, isPremium, enLibre) = datos;
+          selector: (p) => p.isPremium,
+          builder: (context, isPremium) {
             return PanelAjustes(
               monitor: widget.ram,
               settings: widget.settings,
@@ -1298,15 +1286,13 @@ class _AppShellState extends State<AppShell> {
                 BotonDeIdioma(settings: widget.settings),
               ],
               audio: [
-                if (premiumChecked && !isPremium)
-                  ConectarYouTubeMusic(auth: widget.ytAuth),
-                if (!enLibre)
+                if (isPremium) ...[
                   CalidadDeAudio(
                     settings: widget.settings,
                     onReiniciar: widget.onReiniciarAudio,
                   ),
-                ConfiguracionDeTransiciones(settings: widget.settings),
-                ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
+                  ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
+                ],
               ],
             );
           },
@@ -1347,7 +1333,6 @@ class _AppShellState extends State<AppShell> {
           api: widget.api,
           player: widget.player,
           likes: widget.likes,
-          settings: widget.settings,
         );
       case _View.podcast:
         final podcast = _podcast;
@@ -1815,72 +1800,6 @@ class _DialogoNombreState extends State<_DialogoNombre> {
   }
 }
 
-/// El sondeo del reproductor avisa cada pocos segundos. El sidebar solo
-/// necesita el contexto que está sonando y si hay que mostrar YouTube.
-class _EscuchaReproductor extends StatefulWidget {
-  const _EscuchaReproductor({
-    required this.player,
-    required this.builder,
-  });
-
-  final PlayerController player;
-  final Widget Function(
-    BuildContext context,
-    String? playingContextUri,
-    bool sinPremium,
-  ) builder;
-
-  @override
-  State<_EscuchaReproductor> createState() => _EscuchaReproductorState();
-}
-
-class _EscuchaReproductorState extends State<_EscuchaReproductor> {
-  String? _uri;
-  bool _sinPremium = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _leer();
-    widget.player.addListener(_alReproductor);
-  }
-
-  @override
-  void didUpdateWidget(_EscuchaReproductor old) {
-    super.didUpdateWidget(old);
-    if (old.player != widget.player) {
-      old.player.removeListener(_alReproductor);
-      widget.player.addListener(_alReproductor);
-      _alReproductor();
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.player.removeListener(_alReproductor);
-    super.dispose();
-  }
-
-  void _leer() {
-    _uri = widget.player.state.contextUri;
-    _sinPremium =
-        widget.player.premiumChecked && !widget.player.isPremium;
-  }
-
-  void _alReproductor() {
-    final uri = widget.player.state.contextUri;
-    final sin = widget.player.premiumChecked && !widget.player.isPremium;
-    if (uri == _uri && sin == _sinPremium) return;
-    _uri = uri;
-    _sinPremium = sin;
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      widget.builder(context, _uri, _sinPremium);
-}
-
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.playlists,
@@ -1924,8 +1843,6 @@ class _Sidebar extends StatelessWidget {
     required this.updater,
     required this.onSalirParaActualizar,
     required this.onReiniciarAudio,
-    required this.ytAuth,
-    required this.sinPremium,
   });
 
   static const double anchoExpandido = 244;
@@ -1972,9 +1889,7 @@ class _Sidebar extends StatelessWidget {
   final Updater updater;
   final Future<void> Function() onSalirParaActualizar;
   final Future<void> Function() onReiniciarAudio;
-  final YtAuth ytAuth;
 
-  final bool sinPremium;
 
   Playlist? get _playing {
     final uri = playingContextUri;
@@ -2069,9 +1984,8 @@ class _Sidebar extends StatelessWidget {
           BotonDeIdioma(settings: settings),
         ],
         audio: [
-          if (sinPremium) ConectarYouTubeMusic(auth: ytAuth),
-          ConfiguracionDeTransiciones(settings: settings),
-          ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
+          if (player.isPremium)
+            ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
         ],
       ),
     );
