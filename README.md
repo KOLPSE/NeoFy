@@ -49,8 +49,7 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
   uso de RAM por debajo de 100 MB sin afectar al audio.
 - **Integración con el escritorio**: teclas multimedia globales, bandeja del sistema, SMTC en
   Windows, MPRIS en Linux y Discord Rich Presence opcional.
-- **Idioma y reportes**: traducción de la interfaz al idioma configurado y envío opcional de
-  incidencias desde Ajustes con [NeoReport](https://report.neogex.xyz).
+- **Idioma**: traducción de la interfaz al idioma configurado.
 - **Actualizaciones**: en Windows comprueba y descarga las nuevas versiones desde
   [`git.neogex.xyz/apps/neofy`](https://git.neogex.xyz/apps/neofy/-/releases) en un clic
   desde Ajustes, conservando sesión y ajustes, y permite cambiar en cualquier momento al
@@ -125,8 +124,7 @@ inicio de sesión de `librespot`) y ambos tokens quedan guardados localmente.
 
 ### Windows
 
-Requiere Flutter, Rust/Cargo, Inno Setup 6 y Visual Studio con el componente ATL de C++ (para
-`flutter_secure_storage_windows`):
+Requiere Flutter, Rust/Cargo, Inno Setup 6 y Visual Studio con herramientas de compilación C++:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1   # sidecars, primera vez
@@ -154,9 +152,6 @@ flutter build linux --release
 
 `libayatana-appindicator` y `webkit2gtk-4.1` son necesarios al compilar. `libmpv` se carga en
 tiempo de ejecución con `dlopen` y es imprescindible para la reproducción vía YouTube Music.
-
-Si compilas un instalador con soporte de NeoReport, define `NEOREPORT_APP_KEY` mediante
-`--dart-define` o `.neoreport-key.json` (archivo local ignorado en Git).
 
 ```bash
 flutter analyze

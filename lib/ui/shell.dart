@@ -1275,22 +1275,20 @@ class _AppShellState extends State<AppShell> {
   Widget _content(bool nocturno) {
     switch (_view) {
       case _View.settings:
-        return _SelectorDeReproductor<(String?, bool, bool, bool)>(
+        return _SelectorDeReproductor<(bool, bool, bool)>(
           player: widget.player,
           selector: (p) => (
-            p.state.track?.uri,
             p.premiumChecked,
             p.isPremium,
             p.libre != null,
           ),
           builder: (context, datos) {
-            final (trackUri, premiumChecked, isPremium, enLibre) = datos;
+            final (premiumChecked, isPremium, enLibre) = datos;
             return PanelAjustes(
               monitor: widget.ram,
               settings: widget.settings,
               updater: widget.updater,
               onSalirParaActualizar: widget.onSalirParaActualizar,
-              trackUri: trackUri,
               enPagina: true,
               onCuenta: () => _navegar(_View.account),
               apariencia: [
@@ -2062,7 +2060,6 @@ class _Sidebar extends StatelessWidget {
         settings: settings,
         updater: updater,
         onSalirParaActualizar: onSalirParaActualizar,
-        trackUri: player.state.track?.uri,
         apariencia: [
           BotonDeTemas(temas: temas, settings: settings),
           BotonDeIdioma(settings: settings),
