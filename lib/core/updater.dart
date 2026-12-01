@@ -41,13 +41,13 @@ class Updater extends ChangeNotifier {
   static final _rePrefijoV = RegExp('^v');
   static final _reSeparadorVersion = RegExp(r'[.+-]');
 
-  /// URI de consulta de la última release en GitLab para [canal]. Se construye
+  /// URI de consulta de las últimas releases en GitLab para [canal]. Se construye
   /// con `Uri.parse` porque `Uri.https` vuelve a escapar `%2F` como `%252F` y
   /// GitLab responde 404.
   static Uri uriUltimaReleasePara(CanalActualizacion canal) => Uri.parse(
         'https://$kHostActualizaciones/api/v4/projects/'
         '${Uri.encodeComponent(canal.proyecto)}'
-        '/releases/permalink/latest',
+        '/releases?per_page=20',
       );
 
   static Uri get uriUltimaRelease =>
@@ -126,7 +126,17 @@ class Updater extends ChangeNotifier {
         throw 'El servidor de actualizaciones respondió ${res.statusCode}';
       }
 
-      final j = jsonDecode(res.body) as Map<String, dynamic>;
+      final decoded = jsonDecode(res.body);
+      if (decoded is! List) {
+        throw 'Respuesta inesperada del servidor de actualizaciones';
+      }
+      final seleccionada = _seleccionarReleaseParaCanal(decoded, canalConsulta);
+      if (seleccionada == null) {
+        _cambiar(EstadoActualizacion.alDia);
+        return;
+      }
+
+      final j = seleccionada;
       final etiqueta = (j['tag_name'] as String?) ?? '';
       final version = etiqueta.replaceFirst(_rePrefijoV, '');
       if (version.isEmpty) throw 'La release no tiene versión';
@@ -247,6 +257,25 @@ class Updater extends ChangeNotifier {
       _cambiar(EstadoActualizacion.fallo);
       return false;
     }
+  }
+
+  static Map<String, dynamic>? _seleccionarReleaseParaCanal(
+    List<dynamic> releases,
+    CanalActualizacion canal,
+  ) {
+    Map<String, dynamic>? mejor;
+    String? mejorVersion;
+    for (final item in releases) {
+      if (item is! Map<String, dynamic>) continue;
+      final etiqueta = (item['tag_name'] as String?)?.trim() ?? '';
+      final version = etiqueta.replaceFirst(_rePrefijoV, '');
+      if (!canal.coincideVersion(version)) continue;
+      if (mejorVersion == null || esMasNueva(version, mejorVersion)) {
+        mejor = item;
+        mejorVersion = version;
+      }
+    }
+    return mejor;
   }
 
   static bool esMasNueva(String candidata, String actual) {

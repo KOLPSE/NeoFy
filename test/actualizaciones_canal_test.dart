@@ -124,15 +124,17 @@ void main() {
       final cliente = MockClient((request) async {
         if (request.url == Updater.uriUltimaRelease) {
           return http.Response(
-            jsonEncode({
-              'tag_name': 'v1.6.0',
-              'description': 'Estable 1.6.0',
-              'assets': {
-                'links': [
-                  {'name': 'Instalador Windows x64 (.exe)', 'url': pkgEstable},
-                ],
+            jsonEncode([
+              {
+                'tag_name': 'v1.6.0',
+                'description': 'Estable 1.6.0',
+                'assets': {
+                  'links': [
+                    {'name': 'Instalador Windows x64 (.exe)', 'url': pkgEstable},
+                  ],
+                },
               },
-            }),
+            ]),
             200,
           );
         }

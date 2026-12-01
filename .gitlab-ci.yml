@@ -290,13 +290,13 @@ publish:gitlab-preview:
       set -euo pipefail
       TAG="${CI_COMMIT_TAG}"
       VERSION="${TAG#v}"
-      PREVIEW_PROJECT_ID="12"
-      PUBLIC_BASE="https://git.neogex.xyz/api/v4/projects/${PREVIEW_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}"
+      APP_PROJECT_ID="10"
+      PUBLIC_BASE="https://git.neogex.xyz/api/v4/projects/${APP_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}"
       tmp_create="$(mktemp)"
       tmp_update="$(mktemp)"
       trap 'rm -f "$tmp_create" "$tmp_update"' EXIT
 
-      test -n "${GITLAB_APPS_PREVIEW_TOKEN:-}"
+      test -n "${GITLAB_APPS_TOKEN:-}"
       echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]{3}$'
       kver="$(sed -n "s/^const String kVersion = '\([^']*\)';/\1/p" lib/core/app_config.dart | tr -d '\r')"
       test "$TAG" = "v${kver}"
@@ -311,9 +311,9 @@ publish:gitlab-preview:
 
       for fichero in "$win_exe" "$linux_app"; do
         nombre="$(basename "$fichero")"
-        curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
+        curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
           --upload-file "$fichero" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}/${nombre}" \
+          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}/${nombre}" \
           >/dev/null
         echo "  subido paquete preview $nombre"
       done
@@ -347,8 +347,8 @@ publish:gitlab-preview:
       ' "$TAG" "$VERSION" "$PUBLIC_BASE" > "$tmp_create"
 
       estado="$(curl -s -o /dev/null -w '%{http_code}' \
-        --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
-        "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases/${TAG}")"
+        --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
+        "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases/${TAG}")"
 
       if [ "$estado" = "200" ]; then
         python3 -c '
@@ -359,16 +359,16 @@ publish:gitlab-preview:
       print(json.dumps({"name": f"NeoFy {version} (PREVIEW)", "description": notas}, ensure_ascii=False))
       ' "$VERSION" > "$tmp_update"
         curl -fsSL -X PUT \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
+          --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
           --header "Content-Type: application/json" \
           --data @"$tmp_update" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases/${TAG}" >/dev/null
-        echo "Release preview $TAG actualizada en apps/neofy-preview"
+          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases/${TAG}" >/dev/null
+        echo "Release preview $TAG actualizada en apps/neofy"
       else
         curl -fsSL -X POST \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
+          --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
           --header "Content-Type: application/json" \
           --data @"$tmp_create" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases" >/dev/null
-        echo "Release preview $TAG creada en apps/neofy-preview"
+          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases" >/dev/null
+        echo "Release preview $TAG creada en apps/neofy"
       fi

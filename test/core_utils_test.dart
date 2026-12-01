@@ -147,37 +147,53 @@ Sink Input #21
       );
     });
 
-    test('las URIs de última release apuntan a estable y preview sin doble codificación', () {
+    test('las URIs de última release apuntan a apps/neofy sin doble codificación', () {
       expect(
         Updater.uriUltimaRelease.toString(),
-        'https://git.neogex.xyz/api/v4/projects/apps%2Fneofy/releases/permalink/latest',
+        'https://git.neogex.xyz/api/v4/projects/apps%2Fneofy/releases?per_page=20',
       );
       expect(
         Updater.uriUltimaReleasePreview.toString(),
-        'https://git.neogex.xyz/api/v4/projects/apps%2Fneofy-preview/releases/permalink/latest',
+        'https://git.neogex.xyz/api/v4/projects/apps%2Fneofy/releases?per_page=20',
       );
+      expect(CanalActualizacion.estable.rama, 'main');
+      expect(CanalActualizacion.preview.rama, 'PREVIEW');
+      expect(CanalActualizacion.estable.coincideVersion('1.7.2'), isTrue);
+      expect(CanalActualizacion.estable.coincideVersion('1.7.2.100'), isFalse);
+      expect(CanalActualizacion.preview.coincideVersion('1.7.2.100'), isTrue);
+      expect(CanalActualizacion.preview.coincideVersion('1.7.2'), isFalse);
     });
 
-    test('cambiar a Preview consulta apps/neofy-preview y detecta versiones X.Y.Z.1XX', () async {
+    test('cambiar a Preview consulta apps/neofy y detecta versiones X.Y.Z.1XX', () async {
       final peticiones = <Uri>[];
+      const pkgEstable =
+          'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy/1.6.0/NeoFy-1.6.0-windows-x64.exe';
       const pkgPreview =
-          'https://git.neogex.xyz/api/v4/projects/12/packages/generic/neofy-preview/1.6.0.100/NeoFy-1.6.0.100-windows-x64.exe';
+          'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy-preview/1.6.0.100/NeoFy-1.6.0.100-windows-x64.exe';
       final cliente = MockClient((request) async {
         peticiones.add(request.url);
         if (request.url == Updater.uriUltimaRelease) {
-          return http.Response(jsonEncode({'tag_name': 'v1.6.0'}), 200);
-        }
-        if (request.url == Updater.uriUltimaReleasePreview) {
           return http.Response(
-            jsonEncode({
-              'tag_name': 'v1.6.0.100',
-              'description': 'Preview 100',
-              'assets': {
-                'links': [
-                  {'name': 'Instalador Windows x64 (.exe)', 'url': pkgPreview},
-                ],
+            jsonEncode([
+              {
+                'tag_name': 'v1.6.0.100',
+                'description': 'Preview 100',
+                'assets': {
+                  'links': [
+                    {'name': 'Instalador Windows x64 (.exe)', 'url': pkgPreview},
+                  ],
+                },
               },
-            }),
+              {
+                'tag_name': 'v1.6.0',
+                'description': 'Estable 1.6.0',
+                'assets': {
+                  'links': [
+                    {'name': 'Instalador Windows x64 (.exe)', 'url': pkgEstable},
+                  ],
+                },
+              },
+            ]),
             200,
           );
         }
@@ -204,7 +220,7 @@ Sink Input #21
       ]);
     });
 
-    test('en canal Preview marca al día ante 404 o preview anterior a la estable', () async {
+    test('en canal Preview marca al día ante 404, lista vacía o preview anterior a la estable', () async {
       final cliente404 = MockClient((_) async => http.Response('', 404));
       final updater404 = Updater(
         cliente: cliente404,
@@ -218,18 +234,20 @@ Sink Input #21
 
       final clienteAntigua = MockClient(
         (_) async => http.Response(
-          jsonEncode({
-            'tag_name': 'v1.5.9.105',
-            'assets': {
-              'links': [
-                {
-                  'name': 'Instalador Windows x64 (.exe)',
-                  'url':
-                      'https://git.neogex.xyz/api/v4/projects/12/packages/generic/neofy-preview/1.5.9.105/NeoFy-1.5.9.105-windows-x64.exe',
-                },
-              ],
+          jsonEncode([
+            {
+              'tag_name': 'v1.5.9.105',
+              'assets': {
+                'links': [
+                  {
+                    'name': 'Instalador Windows x64 (.exe)',
+                    'url':
+                        'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy-preview/1.5.9.105/NeoFy-1.5.9.105-windows-x64.exe',
+                  },
+                ],
+              },
             },
-          }),
+          ]),
           200,
         ),
       );
@@ -250,15 +268,17 @@ Sink Input #21
       final cliente = MockClient((request) async {
         if (request.url == Updater.uriUltimaRelease) {
           return http.Response(
-            jsonEncode({
-              'tag_name': 'v1.6.0',
-              'description': 'Estable 1.6.0',
-              'assets': {
-                'links': [
-                  {'name': 'Instalador Windows x64 (.exe)', 'url': pkgEstable},
-                ],
+            jsonEncode([
+              {
+                'tag_name': 'v1.6.0',
+                'description': 'Estable 1.6.0',
+                'assets': {
+                  'links': [
+                    {'name': 'Instalador Windows x64 (.exe)', 'url': pkgEstable},
+                  ],
+                },
               },
-            }),
+            ]),
             200,
           );
         }
@@ -297,28 +317,30 @@ Sink Input #21
       final cliente = MockClient.streaming((request, _) async {
         peticiones.add(request.url);
         if (request.url == Updater.uriUltimaRelease) {
-          final cuerpo = jsonEncode({
-            'tag_name': 'v9.9.9',
-            'description': 'Notas de prueba',
-            'assets': {
-              'links': [
-                {
-                  'name': 'Linux portable x86_64 (.tar.gz)',
-                  'url':
-                      'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy/9.9.9/NeoFy-9.9.9-linux-x86_64.tar.gz',
-                  'direct_asset_url':
-                      'https://git.neogex.xyz/apps/neofy/-/releases/v9.9.9/downloads/NeoFy-9.9.9-linux-x86_64.tar.gz',
-                  'link_type': 'package',
-                },
-                {
-                  'name': 'Instalador Windows x64 (.exe)',
-                  'url': pkgUrl,
-                  'direct_asset_url': directUrl,
-                  'link_type': 'package',
-                },
-              ],
+          final cuerpo = jsonEncode([
+            {
+              'tag_name': 'v9.9.9',
+              'description': 'Notas de prueba',
+              'assets': {
+                'links': [
+                  {
+                    'name': 'Linux portable x86_64 (.tar.gz)',
+                    'url':
+                        'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy/9.9.9/NeoFy-9.9.9-linux-x86_64.tar.gz',
+                    'direct_asset_url':
+                        'https://git.neogex.xyz/apps/neofy/-/releases/v9.9.9/downloads/NeoFy-9.9.9-linux-x86_64.tar.gz',
+                    'link_type': 'package',
+                  },
+                  {
+                    'name': 'Instalador Windows x64 (.exe)',
+                    'url': pkgUrl,
+                    'direct_asset_url': directUrl,
+                    'link_type': 'package',
+                  },
+                ],
+              },
             },
-          });
+          ]);
           return http.StreamedResponse(
             Stream.value(utf8.encode(cuerpo)),
             200,
@@ -365,18 +387,20 @@ Sink Input #21
       ]) {
         final cliente = MockClient(
           (_) async => http.Response(
-            jsonEncode({
-              'tag_name': 'v9.9.9',
-              'description': 'Notas',
-              'assets': {
-                'links': [
-                  {
-                    'name': 'Instalador Windows x64 (.exe)',
-                    'url': urlMala,
-                  },
-                ],
+            jsonEncode([
+              {
+                'tag_name': 'v9.9.9',
+                'description': 'Notas',
+                'assets': {
+                  'links': [
+                    {
+                      'name': 'Instalador Windows x64 (.exe)',
+                      'url': urlMala,
+                    },
+                  ],
+                },
               },
-            }),
+            ]),
             200,
           ),
         );
@@ -401,7 +425,7 @@ Sink Input #21
       expect(updater404.estado, EstadoActualizacion.alDia);
 
       final clienteIgual = MockClient(
-        (_) async => http.Response(jsonEncode({'tag_name': 'v$kVersion'}), 200),
+        (_) async => http.Response(jsonEncode([{'tag_name': 'v$kVersion'}]), 200),
       );
       final updaterIgual = Updater(cliente: clienteIgual, instalaSolo: true);
       addTearDown(updaterIgual.dispose);
@@ -412,19 +436,21 @@ Sink Input #21
     test('buscar() falla si la release no incluye enlace .exe', () async {
       final cliente = MockClient(
         (_) async => http.Response(
-          jsonEncode({
-            'tag_name': 'v9.9.9',
-            'description': 'Solo Linux',
-            'assets': {
-              'links': [
-                {
-                  'name': 'Linux portable',
-                  'url':
-                      'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy/9.9.9/NeoFy-9.9.9-linux-x86_64.tar.gz',
-                },
-              ],
+          jsonEncode([
+            {
+              'tag_name': 'v9.9.9',
+              'description': 'Solo Linux',
+              'assets': {
+                'links': [
+                  {
+                    'name': 'Linux portable',
+                    'url':
+                        'https://git.neogex.xyz/api/v4/projects/10/packages/generic/neofy/9.9.9/NeoFy-9.9.9-linux-x86_64.tar.gz',
+                  },
+                ],
+              },
             },
-          }),
+          ]),
           200,
         ),
       );
@@ -448,15 +474,17 @@ Sink Input #21
           return http.StreamedResponse(
             Stream.value(
               utf8.encode(
-                jsonEncode({
-                  'tag_name': 'v9.9.9',
-                  'description': 'Notas',
-                  'assets': {
-                    'links': [
-                      {'name': 'Instalador Windows x64 (.exe)', 'url': pkgUrl},
-                    ],
+                jsonEncode([
+                  {
+                    'tag_name': 'v9.9.9',
+                    'description': 'Notas',
+                    'assets': {
+                      'links': [
+                        {'name': 'Instalador Windows x64 (.exe)', 'url': pkgUrl},
+                      ],
+                    },
                   },
-                }),
+                ]),
               ),
             ),
             200,

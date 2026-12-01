@@ -5,9 +5,9 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 const _host = 'git.neogex.xyz';
-const _proyectoEstable = 'apps/neofy';
-const _proyectoPreview = 'apps/neofy-preview';
+const _proyecto = 'apps/neofy';
 final _rePreview = RegExp(r'^\d+\.\d+\.\d+\.\d{3}$');
+final _reEstable = RegExp(r'^\d+\.\d+\.\d+$');
 
 bool esMasNueva(String candidata, String actual) {
   List<int> tramos(String v) =>
@@ -33,14 +33,13 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  final proyecto = preview ? _proyectoPreview : _proyectoEstable;
   print(
     'Simulando una instalación en la versión $instalada '
     '(canal: ${preview ? 'Preview' : 'Estable'})\n',
   );
 
   final endpoint = Uri.parse(
-    'https://$_host/api/v4/projects/${Uri.encodeComponent(proyecto)}/releases/permalink/latest',
+    'https://$_host/api/v4/projects/${Uri.encodeComponent(_proyecto)}/releases?per_page=20',
   );
   final res = await http.get(
     endpoint,
@@ -48,7 +47,7 @@ Future<void> main(List<String> args) async {
   );
   print('GET $endpoint → HTTP ${res.statusCode}');
   if (res.statusCode == 404 && preview) {
-    print('  Aún no hay releases preview publicadas en $proyecto (al día).');
+    print('  Aún no hay releases preview publicadas en $_proyecto (al día).');
     exit(0);
   }
   if (res.statusCode != 200) {
@@ -56,9 +55,25 @@ Future<void> main(List<String> args) async {
     exit(1);
   }
 
-  final j = jsonDecode(res.body) as Map<String, dynamic>;
+  final lista = jsonDecode(res.body) as List<dynamic>;
+  Map<String, dynamic>? j;
+  String? version;
+  for (final item in lista) {
+    if (item is! Map<String, dynamic>) continue;
+    final tag = (item['tag_name'] as String? ?? '').trim();
+    final v = tag.replaceFirst(RegExp('^v'), '');
+    final coincide = preview ? _rePreview.hasMatch(v) : _reEstable.hasMatch(v);
+    if (!coincide) continue;
+    if (version == null || esMasNueva(v, version)) {
+      j = item;
+      version = v;
+    }
+  }
+  if (j == null || version == null) {
+    print('  Aún no hay releases para este canal en $_proyecto (al día).');
+    exit(0);
+  }
   final etiqueta = j['tag_name'] as String? ?? '';
-  final version = etiqueta.replaceFirst(RegExp('^v'), '');
   print('  última release: $etiqueta  →  versión $version');
 
   final assets = j['assets'] as Map<String, dynamic>?;

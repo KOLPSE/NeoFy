@@ -441,7 +441,7 @@ class _Actualizaciones extends StatelessWidget {
                                   ? (updater.instalaSolo
                                         ? 'Hay una versión preview nueva: ${updater.versionDisponible}'
                                         : 'Hay una versión preview nueva (${updater.versionDisponible}). '
-                                              'Descárgala desde $kHostActualizaciones/$kProyectoActualizacionesPreview.')
+                                              'Descárgala desde $kHostActualizaciones/$kProyectoActualizaciones.')
                                   : (updater.instalaSolo
                                         ? 'Hay una versión nueva: ${updater.versionDisponible}'
                                         : 'Hay una versión nueva (${updater.versionDisponible}). '
