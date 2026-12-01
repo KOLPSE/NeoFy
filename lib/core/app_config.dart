@@ -9,13 +9,11 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.1.102';
+const String kVersion = '1.7.1.103';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
 const String kProyectoActualizaciones = 'apps/neofy';
-
-const String kProyectoActualizacionesPreview = 'apps/neofy-preview';
 
 const String kUrlRepositorio =
     'https://$kHostActualizaciones/$kProyectoActualizaciones';
@@ -26,10 +24,20 @@ enum CanalActualizacion {
 
   String get valor => name;
 
-  String get proyecto => switch (this) {
-    CanalActualizacion.estable => kProyectoActualizaciones,
-    CanalActualizacion.preview => kProyectoActualizacionesPreview,
-  };
+  String get proyecto => kProyectoActualizaciones;
+
+  String get rama => switch (this) {
+        CanalActualizacion.estable => 'main',
+        CanalActualizacion.preview => 'PREVIEW',
+      };
+
+  bool coincideVersion(String version) {
+    final limpia = version.trim().replaceFirst(RegExp('^v'), '');
+    return switch (this) {
+      CanalActualizacion.estable => kRegexVersionEstable.hasMatch(limpia),
+      CanalActualizacion.preview => kRegexVersionPreview.hasMatch(limpia),
+    };
+  }
 
   static CanalActualizacion desdeValor(
     String? valor, {
