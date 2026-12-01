@@ -58,6 +58,12 @@ cleanup:windows:
         Rename-Item -LiteralPath $checkout -NewName $apartado -ErrorAction Stop
         Write-Host "Checkout anterior apartado como $apartado."
       }
+      $cargoSrc = 'C:\ci\cargo-clean\registry\src'
+      if (Test-Path -LiteralPath $cargoSrc -PathType Container) {
+        $apartadoCargo = "C:\ci\cargo-clean\registry\src.bad-$env:CI_JOB_ID"
+        Rename-Item -LiteralPath $cargoSrc -NewName (Split-Path -Leaf $apartadoCargo) -ErrorAction Stop
+        Write-Host "Caché de Cargo apartada en $apartadoCargo."
+      }
 
 # --------------------------------------------------------------------- checks
 check:windows:
