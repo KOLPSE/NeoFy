@@ -27,33 +27,6 @@ class AutoMixConfig {
   final int rateRestoreDurationMs;
 }
 
-class AutoMixCurves {
-  const AutoMixCurves._();
-
-  /// Equal-power fade-out gain in [0.0, 1.0] for normalized progress t in [0, 1].
-  static double equalPowerOut(double t) {
-    final x = t.clamp(0.0, 1.0);
-    return math.cos(x * math.pi * 0.5);
-  }
-
-  /// Equal-power fade-in gain in [0.0, 1.0] for normalized progress t in [0, 1].
-  static double equalPowerIn(double t) {
-    final x = t.clamp(0.0, 1.0);
-    return math.sin(x * math.pi * 0.5);
-  }
-
-  /// Smooth cosine ease-in-out interpolation from [initialRate] to [finalRate].
-  static double rateRestoreRamp(
-    double initialRate,
-    double finalRate,
-    double t,
-  ) {
-    final x = t.clamp(0.0, 1.0);
-    final eased = 0.5 * (1.0 - math.cos(math.pi * x));
-    return initialRate + (finalRate - initialRate) * eased;
-  }
-}
-
 class AutoMixEngine {
   const AutoMixEngine({this.config = const AutoMixConfig()});
 
@@ -78,19 +51,16 @@ class AutoMixEngine {
     final outDuration = outgoing?.durationMs ?? outgoingTrack?.durationMs ?? 0;
     final inDuration = incoming?.durationMs ?? incomingTrack?.durationMs ?? 0;
 
-    final continuous = isContinuousAlbum ||
-        _isSameContinuousAlbum(outgoingTrack, incomingTrack);
-
     final outEndMs = outgoing?.outroSilenceStartMs ?? outDuration;
     final inStartMs = incoming?.introAudioStartMs ?? 0;
 
-    if (continuous) {
+    if (isContinuousAlbum) {
       return TransitionPlan(
         strategy: AutoMixStrategy.gaplessCut,
         outgoingTrackId: outId,
         incomingTrackId: inId,
-        mixOutStartMs: outEndMs,
-        mixInStartMs: inStartMs,
+        mixOutStartMs: outDuration,
+        mixInStartMs: 0,
         transitionDurationMs: 0,
         outgoingTargetRate: 1.0,
         incomingInitialRate: 1.0,
@@ -120,7 +90,8 @@ class AutoMixEngine {
         incomingInitialRate: 1.0,
         incomingFinalRate: 1.0,
         rateRestoreDurationMs: 0,
-        reason: 'Sin análisis completo: fallback a crossfade suave equal-power.',
+        reason:
+            'Sin análisis completo: fallback a crossfade suave equal-power.',
       );
     }
 
@@ -147,8 +118,9 @@ class AutoMixEngine {
       final matched = _matchTempo(outGrid.bpm, inGrid.bpm);
       if (matched != null) {
         // Choose bar-aligned mix duration: longer for harmonic matches, shorter for clashes.
-        final desiredBars =
-            (harmonic != null && !harmonic.isCompatible) ? 2 : 4;
+        final desiredBars = (harmonic != null && !harmonic.isCompatible)
+            ? 2
+            : 4;
         final barMs = (60000.0 / matched.targetBpm) * outGrid.beatsPerBar;
         final rawMixMs = (barMs * desiredBars).round();
         final mixDurationMs = _clampMixDuration(
@@ -160,7 +132,10 @@ class AutoMixEngine {
         // Align mix-out to a phrase/downbeat near the trimmed outro.
         final idealOutStart = _pickPhraseOutStartMs(
           outgoing,
-          desiredStartMs: math.max(outgoing.introAudioStartMs, outEndMs - mixDurationMs),
+          desiredStartMs: math.max(
+            outgoing.introAudioStartMs,
+            outEndMs - mixDurationMs,
+          ),
         );
         final alignedOutStart = outGrid
             .nearestDownbeatMs(idealOutStart)
@@ -215,7 +190,8 @@ class AutoMixEngine {
         outEndMs - config.defaultCrossfadeMs,
       ),
     );
-    final hasPhrases = outgoing.phrases.isNotEmpty ||
+    final hasPhrases =
+        outgoing.phrases.isNotEmpty ||
         outgoing.introAudioStartMs > 0 ||
         outEndMs < outDuration;
 
@@ -296,15 +272,5 @@ class AutoMixEngine {
     final upper = math.min(config.maxMixDurationMs, maxAvail);
     final lower = math.min(config.minMixDurationMs, upper);
     return desiredMs.clamp(lower, upper);
-  }
-
-  static bool _isSameContinuousAlbum(Track? a, Track? b) {
-    if (a == null || b == null) return false;
-    final albumA = a.album.trim().toLowerCase();
-    final albumB = b.album.trim().toLowerCase();
-    if (albumA.isEmpty || albumA != albumB) return false;
-    final artistA = a.artists.trim().toLowerCase();
-    final artistB = b.artists.trim().toLowerCase();
-    return artistA.isNotEmpty && artistA == artistB;
   }
 }

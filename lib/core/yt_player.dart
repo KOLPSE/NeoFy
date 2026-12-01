@@ -4,6 +4,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'app_config.dart';
+import 'automix/audio_analyzer.dart';
+import 'automix/automix_engine.dart';
+import 'automix/automix_models.dart';
 import 'crossfade_engine.dart';
 import 'procesos.dart' show sufijoEjecutable;
 import 'yt_models.dart';
@@ -20,9 +24,10 @@ class YtPlayer extends ChangeNotifier {
     int volumenInicial = 60,
     CrossfadeConfig crossfadeConfig = const CrossfadeConfig(),
     AudioDeck Function()? deckFactory,
-  })  : volumen = volumenInicial.clamp(0, 100),
-        _crossfadeConfig = crossfadeConfig {
-    final factory = deckFactory ?? (libmpvDisponible ? MediaKitAudioDeck.new : null);
+  }) : volumen = volumenInicial.clamp(0, 100),
+       _crossfadeConfig = crossfadeConfig {
+    final factory =
+        deckFactory ?? (libmpvDisponible ? MediaKitAudioDeck.new : null);
     if (factory == null) {
       _dualDeck = null;
       error = motivoSinLibmpv;
@@ -32,14 +37,16 @@ class YtPlayer extends ChangeNotifier {
       deckFactory: factory,
       resolveNextTrack: _resolverSiguienteParaPrebuffer,
       resolveSource: (track) => _resolverUrl(track.videoId),
-      trackKey: (track) => track.videoId,
+      planTransition: _planificarAutoMix,
       config: crossfadeConfig,
       initialVolume: volumen.toDouble(),
     );
     dual.onTrackPromoted = _alPromoverPistaPorCrossfade;
     _dualDeck = dual;
     _subCompletado = dual.completedStream.listen((_) {
-      if (!_cambiando && cola.isNotEmpty) unawaited(siguiente(automatico: true));
+      if (!_cambiando && cola.isNotEmpty) {
+        unawaited(siguiente(automatico: true));
+      }
     });
     _subError = dual.errorStream.listen((e) {
       error = 'Error de reproducción: $e';
@@ -88,16 +95,72 @@ class YtPlayer extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  static CrossfadeConfig configurarTransicion(
+    ModoTransicion modo,
+    int segundos,
+  ) => CrossfadeConfig(
+    enabled: modo != ModoTransicion.desactivado,
+    automix: modo == ModoTransicion.automix,
+    duration: Duration(
+      seconds: segundos.clamp(kCrossfadeMinSegundos, kCrossfadeMaxSegundos),
+    ),
+  );
+
+  Future<TransitionPlan?> _planificarAutoMix(
+    String urlActual,
+    Duration duracion,
+    PrebufferedTrack<YtTrack> siguiente,
+  ) async {
+    final actualId = actual?.videoId ?? '';
+    final albumOrdenado = siguienteEsDelAlbum?.call() ?? false;
+    final analisis = await Future.wait([
+      AudioAnalyzer.analyzeMedia(
+        urlActual,
+        trackId: actualId,
+        trackEnd: duracion,
+      ),
+      AudioAnalyzer.analyzeMedia(
+        siguiente.source,
+        trackId: siguiente.track.videoId,
+      ),
+    ]);
+    final saliente = analisis[0];
+    final entrante = analisis[1];
+    if (saliente == null || entrante == null) return null;
+
+    final duracionDesfase = _crossfadeConfig.duration.inMilliseconds;
+    final plan =
+        AutoMixEngine(
+          config: AutoMixConfig(
+            defaultCrossfadeMs: duracionDesfase,
+            minMixDurationMs: kCrossfadeMinSegundos * 1000,
+            maxMixDurationMs: kCrossfadeMaxSegundos * 1000,
+          ),
+        ).planTransition(
+          outgoing: saliente,
+          incoming: entrante,
+          isContinuousAlbum:
+              albumOrdenado &&
+              saliente.energyProfile.isNotEmpty &&
+              entrante.energyProfile.isNotEmpty &&
+              saliente.energyProfile.last > 0.01 &&
+              entrante.energyProfile.first > 0.01,
+        );
+    return plan.strategy == AutoMixStrategy.smoothCrossfade ? null : plan;
+  }
+
   Future<void> Function()? alEmpezarAReproducir;
   Future<YtTrack?> Function()? obtenerSiguientePista;
-  FutureOr<void> Function(YtTrack pista)? alPromoverPorCrossfade;
+  bool Function()? siguienteEsDelAlbum;
+  void Function(YtTrack pista)? alPromoverPorCrossfade;
 
   List<YtTrack> cola = const [];
   int indice = -1;
 
   String? contexto;
 
-  YtTrack? get actual => (indice >= 0 && indice < cola.length) ? cola[indice] : null;
+  YtTrack? get actual =>
+      (indice >= 0 && indice < cola.length) ? cola[indice] : null;
   bool get hayNada => actual == null;
   bool get puedeSaltar => indice + 1 < cola.length;
   bool get puedeVolver => cola.isNotEmpty;
@@ -106,6 +169,7 @@ class YtPlayer extends ChangeNotifier {
   String? error;
 
   bool _cambiando = false;
+  int _cambio = 0;
 
   final Map<String, ({String url, DateTime hasta})> _urls = {};
   static const _vidaDeUrl = Duration(minutes: 45);
@@ -139,8 +203,7 @@ class YtPlayer extends ChangeNotifier {
       try {
         final f = File(p.join(dir, nombre));
         if (f.existsSync()) return f;
-      } catch (_) {
-      }
+      } catch (_) {}
     }
     return null;
   }
@@ -153,13 +216,19 @@ class YtPlayer extends ChangeNotifier {
       : '/usr/bin:/bin';
 
   static Future<ProcessResult> _ejecutar(String ruta, List<String> args) async {
-    final res = await Process.run(ruta, args).timeout(const Duration(seconds: 25));
+    final res = await Process.run(
+      ruta,
+      args,
+    ).timeout(const Duration(seconds: 25));
     if (res.exitCode == 0) return res;
     final salida = '${res.stderr}';
-    final esDelPath = salida.contains('untrusted mount point') ||
+    final esDelPath =
+        salida.contains('untrusted mount point') ||
         salida.contains('WinError 448');
     if (!esDelPath) return res;
-    debugPrint('[NeoTube] yt-dlp no pudo recorrer el PATH; reintento con uno mínimo');
+    debugPrint(
+      '[NeoTube] yt-dlp no pudo recorrer el PATH; reintento con uno mínimo',
+    );
     return Process.run(
       ruta,
       args,
@@ -182,19 +251,26 @@ class YtPlayer extends ChangeNotifier {
 
   Future<String> _resolverUrl(String videoId) async {
     final guardada = _urls[videoId];
-    if (guardada != null && guardada.hasta.isAfter(DateTime.now())) return guardada.url;
+    if (guardada != null && guardada.hasta.isAfter(DateTime.now())) {
+      return guardada.url;
+    }
 
     final bin = findYtDlpBinary();
     if (bin == null) {
       throw YtPlayerException(
-          'No se encuentra yt-dlp. Ejecuta tool/fetch_ytdlp.ps1 (o .sh en Linux).');
+        'No se encuentra yt-dlp. Ejecuta tool/fetch_ytdlp.ps1 (o .sh en Linux).',
+      );
     }
-    final res = await _ejecutar(
-      bin.path,
-      ['-f', 'bestaudio', '-g', 'https://www.youtube.com/watch?v=$videoId'],
-    );
+    final res = await _ejecutar(bin.path, [
+      '-f',
+      'bestaudio',
+      '-g',
+      'https://www.youtube.com/watch?v=$videoId',
+    ]);
     if (res.exitCode != 0) {
-      throw YtPlayerException('yt-dlp no pudo resolver el vídeo: ${res.stderr}');
+      throw YtPlayerException(
+        'yt-dlp no pudo resolver el vídeo: ${res.stderr}',
+      );
     }
     final url = (res.stdout as String).trim().split('\n').first.trim();
     if (url.isEmpty) throw YtPlayerException('yt-dlp no devolvió ninguna URL.');
@@ -215,8 +291,9 @@ class YtPlayer extends ChangeNotifier {
     return null;
   }
 
-  Future<void> _alPromoverPistaPorCrossfade(YtTrack promovida) async {
-    if (indice + 1 < cola.length && cola[indice + 1].videoId == promovida.videoId) {
+  void _alPromoverPistaPorCrossfade(YtTrack promovida) {
+    if (indice + 1 < cola.length &&
+        cola[indice + 1].videoId == promovida.videoId) {
       indice++;
       if (!_disposed) notifyListeners();
       _adelantarSiguiente();
@@ -224,9 +301,18 @@ class YtPlayer extends ChangeNotifier {
     }
     cola = List.unmodifiable([promovida]);
     indice = 0;
+    alPromoverPorCrossfade?.call(promovida);
     if (!_disposed) notifyListeners();
-    await alPromoverPorCrossfade?.call(promovida);
   }
+
+  Future<void> invalidarTransicion() async {
+    _cambio++;
+    _cambiando = false;
+    resolviendo = null;
+    await _dualDeck?.invalidatePrebuffer(defer: true);
+  }
+
+  void reanudarPreparacion() => _dualDeck?.resumePrebuffer();
 
   void _adelantarSiguiente() {
     final proxima = indice + 1 < cola.length ? cola[indice + 1] : null;
@@ -254,22 +340,31 @@ class YtPlayer extends ChangeNotifier {
     final t = actual;
     final dual = _dualDeck;
     if (t == null || dual == null) return;
+    final cambio = ++_cambio;
     _cambiando = true;
     resolviendo = t.videoId;
     error = null;
     notifyListeners();
     try {
+      await dual.invalidatePrebuffer(defer: true);
+      if (_disposed || cambio != _cambio) return;
       await alEmpezarAReproducir?.call();
       final url = await _resolverUrl(t.videoId);
+      if (_disposed || cambio != _cambio) return;
       await dual.openTrack(url);
       _adelantarSiguiente();
     } catch (e) {
-      error = '$e';
-      rethrow;
+      if (!_disposed && cambio == _cambio) {
+        error = '$e';
+        rethrow;
+      }
     } finally {
-      resolviendo = null;
-      _cambiando = false;
-      notifyListeners();
+      if (!_disposed && cambio == _cambio) {
+        reanudarPreparacion();
+        resolviendo = null;
+        _cambiando = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -345,6 +440,9 @@ class YtPlayer extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    _cambio++;
+    _cambiando = false;
+    resolviendo = null;
     await _dualDeck?.stop();
     cola = const [];
     indice = -1;

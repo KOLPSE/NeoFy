@@ -26,6 +26,8 @@ class ReproduccionLibre {
 
   List<Track> _colaSpotify = const [];
   int _indice = -1;
+  int _peticion = 0;
+  int _pistasDelAlbum = 0;
   String? _contextUri;
   StreamSubscription<bool>? _subSonando;
   StreamSubscription<Duration>? _subPosicion;
@@ -33,13 +35,18 @@ class ReproduccionLibre {
   bool get tieneSesionYt => puente.api.auth.isLoggedIn;
   int get posicionActualMs => ytPlayer.posicion.inMilliseconds;
 
-  Track? get actual => (_indice >= 0 && _indice < _colaSpotify.length) ? _colaSpotify[_indice] : null;
+  Track? get actual => (_indice >= 0 && _indice < _colaSpotify.length)
+      ? _colaSpotify[_indice]
+      : null;
 
   void _suscribirYtPlayer() {
     ytPlayer.alAcabarLaCola = () => siguiente(automatico: true);
     ytPlayer.obtenerSiguientePista = _resolverSiguienteYtTrack;
+    ytPlayer.siguienteEsDelAlbum = () => _indice + 1 < _pistasDelAlbum;
     ytPlayer.alPromoverPorCrossfade = _alPromoverPorCrossfade;
-    _subSonando = ytPlayer.cambiosDeSonando.listen((_) => _actualizarEstadoController());
+    _subSonando = ytPlayer.cambiosDeSonando.listen(
+      (_) => _actualizarEstadoController(),
+    );
     _subPosicion = ytPlayer.cambiosDePosicion.listen((pos) {
       controller.progressMs.value = pos.inMilliseconds;
     });
@@ -51,7 +58,7 @@ class ReproduccionLibre {
     return puente.equivalenteDe(_colaSpotify[_indice + 1]);
   }
 
-  Future<void> _alPromoverPorCrossfade(YtTrack _) async {
+  void _alPromoverPorCrossfade(YtTrack _) {
     if (_indice + 1 < _colaSpotify.length) {
       _indice++;
       _actualizarEstadoController();
@@ -84,35 +91,50 @@ class ReproduccionLibre {
     controller.notificar();
   }
 
-  Future<void> ponerLista(List<Track> pistas, {int desde = 0, String? contextUri}) async {
+  Future<void> ponerLista(
+    List<Track> pistas, {
+    int desde = 0,
+    String? contextUri,
+    bool albumOrdenado = false,
+  }) async {
     if (pistas.isEmpty) return;
     _colaSpotify = List.unmodifiable(pistas);
+    _pistasDelAlbum = albumOrdenado ? pistas.length : 0;
     _contextUri = contextUri;
     _indice = desde.clamp(0, pistas.length - 1);
     await _reproducirActual();
   }
 
   Future<void> _reproducirActual() async {
+    final peticion = ++_peticion;
     final trackTarget = actual;
     if (trackTarget == null) return;
 
-    final ytTrack = await puente.equivalenteDe(trackTarget);
-    if (ytTrack == null) {
-      controller.lastError = 'No se encontró "${trackTarget.name}" en YouTube.';
-      controller.notificar();
-      if (_indice + 1 < _colaSpotify.length) {
-        _indice++;
-        await _reproducirActual();
+    try {
+      await ytPlayer.invalidarTransicion();
+      if (peticion != _peticion) return;
+      final ytTrack = await puente.equivalenteDe(trackTarget);
+      if (peticion != _peticion) return;
+      if (ytTrack == null) {
+        controller.lastError =
+            'No se encontró "${trackTarget.name}" en YouTube.';
+        controller.notificar();
+        if (_indice + 1 < _colaSpotify.length) {
+          _indice++;
+          await _reproducirActual();
+        }
+        return;
       }
-      return;
-    }
 
-    await ytPlayer.reproducirPista(ytTrack);
-    _actualizarEstadoController();
-
-    if (_indice + 1 < _colaSpotify.length) {
-      final proxima = _colaSpotify[_indice + 1];
-      unawaited(puente.equivalenteDe(proxima).catchError((_) => null));
+      await ytPlayer.reproducirPista(ytTrack);
+      if (peticion != _peticion) return;
+      _actualizarEstadoController();
+      if (_indice + 1 < _colaSpotify.length) {
+        final proxima = _colaSpotify[_indice + 1];
+        unawaited(puente.equivalenteDe(proxima).catchError((_) => null));
+      }
+    } finally {
+      if (peticion == _peticion) ytPlayer.reanudarPreparacion();
     }
   }
 
@@ -173,7 +195,8 @@ class ReproduccionLibre {
     if (lista.isNotEmpty) {
       await ponerLista(lista, desde: desde);
     } else {
-      controller.lastError = 'No se pudieron obtener las canciones de la lista.';
+      controller.lastError =
+          'No se pudieron obtener las canciones de la lista.';
       controller.notificar();
     }
   }
@@ -198,7 +221,8 @@ class ReproduccionLibre {
         final id = contextUri.substring('spotify:album:'.length);
         pistas = await api.albumTracks(id);
       } else {
-        controller.lastError = 'Contexto de reproducción no soportado en modo libre.';
+        controller.lastError =
+            'Contexto de reproducción no soportado en modo libre.';
         controller.notificar();
         return;
       }
@@ -209,7 +233,12 @@ class ReproduccionLibre {
     }
 
     if (pistas.isNotEmpty) {
-      await ponerLista(pistas, desde: desde, contextUri: contextUri);
+      await ponerLista(
+        pistas,
+        desde: desde,
+        contextUri: contextUri,
+        albumOrdenado: contextUri.startsWith('spotify:album:'),
+      );
     } else {
       controller.lastError = 'No se encontraron canciones en este contexto.';
       controller.notificar();
@@ -225,8 +254,10 @@ class ReproduccionLibre {
   }
 
   void dispose() {
+    _peticion++;
     ytPlayer.alAcabarLaCola = null;
     ytPlayer.obtenerSiguientePista = null;
+    ytPlayer.siguienteEsDelAlbum = null;
     ytPlayer.alPromoverPorCrossfade = null;
     unawaited(_subSonando?.cancel());
     unawaited(_subPosicion?.cancel());

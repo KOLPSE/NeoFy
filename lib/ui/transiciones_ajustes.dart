@@ -39,11 +39,15 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (!compacto) ...[
-              T('Transiciones entre canciones', style: theme.textTheme.bodyMedium),
+              T(
+                'Transiciones entre canciones',
+                style: theme.textTheme.bodyMedium,
+              ),
               const SizedBox(height: 8),
             ],
             SegmentedButton<ModoTransicion>(
               showSelectedIcon: false,
+              direction: compacto ? Axis.vertical : Axis.horizontal,
               selected: {modo},
               onSelectionChanged: (seleccion) {
                 unawaited(settings.setModoTransicion(seleccion.single));
@@ -70,6 +74,15 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+            T(
+              'Disponible en la reproducción libre mediante YouTube.',
+              style: theme.textTheme.bodySmall,
+            ),
+            if (modo == ModoTransicion.automix)
+              T(
+                'Si no hay análisis de audio, se aplica el desfase configurado.',
+                style: theme.textTheme.bodySmall,
+              ),
             if (modo == ModoTransicion.crossfade) ...[
               const SizedBox(height: 10),
               Row(
@@ -95,9 +108,8 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
                 max: kCrossfadeMaxSegundos.toDouble(),
                 divisions: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
                 label: '$segundos s',
-                onChanged: (valor) => unawaited(
-                  settings.setCrossfadeSegundos(valor.round()),
-                ),
+                onChanged: (valor) =>
+                    unawaited(settings.setCrossfadeSegundos(valor.round())),
               ),
             ],
           ],

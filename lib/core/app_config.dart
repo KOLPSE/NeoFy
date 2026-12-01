@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.6.0.401';
+const String kVersion = '1.6.0.500';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -27,9 +27,9 @@ enum CanalActualizacion {
   String get valor => name;
 
   String get proyecto => switch (this) {
-        CanalActualizacion.estable => kProyectoActualizaciones,
-        CanalActualizacion.preview => kProyectoActualizacionesPreview,
-      };
+    CanalActualizacion.estable => kProyectoActualizaciones,
+    CanalActualizacion.preview => kProyectoActualizacionesPreview,
+  };
 
   static CanalActualizacion desdeValor(
     String? valor, {
@@ -47,8 +47,9 @@ final RegExp kRegexVersionValida = RegExp(r'^\d+\.\d+\.\d+(?:\.\d{3})?$');
 
 bool esVersionPreview(String version) => kRegexVersionPreview.hasMatch(version);
 
-CanalActualizacion canalDeVersion(String version) =>
-    esVersionPreview(version) ? CanalActualizacion.preview : CanalActualizacion.estable;
+CanalActualizacion canalDeVersion(String version) => esVersionPreview(version)
+    ? CanalActualizacion.preview
+    : CanalActualizacion.estable;
 
 bool get kEsCompilacionPreview => esVersionPreview(kVersion);
 
@@ -206,6 +207,8 @@ class AppConfig {
 
   /// Duración del desfase simple (crossfade) en segundos.
   int crossfadeSegundos;
+  final File? _archivo;
+  Future<void> _guardado = Future.value();
 
   AppConfig({
     this.clientId = kDefaultClientId,
@@ -230,6 +233,7 @@ class AppConfig {
     CanalActualizacion? canalActualizacion,
     this.modoTransicion = ModoTransicion.desactivado,
     int crossfadeSegundos = kCrossfadeDefaultSegundos,
+    this._archivo,
   }) : temaColores = temaColores ?? {},
        desfasesLetraMs = desfasesLetraMs ?? {},
        canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion),
@@ -240,14 +244,15 @@ class AppConfig {
 
   static File get _file => File(p.join(appDataDir().path, 'config.json'));
 
-  static Future<AppConfig> load() async {
+  static Future<AppConfig> load({File? archivo}) async {
     try {
-      final f = _file;
-      if (!await f.exists()) return AppConfig();
+      final f = archivo ?? _file;
+      if (!await f.exists()) return AppConfig(archivo: archivo);
       final map = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
       final temaGuardado = map['tema'] as String?;
       final temaElegido = map['temaElegido'] == true;
       return AppConfig(
+        archivo: archivo,
         clientId: (map['clientId'] as String?) ?? kDefaultClientId,
         initialVolume: (map['initialVolume'] as int?) ?? 60,
         bitrate: (map['bitrate'] as int?) ?? 320,
@@ -269,19 +274,22 @@ class AppConfig {
         },
         menusEnElemento: (map['menusEnElemento'] as bool?) ?? true,
         sidebarPlegado: (map['sidebarPlegado'] as bool?) ?? false,
-        anchoSidebarIzquierdo:
-            (map['anchoSidebarIzquierdo'] as num?)?.toDouble(),
+        anchoSidebarIzquierdo: (map['anchoSidebarIzquierdo'] as num?)
+            ?.toDouble(),
         sidebarDerechoPlegado: (map['sidebarDerechoPlegado'] as bool?) ?? false,
         anchoSidebarDerecho: (map['anchoSidebarDerecho'] as num?)?.toDouble(),
         canalActualizacion: CanalActualizacion.desdeValor(
           map['canalActualizacion'] as String?,
         ),
         modoTransicion: ModoTransicion.desdeValor(
-          map['modoTransicion'] as String?,
+          map['modoTransicion'] is String
+              ? map['modoTransicion'] as String
+              : null,
         ),
-        crossfadeSegundos:
-            (map['crossfadeSegundos'] as num?)?.toInt() ??
-            kCrossfadeDefaultSegundos,
+        crossfadeSegundos: switch (map['crossfadeSegundos']) {
+          final num segundos when segundos.isFinite => segundos.toInt(),
+          _ => kCrossfadeDefaultSegundos,
+        },
         modoLetraPorPalabras: (map['modoLetraPorPalabras'] as bool?) ?? false,
         sincronizacionPorVoz: (map['sincronizacionPorVoz'] as bool?) ?? false,
         desfasesLetraMs: {
@@ -295,12 +303,21 @@ class AppConfig {
         },
       );
     } catch (_) {
-      return AppConfig();
+      return AppConfig(archivo: archivo);
     }
   }
 
-  Future<void> save() async {
-    await _file.writeAsString(
+  Future<void> save() {
+    final guardado = _guardado.then((_) => _escribirConfig());
+    _guardado = guardado.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return guardado;
+  }
+
+  Future<void> _escribirConfig() async {
+    await (_archivo ?? _file).writeAsString(
       jsonEncode({
         'clientId': clientId,
         'initialVolume': initialVolume,

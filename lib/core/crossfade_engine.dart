@@ -3,10 +3,13 @@ import 'dart:math' as math;
 
 import 'package:media_kit/media_kit.dart';
 
+import 'automix/automix_models.dart';
+
 /// Configuración del motor de transición simple por desfase (crossfade).
 class CrossfadeConfig {
   const CrossfadeConfig({
     this.enabled = false,
+    this.automix = false,
     this.duration = const Duration(seconds: 5),
     this.prebufferWindow = const Duration(seconds: 8),
     this.tickInterval = const Duration(milliseconds: 50),
@@ -14,6 +17,7 @@ class CrossfadeConfig {
 
   /// Activa o desactiva el crossfade entre pistas consecutivas.
   final bool enabled;
+  final bool automix;
 
   /// Duración del solapamiento entre la pista saliente y la entrante.
   final Duration duration;
@@ -34,12 +38,14 @@ class CrossfadeConfig {
 
   CrossfadeConfig copyWith({
     bool? enabled,
+    bool? automix,
     Duration? duration,
     Duration? prebufferWindow,
     Duration? tickInterval,
   }) {
     return CrossfadeConfig(
       enabled: enabled ?? this.enabled,
+      automix: automix ?? this.automix,
       duration: duration ?? this.duration,
       prebufferWindow: prebufferWindow ?? this.prebufferWindow,
       tickInterval: tickInterval ?? this.tickInterval,
@@ -50,6 +56,7 @@ class CrossfadeConfig {
   bool operator ==(Object other) {
     return other is CrossfadeConfig &&
         other.enabled == enabled &&
+        other.automix == automix &&
         other.duration == duration &&
         other.prebufferWindow == prebufferWindow &&
         other.tickInterval == tickInterval;
@@ -57,7 +64,7 @@ class CrossfadeConfig {
 
   @override
   int get hashCode =>
-      Object.hash(enabled, duration, prebufferWindow, tickInterval);
+      Object.hash(enabled, automix, duration, prebufferWindow, tickInterval);
 }
 
 /// Curva de volumen equal-power para evitar la caída percibida de ~3 dB
@@ -101,7 +108,11 @@ abstract class AudioDeck {
 }
 
 /// Implementación de [AudioDeck] respaldada por `media_kit.Player` (libmpv).
-class MediaKitAudioDeck implements AudioDeck {
+abstract interface class TempoAudioDeck {
+  Future<void> setRate(double rate);
+}
+
+class MediaKitAudioDeck implements AudioDeck, TempoAudioDeck {
   MediaKitAudioDeck() : _player = Player();
 
   final Player _player;
@@ -148,6 +159,9 @@ class MediaKitAudioDeck implements AudioDeck {
       _player.setVolume(volume.clamp(0.0, 100.0));
 
   @override
+  Future<void> setRate(double rate) => _player.setRate(rate);
+
+  @override
   Future<void> stop() => _player.stop();
 
   @override
@@ -156,10 +170,7 @@ class MediaKitAudioDeck implements AudioDeck {
 
 /// Identificador de la pista prebuffeada en el reproductor en espera.
 class PrebufferedTrack<T> {
-  const PrebufferedTrack({
-    required this.track,
-    required this.source,
-  });
+  const PrebufferedTrack({required this.track, required this.source});
 
   final T track;
   final String source;
@@ -169,23 +180,16 @@ class PrebufferedTrack<T> {
 /// con prebuffering anticipado, curva equal-power y limpieza del deck saliente.
 class DualDeckCrossfadeController<T> {
   DualDeckCrossfadeController({
-    required AudioDeck Function() deckFactory,
+    required this._deckFactory,
     required this.resolveNextTrack,
     required this.resolveSource,
-    required this.trackKey,
-    CrossfadeConfig config = const CrossfadeConfig(),
+    this.planTransition,
+    this._config = const CrossfadeConfig(),
     double initialVolume = 60.0,
     DateTime Function()? now,
-  })  : // ignore: prefer_initializing_formals
-        _deckFactory = deckFactory,
-        // ignore: prefer_initializing_formals
-        _config = config,
-        _masterVolume = initialVolume.clamp(0.0, 100.0),
-        _now = now ?? DateTime.now {
+  }) : _masterVolume = initialVolume.clamp(0.0, 100.0),
+       _now = now ?? DateTime.now {
     _activeDeck = _deckFactory();
-    _standbyDeck = _deckFactory();
-    unawaited(_activeDeck.setVolume(_masterVolume));
-    unawaited(_standbyDeck.setVolume(0.0));
     _bindActiveDeckStreams();
   }
 
@@ -197,8 +201,12 @@ class DualDeckCrossfadeController<T> {
   /// Resuelve la URL o ruta reproducible de una pista.
   final Future<String> Function(T track) resolveSource;
 
-  /// Identificador único de una pista para evitar prebufferear dos veces la misma.
-  final String Function(T track) trackKey;
+  final Future<TransitionPlan?> Function(
+    String outgoingSource,
+    Duration outgoingDuration,
+    PrebufferedTrack<T> incoming,
+  )?
+  planTransition;
 
   final DateTime Function() _now;
 
@@ -209,10 +217,10 @@ class DualDeckCrossfadeController<T> {
   double get masterVolume => _masterVolume;
 
   late AudioDeck _activeDeck;
-  late AudioDeck _standbyDeck;
+  AudioDeck? _standbyDeck;
 
   AudioDeck get activeDeck => _activeDeck;
-  AudioDeck get standbyDeck => _standbyDeck;
+  AudioDeck get standbyDeck => _standbyDeck ??= _deckFactory();
 
   final _playingCtrl = StreamController<bool>.broadcast();
   final _positionCtrl = StreamController<Duration>.broadcast();
@@ -226,7 +234,7 @@ class DualDeckCrossfadeController<T> {
 
   /// Se invoca cuando el crossfade termina (o cuando el deck en espera pasa
   /// a ser el deck activo) con la pista que ha pasado a primer plano.
-  FutureOr<void> Function(T nextTrack)? onTrackPromoted;
+  void Function(T nextTrack)? onTrackPromoted;
 
   /// Se invoca cuando comienza el crossfade hacia [nextTrack].
   void Function(T nextTrack)? onCrossfadeStarted;
@@ -235,9 +243,18 @@ class DualDeckCrossfadeController<T> {
   StreamSubscription<Duration>? _subPosition;
   StreamSubscription<bool>? _subCompleted;
   StreamSubscription<String>? _subError;
+  StreamSubscription<String>? _subStandbyError;
 
   PrebufferedTrack<T>? _prebuffered;
-  String? _prebufferingKey;
+  String? _activeSource;
+  TransitionPlan? _plan;
+  int _generation = 0;
+  Future<void> _operations = Future.value();
+  bool _timingQueued = false;
+  bool _tickQueued = false;
+  bool _deferPrebuffer = false;
+  Duration? _retryAfter;
+  ({Duration start, Duration duration, double from, double to})? _rateRestore;
   bool _prebuffering = false;
   bool _crossfading = false;
   bool _openingActive = false;
@@ -246,6 +263,7 @@ class DualDeckCrossfadeController<T> {
   Timer? _fadeTimer;
   DateTime? _fadeStartedAt;
   Duration _fadeElapsedBeforePause = Duration.zero;
+  Duration _fadeDuration = Duration.zero;
   double _lastFadeProgress = 0.0;
   T? _crossfadingTarget;
 
@@ -258,7 +276,29 @@ class DualDeckCrossfadeController<T> {
   Duration get duration => _activeDeck.duration;
 
   void updateConfig(CrossfadeConfig newConfig) {
+    if (_config == newConfig) return;
     _config = newConfig;
+    _inBackground(invalidatePrebuffer());
+  }
+
+  Future<void> _run(Future<void> Function() action) {
+    final operation = _operations.then((_) => action());
+    _operations = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
+  void _inBackground(Future<void> operation) {
+    unawaited(
+      operation.then<void>(
+        (_) {},
+        onError: (Object error, StackTrace _) {
+          if (!_disposed) _errorCtrl.add(error.toString());
+        },
+      ),
+    );
   }
 
   void _bindActiveDeckStreams() {
@@ -267,245 +307,368 @@ class DualDeckCrossfadeController<T> {
     unawaited(_subCompleted?.cancel());
     unawaited(_subError?.cancel());
 
-    _subPlaying = _activeDeck.playingStream.listen((val) {
-      if (!_disposed) _playingCtrl.add(val);
+    final deck = _activeDeck;
+    _subPlaying = deck.playingStream.listen((val) {
+      if (!_disposed && identical(deck, _activeDeck)) _playingCtrl.add(val);
     });
-    _subPosition = _activeDeck.positionStream.listen((pos) {
-      if (_disposed) return;
+    _subPosition = deck.positionStream.listen((pos) {
+      if (_disposed || !identical(deck, _activeDeck)) return;
       _positionCtrl.add(pos);
-      _evaluateTiming(pos, _activeDeck.duration);
+      if (!_timingQueued &&
+          (_config.enabled || _rateRestore != null) &&
+          !_deferPrebuffer) {
+        _timingQueued = true;
+        _inBackground(
+          _run(() async {
+            _timingQueued = false;
+            if (identical(deck, _activeDeck)) await _evaluateTiming();
+          }),
+        );
+      }
     });
-    _subCompleted = _activeDeck.completedStream.listen((completed) {
-      if (_disposed || !completed || _openingActive || _crossfading) return;
-      _completedCtrl.add(null);
+    _subCompleted = deck.completedStream.listen((completed) {
+      if (_disposed || !completed || _openingActive) return;
+      final generation = _generation;
+      _inBackground(
+        _run(() async {
+          if (_disposed ||
+              _deferPrebuffer ||
+              generation != _generation ||
+              !identical(deck, _activeDeck)) {
+            return;
+          }
+          if (_crossfading) {
+            await _completeCrossfade();
+          } else if (_plan?.strategy == AutoMixStrategy.gaplessCut &&
+              _prebuffered != null) {
+            if (await _startCrossfade(Duration.zero, _plan)) return;
+            _completedCtrl.add(null);
+          } else {
+            _completedCtrl.add(null);
+          }
+        }),
+      );
     });
-    _subError = _activeDeck.errorStream.listen((err) {
-      if (!_disposed) _errorCtrl.add(err);
+    _subError = deck.errorStream.listen((err) {
+      if (!_disposed && identical(deck, _activeDeck)) _errorCtrl.add(err);
     });
   }
 
-  /// Abre una pista en el reproductor activo, cancelando cualquier crossfade
-  /// o prebuffering previo.
-  Future<void> openTrack(String source, {bool play = true}) async {
-    if (_disposed) return;
-    _openingActive = true;
-    try {
-      await _cancelCrossfadeAndResetStandby();
-      await _activeDeck.setVolume(_masterVolume);
-      await _activeDeck.open(source, play: play);
-    } finally {
-      _openingActive = false;
-    }
+  Future<void> openTrack(String source, {bool play = true}) {
+    final generation = ++_generation;
+    return _run(() async {
+      if (_disposed) return;
+      _openingActive = true;
+      try {
+        await _resetStandby();
+        await _activeDeck.setVolume(_masterVolume);
+        _rateRestore = null;
+        await _setRate(_activeDeck, 1.0);
+        await _activeDeck.open(source, play: play);
+        _activeSource = source;
+      } finally {
+        _openingActive = false;
+        if (generation == _generation) _deferPrebuffer = false;
+      }
+    });
   }
 
-  /// Limpia el estado de prebuffering del reproductor en espera (p. ej. al
-  /// cambiar la cola).
-  Future<void> invalidatePrebuffer() async {
-    if (_crossfading) return;
-    _prebuffered = null;
-    _prebufferingKey = null;
-    await _standbyDeck.stop();
-    await _standbyDeck.setVolume(0.0);
+  /// Descarta la pista preparada y cualquier resolución en curso.
+  Future<void> invalidatePrebuffer({bool defer = false}) {
+    _generation++;
+    if (defer) _deferPrebuffer = true;
+    return _run(() async {
+      if (!_disposed) await _resetStandby();
+    });
   }
 
-  Future<void> play() async {
+  void resumePrebuffer() => _deferPrebuffer = false;
+
+  Future<void> play() => _run(() async {
     if (_disposed) return;
     await _activeDeck.play();
     if (_crossfading) {
-      await _standbyDeck.play();
-      _resumeFadeTimer();
+      await standbyDeck.play();
+      _fadeStartedAt = _now();
+      _startFadeTimer();
     }
-  }
+  });
 
-  Future<void> pause() async {
+  Future<void> pause() => _run(() async {
     if (_disposed) return;
+    _fadeTimer?.cancel();
+    _fadeTimer = null;
+    final startedAt = _fadeStartedAt;
+    if (startedAt != null) {
+      _fadeElapsedBeforePause += _now().difference(startedAt);
+      _fadeStartedAt = null;
+    }
     await _activeDeck.pause();
-    if (_crossfading) {
-      await _standbyDeck.pause();
-      _pauseFadeTimer();
+    if (_crossfading) await standbyDeck.pause();
+  });
+
+  Future<void> seek(Duration target) {
+    _generation++;
+    return _run(() async {
+      if (_disposed) return;
+      await _resetStandby();
+      _rateRestore = null;
+      await _setRate(_activeDeck, 1.0);
+      await _activeDeck.seek(target);
+    });
+  }
+
+  Future<void> stop() {
+    _generation++;
+    return _run(() async {
+      if (_disposed) return;
+      await _resetStandby();
+      _rateRestore = null;
+      _activeSource = null;
+      await _activeDeck.stop();
+      _deferPrebuffer = false;
+    });
+  }
+
+  Future<void> setMasterVolume(double volume) {
+    _masterVolume = volume.clamp(0.0, 100.0);
+    return _run(() async {
+      if (_disposed) return;
+      if (_crossfading) {
+        await _applyFadeVolumes(_lastFadeProgress);
+      } else {
+        await _activeDeck.setVolume(_masterVolume);
+      }
+    });
+  }
+
+  Future<void> _evaluateTiming() async {
+    final restore = _rateRestore;
+    if (restore != null && !_disposed && _activeDeck.playing) {
+      final elapsed = position - restore.start;
+      final t = (elapsed.inMilliseconds / restore.duration.inMilliseconds)
+          .clamp(0.0, 1.0);
+      final eased = (1 - math.cos(math.pi * t)) / 2;
+      await _setRate(
+        _activeDeck,
+        restore.from + (restore.to - restore.from) * eased,
+      );
+      if (t >= 1.0) _rateRestore = null;
     }
-  }
-
-  Future<void> seek(Duration target) async {
-    if (_disposed) return;
-    if (_crossfading) {
-      await _cancelCrossfadeAndResetStandby();
-      await _activeDeck.setVolume(_masterVolume);
+    if (_disposed ||
+        _openingActive ||
+        _deferPrebuffer ||
+        !_config.enabled ||
+        _crossfading ||
+        !_activeDeck.playing) {
+      return;
     }
-    await _activeDeck.seek(target);
-  }
-
-  Future<void> stop() async {
-    if (_disposed) return;
-    await _cancelCrossfadeAndResetStandby();
-    await _activeDeck.stop();
-    await _activeDeck.setVolume(_masterVolume);
-  }
-
-  Future<void> setMasterVolume(double volume) async {
-    final clamped = volume.clamp(0.0, 100.0);
-    _masterVolume = clamped;
-    if (_disposed) return;
-    if (_crossfading) {
-      await _applyFadeVolumes(_lastFadeProgress);
-    } else {
-      await _activeDeck.setVolume(clamped);
-    }
-  }
-
-  void _evaluateTiming(Duration pos, Duration dur) {
-    if (_disposed || _openingActive || _crossfading) return;
-    if (dur <= Duration.zero) return;
+    final pos = _activeDeck.position;
+    final dur = _activeDeck.duration;
     final remaining = dur - pos;
-    if (remaining <= Duration.zero) return;
-
-    final lead = _config.effectivePrebufferLead;
-    if (remaining <= lead && !_prebuffering && _prebuffered == null) {
-      unawaited(_prebufferNextIfAvailable());
+    if (_config.duration <= Duration.zero ||
+        dur <= _config.duration ||
+        remaining <= Duration.zero ||
+        _activeSource == null) {
+      return;
     }
 
-    if (_config.enabled &&
-        _config.duration > Duration.zero &&
-        dur > _config.duration &&
-        _activeDeck.playing &&
-        remaining <= _config.duration) {
-      unawaited(_startCrossfadeIfReady());
+    final lead = _config.automix
+        ? const Duration(seconds: 35)
+        : _config.effectivePrebufferLead;
+    final retryAfter = _retryAfter;
+    if (remaining <= lead &&
+        !_prebuffering &&
+        _prebuffered == null &&
+        (retryAfter == null || pos >= retryAfter)) {
+      unawaited(_prebufferNext(dur));
+    }
+
+    var plan = _plan;
+    if (_prebuffered == null || plan?.strategy == AutoMixStrategy.gaplessCut) {
+      return;
+    }
+    if (plan != null && pos.inMilliseconds - plan.mixOutStartMs > 750) {
+      plan = null;
+    }
+    final start = plan == null
+        ? dur - _config.duration
+        : Duration(milliseconds: plan.mixOutStartMs);
+    if (pos < start) return;
+    final planned = plan == null
+        ? _config.duration
+        : Duration(milliseconds: plan.transitionDurationMs);
+    final fade = planned - (pos - start);
+    if (fade > const Duration(milliseconds: 100)) {
+      await _startCrossfade(fade, plan);
     }
   }
 
-  Future<void> _prebufferNextIfAvailable() async {
-    if (_disposed || _prebuffering || _crossfading) return;
+  Future<void> _prebufferNext(Duration currentDuration) async {
+    final generation = _generation;
+    final outgoing = _activeSource!;
+    final analyze = _config.automix ? planTransition : null;
     _prebuffering = true;
     try {
       final next = await resolveNextTrack();
-      if (_disposed || next == null) return;
-      final key = trackKey(next);
-      if (_prebuffered != null && trackKey(_prebuffered!.track) == key) {
-        return;
+      if (!_isCurrent(generation) || next == null) return;
+      final source = await resolveSource(next);
+      if (!_isCurrent(generation)) return;
+      final track = PrebufferedTrack(track: next, source: source);
+      await _run(() async {
+        if (!_isCurrent(generation)) return;
+        final deck = standbyDeck;
+        await _subStandbyError?.cancel();
+        _subStandbyError = deck.errorStream.listen((_) {
+          if (_isCurrent(generation)) {
+            _inBackground(
+              _run(() async {
+                if (!_isCurrent(generation)) return;
+                final ended =
+                    _crossfading &&
+                    !_activeDeck.playing &&
+                    position >= duration;
+                _generation++;
+                await _resetStandby();
+                _retryAfter = position + const Duration(seconds: 2);
+                if (ended) _completedCtrl.add(null);
+              }),
+            );
+          }
+        });
+        await deck.setVolume(0.0);
+        await _setRate(deck, 1.0);
+        await deck.open(source, play: false);
+        if (_isCurrent(generation)) _prebuffered = track;
+      });
+      if (analyze != null && _isCurrent(generation)) {
+        final plan = await analyze(outgoing, currentDuration, track);
+        if (_isCurrent(generation) && !_crossfading) _plan = plan;
       }
-      _prebufferingKey = key;
-      final src = await resolveSource(next);
-      if (_disposed || _prebufferingKey != key || _crossfading) return;
-
-      await _standbyDeck.setVolume(0.0);
-      await _standbyDeck.open(src, play: false);
-      if (_disposed || _prebufferingKey != key || _crossfading) return;
-      _prebuffered = PrebufferedTrack<T>(track: next, source: src);
-    } catch (_) {
-      // Si falla el prebuffering, el reproductor caerá en el flujo normal al terminar.
+    } on Exception {
+      // La precarga es opcional: al terminar se usa el avance normal.
     } finally {
+      if (_isCurrent(generation)) {
+        _retryAfter = position + const Duration(seconds: 2);
+      }
       _prebuffering = false;
     }
   }
 
-  Future<void> _startCrossfadeIfReady() async {
-    if (_disposed || _crossfading || !_config.enabled) return;
+  bool _isCurrent(int generation) =>
+      !_disposed &&
+      generation == _generation &&
+      _config.enabled &&
+      !_deferPrebuffer;
+
+  Future<bool> _startCrossfade(Duration fade, TransitionPlan? plan) async {
     final pre = _prebuffered;
-    if (pre == null) return;
+    if (pre == null) return false;
+    final generation = _generation;
+    try {
+      if (plan != null && plan.mixInStartMs > 0) {
+        await standbyDeck.seek(Duration(milliseconds: plan.mixInStartMs));
+      }
+      await _setRate(standbyDeck, plan?.incomingInitialRate ?? 1.0);
+      await standbyDeck.play();
+    } on Exception {
+      _generation++;
+      await _resetStandby();
+      return false;
+    }
+    if (!_isCurrent(generation)) return false;
 
     _crossfading = true;
     _crossfadingTarget = pre.track;
-    _lastFadeProgress = 0.0;
-    _fadeElapsedBeforePause = Duration.zero;
+    _fadeDuration = fade;
+    _plan = plan;
     _fadeStartedAt = _now();
-
-    try {
-      await _standbyDeck.setVolume(0.0);
-      await _standbyDeck.play();
-      onCrossfadeStarted?.call(pre.track);
+    onCrossfadeStarted?.call(pre.track);
+    if (fade == Duration.zero) {
+      await _completeCrossfade();
+    } else {
       _startFadeTimer();
-    } catch (_) {
-      await _cancelCrossfadeAndResetStandby();
-      await _activeDeck.setVolume(_masterVolume);
     }
+    return true;
   }
 
   void _startFadeTimer() {
     _fadeTimer?.cancel();
+    final generation = _generation;
     _fadeTimer = Timer.periodic(_config.tickInterval, (_) {
-      unawaited(_onFadeTick());
+      if (_tickQueued) return;
+      _tickQueued = true;
+      _inBackground(
+        _run(() async {
+          _tickQueued = false;
+          if (_isCurrent(generation)) await _onFadeTick();
+        }),
+      );
     });
   }
 
-  void _pauseFadeTimer() {
-    _fadeTimer?.cancel();
-    _fadeTimer = null;
-    if (_fadeStartedAt != null) {
-      _fadeElapsedBeforePause += _now().difference(_fadeStartedAt!);
-      _fadeStartedAt = null;
-    }
-  }
-
-  void _resumeFadeTimer() {
-    if (!_crossfading || _fadeTimer != null) return;
-    _fadeStartedAt = _now();
-    _startFadeTimer();
-  }
-
   Future<void> _onFadeTick() async {
-    if (_disposed || !_crossfading) return;
-    final totalMs = _config.duration.inMilliseconds;
-    if (totalMs <= 0) {
-      await _completeCrossfade();
-      return;
-    }
-    final currentRun =
-        _fadeStartedAt != null ? _now().difference(_fadeStartedAt!) : Duration.zero;
-    final elapsed = _fadeElapsedBeforePause + currentRun;
-    final t = (elapsed.inMilliseconds / totalMs).clamp(0.0, 1.0);
+    if (_disposed || !_crossfading || _fadeStartedAt == null) return;
+    final generation = _generation;
+    final elapsed =
+        _fadeElapsedBeforePause + _now().difference(_fadeStartedAt!);
+    final t = (elapsed.inMicroseconds / _fadeDuration.inMicroseconds).clamp(
+      0.0,
+      1.0,
+    );
     _lastFadeProgress = t;
-
     await _applyFadeVolumes(t);
-
-    if (t >= 1.0) {
-      await _completeCrossfade();
-    }
+    if (t >= 1.0 && _isCurrent(generation)) await _completeCrossfade();
   }
 
-  /// Permite avanzar manualmente un paso del crossfade en pruebas unitarias
-  /// usando el reloj inyectado.
-  Future<void> stepCrossfadeForTest() => _onFadeTick();
+  /// Avanza un paso con el reloj inyectado en las pruebas.
+  Future<void> stepCrossfadeForTest() => _run(_onFadeTick);
 
   Future<void> _applyFadeVolumes(double t) async {
-    final outVol = _masterVolume * EqualPowerCurve.outgoingGain(t);
-    final inVol = _masterVolume * EqualPowerCurve.incomingGain(t);
-    await _activeDeck.setVolume(outVol);
-    await _standbyDeck.setVolume(inVol);
+    await _activeDeck.setVolume(
+      _masterVolume * EqualPowerCurve.outgoingGain(t),
+    );
+    await standbyDeck.setVolume(
+      _masterVolume * EqualPowerCurve.incomingGain(t),
+    );
   }
 
   Future<void> _completeCrossfade() async {
-    _fadeTimer?.cancel();
-    _fadeTimer = null;
-    _fadeStartedAt = null;
-    _fadeElapsedBeforePause = Duration.zero;
-
-    if (!_crossfading) return;
-    final promotedTrack = _crossfadingTarget;
-
+    final track = _crossfadingTarget;
+    final source = _prebuffered?.source;
+    if (track == null || source == null) return;
+    final generation = _generation;
     final outgoing = _activeDeck;
-    final incoming = _standbyDeck;
+    final incoming = standbyDeck;
+    final plan = _plan;
 
-    // Intercambiamos roles: el deck entrante pasa a ser el activo.
+    await _subStandbyError?.cancel();
+    _subStandbyError = null;
+    await incoming.setVolume(_masterVolume);
+    if (!_isCurrent(generation)) return;
+    _generation++;
     _activeDeck = incoming;
+    _activeSource = source;
     _standbyDeck = outgoing;
-    _crossfading = false;
-    _crossfadingTarget = null;
-    _prebuffered = null;
-    _prebufferingKey = null;
-
-    await _activeDeck.setVolume(_masterVolume);
+    _clearTransition();
+    _rateRestore =
+        plan != null && plan.usesTimeStretch && plan.rateRestoreDurationMs > 0
+        ? (
+            start: incoming.position,
+            duration: Duration(milliseconds: plan.rateRestoreDurationMs),
+            from: plan.incomingInitialRate,
+            to: plan.incomingFinalRate,
+          )
+        : null;
     _bindActiveDeckStreams();
-
-    // Limpiamos y liberamos recursos del reproductor saliente.
+    onTrackPromoted?.call(track);
+    _positionCtrl.add(incoming.position);
+    _playingCtrl.add(incoming.playing);
     await outgoing.stop();
     await outgoing.setVolume(0.0);
-
-    if (promotedTrack != null) {
-      await onTrackPromoted?.call(promotedTrack);
-    }
   }
 
-  Future<void> _cancelCrossfadeAndResetStandby() async {
+  void _clearTransition() {
     _fadeTimer?.cancel();
     _fadeTimer = null;
     _fadeStartedAt = null;
@@ -514,24 +677,42 @@ class DualDeckCrossfadeController<T> {
     _crossfading = false;
     _crossfadingTarget = null;
     _prebuffered = null;
-    _prebufferingKey = null;
-    await _standbyDeck.stop();
-    await _standbyDeck.setVolume(0.0);
+    _plan = null;
+    _retryAfter = null;
   }
 
-  Future<void> dispose() async {
+  Future<void> _resetStandby() async {
+    final wasCrossfading = _crossfading;
+    _clearTransition();
+    await _subStandbyError?.cancel();
+    _subStandbyError = null;
+    if (wasCrossfading) await _activeDeck.setVolume(_masterVolume);
+    final standby = _standbyDeck;
+    if (standby == null) return;
+    await standby.setVolume(0.0);
+    await standby.stop();
+    await _setRate(standby, 1.0);
+  }
+
+  Future<void> _setRate(AudioDeck deck, double rate) async {
+    if (deck is TempoAudioDeck) await (deck as TempoAudioDeck).setRate(rate);
+  }
+
+  Future<void> dispose() {
     _disposed = true;
     _fadeTimer?.cancel();
-    _fadeTimer = null;
-    await _subPlaying?.cancel();
-    await _subPosition?.cancel();
-    await _subCompleted?.cancel();
-    await _subError?.cancel();
-    await _activeDeck.dispose();
-    await _standbyDeck.dispose();
-    await _playingCtrl.close();
-    await _positionCtrl.close();
-    await _completedCtrl.close();
-    await _errorCtrl.close();
+    return _run(() async {
+      await _subPlaying?.cancel();
+      await _subPosition?.cancel();
+      await _subCompleted?.cancel();
+      await _subError?.cancel();
+      await _subStandbyError?.cancel();
+      await _activeDeck.dispose();
+      await _standbyDeck?.dispose();
+      await _playingCtrl.close();
+      await _positionCtrl.close();
+      await _completedCtrl.close();
+      await _errorCtrl.close();
+    });
   }
 }

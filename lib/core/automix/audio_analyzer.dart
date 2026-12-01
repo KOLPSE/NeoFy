@@ -1,12 +1,12 @@
 library;
 
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
-import '../procesos.dart' show sufijoEjecutable;
 import 'automix_models.dart';
 import 'harmonic_matcher.dart';
 
@@ -34,10 +34,7 @@ class AudioAnalyzer {
     final durationMs = knownDurationMs ?? computedDurationMs;
 
     if (samples.isEmpty || sampleRate <= 0 || durationMs <= 0) {
-      return TrackAudioAnalysis(
-        trackId: trackId,
-        durationMs: durationMs,
-      );
+      return TrackAudioAnalysis(trackId: trackId, durationMs: durationMs);
     }
 
     final hopSamples = math.max(1, (sampleRate * _hopMs) ~/ 1000);
@@ -157,8 +154,10 @@ class AudioAnalyzer {
     }
 
     final introStartMs = (firstActive * hopMs).clamp(0, durationMs);
-    final outroSilenceStartMs =
-        ((lastActive + 1) * hopMs).clamp(introStartMs, durationMs);
+    final outroSilenceStartMs = ((lastActive + 1) * hopMs).clamp(
+      introStartMs,
+      durationMs,
+    );
 
     return (
       introStartMs: introStartMs,
@@ -305,8 +304,9 @@ class AudioAnalyzer {
     for (var i = bestBarOffset; i < beatPositions.length; i += beatsPerBar) {
       downbeatPositions.add(beatPositions[i]);
     }
-    final downbeatMs =
-        downbeatPositions.isNotEmpty ? downbeatPositions.first : bestPhaseMs;
+    final downbeatMs = downbeatPositions.isNotEmpty
+        ? downbeatPositions.first
+        : bestPhaseMs;
 
     return BeatGrid(
       bpm: double.parse(bpm.toStringAsFixed(2)),
@@ -363,18 +363,21 @@ class AudioAnalyzer {
       final avgPrev = segEnergySum / (w - segStartWin);
       final relDiff = avgPrev > 1e-6 ? (cur - avgPrev).abs() / avgPrev : 0.0;
 
-      final boundary = curSilence != segIsSilence ||
+      final boundary =
+          curSilence != segIsSilence ||
           (!curSilence && relDiff > 0.35 && (w - segStartWin) >= 2);
 
       if (boundary) {
         final startMs = (segStartWin * windowMs).clamp(0, durationMs);
         final endMs = (w * windowMs).clamp(startMs, durationMs);
-        segments.add(PhraseSegment(
-          startMs: startMs,
-          endMs: endMs,
-          energy: avgPrev,
-          isSilence: segIsSilence,
-        ));
+        segments.add(
+          PhraseSegment(
+            startMs: startMs,
+            endMs: endMs,
+            energy: avgPrev,
+            isSilence: segIsSilence,
+          ),
+        );
         segStartWin = w;
         segEnergySum = cur;
         segIsSilence = curSilence;
@@ -385,38 +388,44 @@ class AudioAnalyzer {
 
     final lastStartMs = (segStartWin * windowMs).clamp(0, durationMs);
     final lastAvg = segEnergySum / (winEnergies.length - segStartWin);
-    segments.add(PhraseSegment(
-      startMs: lastStartMs,
-      endMs: durationMs,
-      energy: lastAvg,
-      isSilence: segIsSilence,
-    ));
+    segments.add(
+      PhraseSegment(
+        startMs: lastStartMs,
+        endMs: durationMs,
+        energy: lastAvg,
+        isSilence: segIsSilence,
+      ),
+    );
 
     return segments;
   }
 
-  /// Optional helper: decodes an audio file or stream URL to mono 22050 Hz PCM
-  /// using `ffmpeg` if available on the system, then runs [analyzePcm].
-  /// Returns `null` gracefully if `ffmpeg` is missing or fails.
+  /// Analiza una ventana al principio o al final de la pista fuera del isolate de UI.
   static Future<TrackAudioAnalysis?> analyzeMedia(
     String pathOrUrl, {
-    String trackId = '',
-    int sampleRate = 22050,
-    int maxSeconds = 90,
+    required String trackId,
+    Duration? trackEnd,
   }) async {
     final ffmpeg = _findFfmpeg();
     if (ffmpeg == null) return null;
+    final executable = ffmpeg.path;
+    final endMs = trackEnd?.inMilliseconds;
+    const windowMs = 26000;
+    const sampleRate = 11025;
+    final offset = math.max(0, (endMs ?? 0) - windowMs);
 
-    try {
-      final proc = await Process.run(
-        ffmpeg.path,
-        [
+    return Isolate.run(() async {
+      try {
+        final proc = await Process.start(executable, [
+          '-nostdin',
           '-v',
           'error',
-          '-t',
-          '$maxSeconds',
+          if (offset > 0) ...['-ss', (offset / 1000).toStringAsFixed(3)],
           '-i',
           pathOrUrl,
+          '-t',
+          (windowMs / 1000).toStringAsFixed(3),
+          '-vn',
           '-ac',
           '1',
           '-ar',
@@ -424,35 +433,90 @@ class AudioAnalyzer {
           '-f',
           'f32le',
           'pipe:1',
-        ],
-        stdoutEncoding: null,
-      ).timeout(const Duration(seconds: 20));
-
-      if (proc.exitCode != 0) return null;
-      final bytes = proc.stdout;
-      if (bytes is! List<int> || bytes.length < 4) return null;
-
-      final u8 = Uint8List.fromList(bytes);
-      final bd = ByteData.sublistView(u8);
-      final sampleCount = u8.lengthInBytes ~/ 4;
-      final samples = List<double>.generate(
-        sampleCount,
-        (i) => bd.getFloat32(i * 4, Endian.little).toDouble(),
-      );
-
-      return analyzePcm(
-        samples,
-        sampleRate: sampleRate,
-        trackId: trackId,
-      );
-    } catch (_) {
-      return null;
-    }
+        ]);
+        final read = proc.stdout.fold(BytesBuilder(copy: false), (bytes, data) {
+          bytes.add(data);
+          return bytes;
+        });
+        final result =
+            await Future.wait<Object?>([
+              proc.exitCode,
+              read,
+              proc.stderr.drain<void>(),
+            ]).timeout(
+              const Duration(seconds: 10),
+              onTimeout: () {
+                proc.kill();
+                throw const ProcessException(
+                  'ffmpeg',
+                  [],
+                  'Tiempo de análisis agotado.',
+                );
+              },
+            );
+        final bytes = (result[1] as BytesBuilder).takeBytes();
+        if (result[0] != 0 || bytes.length < sampleRate * 4 * 3) return null;
+        final data = ByteData.sublistView(bytes);
+        final samples = Float64List(data.lengthInBytes ~/ 4);
+        for (var i = 0; i < samples.length; i++) {
+          samples[i] = data.getFloat32(i * 4, Endian.little);
+        }
+        final local = analyzePcm(
+          samples,
+          sampleRate: sampleRate,
+          trackId: trackId,
+        );
+        if (endMs != null && (offset + local.durationMs - endMs).abs() > 900) {
+          return null;
+        }
+        if (offset == 0) return local;
+        final grid = local.beatGrid;
+        return TrackAudioAnalysis(
+          trackId: local.trackId,
+          durationMs: endMs!,
+          beatGrid: grid == null
+              ? null
+              : BeatGrid(
+                  bpm: grid.bpm,
+                  confidence: grid.confidence,
+                  firstBeatMs: offset + grid.firstBeatMs,
+                  downbeatMs: offset + grid.downbeatMs,
+                  beatsPerBar: grid.beatsPerBar,
+                  beatPositionsMs: [
+                    for (final ms in grid.beatPositionsMs) offset + ms,
+                  ],
+                  downbeatPositionsMs: [
+                    for (final ms in grid.downbeatPositionsMs) offset + ms,
+                  ],
+                ),
+          musicalKey: local.musicalKey,
+          introAudioStartMs: offset + local.introAudioStartMs,
+          outroSilenceStartMs: math.min(
+            endMs,
+            offset + local.outroSilenceStartMs,
+          ),
+          phrases: [
+            for (final phrase in local.phrases)
+              PhraseSegment(
+                startMs: offset + phrase.startMs,
+                endMs: offset + phrase.endMs,
+                energy: phrase.energy,
+                isSilence: phrase.isSilence,
+              ),
+          ],
+          energyProfile: local.energyProfile,
+        );
+      } on Exception {
+        return null;
+      }
+    });
   }
 
   static File? _findFfmpeg() {
-    final name = 'ffmpeg$sufijoEjecutable';
-    final besideExe = File(p.join(p.dirname(Platform.resolvedExecutable), name));
+    final name = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
+    final besideExe = File(
+      p.join(p.dirname(Platform.resolvedExecutable), name),
+    );
     if (besideExe.existsSync()) return besideExe;
     final pathEnv = Platform.environment['PATH'];
     if (pathEnv == null) return null;

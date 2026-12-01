@@ -147,6 +147,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     ..onCambioDeModo = _alCambiarDeModo
     ..onCambioDiscord = _alCambiarDiscord
     ..onCambioCanalActualizacion = _alCambiarCanalActualizacion
+    ..onCambioTransicion = (modo, segundos) {
+      _ytPlayer?.setCrossfadeConfig(YtPlayer.configurarTransicion(modo, segundos));
+    }
     ..onCambioIdioma = () {
       _traductor.refrescar();
     };
@@ -207,7 +210,13 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       }
       _mediaKitInicializado = true;
     }
-    final player = YtPlayer(volumenInicial: widget.config.volumenNeoTube);
+    final player = YtPlayer(
+      volumenInicial: widget.config.volumenNeoTube,
+      crossfadeConfig: YtPlayer.configurarTransicion(
+        _settings.modoTransicion,
+        _settings.crossfadeSegundos,
+      ),
+    );
     player.alEmpezarAReproducir = _player.pause;
     player.onVolumenFijado = (v) {
       widget.config.volumenNeoTube = v;

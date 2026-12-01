@@ -262,6 +262,10 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     // Transiciones
     'Transiciones': 'Transitions',
     'Transiciones entre canciones': 'Track transitions',
+    'Disponible en la reproducción libre mediante YouTube.':
+        'Available in free playback through YouTube.',
+    'Si no hay análisis de audio, se aplica el desfase configurado.':
+        'Uses the configured crossfade duration when audio analysis is unavailable.',
     'Desactivado': 'Off',
     'Crossfade': 'Crossfade',
     'AutoMix': 'AutoMix',

@@ -59,7 +59,10 @@ void main() {
   test('AppConfig acota crossfadeSegundos y valida ModoTransicion', () {
     expect(ModoTransicion.desdeValor('crossfade'), ModoTransicion.crossfade);
     expect(ModoTransicion.desdeValor('automix'), ModoTransicion.automix);
-    expect(ModoTransicion.desdeValor('desconocido'), ModoTransicion.desactivado);
+    expect(
+      ModoTransicion.desdeValor('desconocido'),
+      ModoTransicion.desactivado,
+    );
     expect(ModoTransicion.desdeValor(null), ModoTransicion.desactivado);
 
     final bajo = AppConfig(crossfadeSegundos: 0);
@@ -69,19 +72,31 @@ void main() {
     expect(alto.crossfadeSegundos, kCrossfadeMaxSegundos);
   });
 
-  test('AppConfig persiste modoTransicion y crossfadeSegundos en config.json', () async {
-    final tempDir = await Directory.systemTemp.createTemp('neofy_transicion_');
-    try {
-      final config = AppConfig(
-        modoTransicion: ModoTransicion.automix,
-        crossfadeSegundos: 9,
+  test(
+    'AppConfig persiste modoTransicion y crossfadeSegundos en config.json',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'neofy_transicion_',
       );
-      expect(config.modoTransicion, ModoTransicion.automix);
-      expect(config.crossfadeSegundos, 9);
-    } finally {
-      await tempDir.delete(recursive: true);
-    }
-  });
+      try {
+        final archivo = File(
+          '${tempDir.path}${Platform.pathSeparator}config.json',
+        );
+        final config = AppConfig(archivo: archivo);
+        final settings = Settings(config);
+        await Future.wait([
+          settings.setModoTransicion(ModoTransicion.automix),
+          settings.setCrossfadeSegundos(6),
+          settings.setCrossfadeSegundos(9),
+        ]);
+        final guardada = await AppConfig.load(archivo: archivo);
+        expect(guardada.modoTransicion, ModoTransicion.automix);
+        expect(guardada.crossfadeSegundos, 9);
+      } finally {
+        await tempDir.delete(recursive: true);
+      }
+    },
+  );
 
   test('Settings actualiza y notifica cambios de modo y segundos', () async {
     final config = _AppConfigMemoria();
@@ -105,75 +120,80 @@ void main() {
     ]);
   });
 
-  testWidgets('ConfiguracionDeTransiciones cambia modo y ajusta slider en crossfade', (
-    tester,
-  ) async {
-    final settings = Settings(_AppConfigMemoria());
+  testWidgets(
+    'ConfiguracionDeTransiciones cambia modo y ajusta slider en crossfade',
+    (tester) async {
+      final settings = Settings(_AppConfigMemoria());
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Padding(
-            padding: const EdgeInsets.all(16),
-            child: ConfiguracionDeTransiciones(settings: settings),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ConfiguracionDeTransiciones(settings: settings),
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.byType(Slider), findsNothing);
+      expect(find.byType(Slider), findsNothing);
 
-    await tester.tap(find.text('Crossfade'));
-    await tester.pumpAndSettle();
-    expect(settings.modoTransicion, ModoTransicion.crossfade);
-    expect(find.byType(Slider), findsOneWidget);
-    expect(find.text('5 s'), findsOneWidget);
+      await tester.tap(find.text('Crossfade'));
+      await tester.pumpAndSettle();
+      expect(settings.modoTransicion, ModoTransicion.crossfade);
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('5 s'), findsOneWidget);
 
-    final slider = tester.widget<Slider>(find.byType(Slider));
-    slider.onChanged!(10);
-    await tester.pumpAndSettle();
-    expect(settings.crossfadeSegundos, 10);
-    expect(find.text('10 s'), findsOneWidget);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChanged!(10);
+      await tester.pumpAndSettle();
+      expect(settings.crossfadeSegundos, 10);
+      expect(find.text('10 s'), findsOneWidget);
 
-    await tester.tap(find.text('AutoMix'));
-    await tester.pumpAndSettle();
-    expect(settings.modoTransicion, ModoTransicion.automix);
-    expect(find.byType(Slider), findsNothing);
-  });
+      await tester.tap(find.text('AutoMix'));
+      await tester.pumpAndSettle();
+      expect(settings.modoTransicion, ModoTransicion.automix);
+      expect(find.byType(Slider), findsNothing);
+    },
+  );
 
-  testWidgets('QueueScreen muestra acceso rapido de transiciones en A continuacion', (
-    tester,
-  ) async {
-    final config = _AppConfigMemoria();
-    final settings = Settings(config);
-    final player = _PlayerFalso();
-    final likes = _LikesFalso();
+  testWidgets(
+    'QueueScreen muestra acceso rapido de transiciones en A continuacion',
+    (tester) async {
+      final config = _AppConfigMemoria();
+      final settings = Settings(config);
+      final player = _PlayerFalso();
+      final likes = _LikesFalso();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: QueueScreen(
-            api: _ApiFalsa(_AuthPrueba(config)),
-            player: player,
-            likes: likes,
-            settings: settings,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              child: QueueScreen(
+                api: _ApiFalsa(_AuthPrueba(config)),
+                player: player,
+                likes: likes,
+                settings: settings,
+              ),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.text('Transiciones'), findsOneWidget);
-    expect(find.text('Desactivado'), findsOneWidget);
+      expect(find.text('Transiciones'), findsOneWidget);
+      expect(find.text('Desactivado'), findsOneWidget);
 
-    await tester.tap(find.text('Transiciones'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Transiciones'));
+      await tester.pumpAndSettle();
 
-    expect(find.text('Crossfade'), findsOneWidget);
-    await tester.tap(find.text('Crossfade'));
-    await tester.pumpAndSettle();
+      expect(find.text('Crossfade'), findsOneWidget);
+      await tester.tap(find.text('Crossfade'));
+      await tester.pumpAndSettle();
 
-    expect(settings.modoTransicion, ModoTransicion.crossfade);
-    expect(find.byType(Slider), findsOneWidget);
-  });
+      expect(settings.modoTransicion, ModoTransicion.crossfade);
+      expect(find.byType(Slider), findsOneWidget);
+    },
+  );
 }

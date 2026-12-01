@@ -164,12 +164,19 @@ class _QueueScreenState extends State<QueueScreen> {
                           child: T(
                             'Transiciones',
                             style: theme.textTheme.labelLarge,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        T(
-                          resumen,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colores.onSurfaceVariant,
+                        Flexible(
+                          child: T(
+                            resumen,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: colores.onSurfaceVariant,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 4),

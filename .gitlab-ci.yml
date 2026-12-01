@@ -141,6 +141,7 @@ build:windows:
     - job: check:windows
   script:
     - powershell -ExecutionPolicy Bypass -File tool/build_installer.ps1
+    - 'Get-FileHash -Algorithm SHA256 -Path dist/NeoFy-*-windows-x64.exe | Format-List Hash, Path'
   artifacts:
     name: "neofy-windows-$CI_COMMIT_REF_SLUG"
     paths:
