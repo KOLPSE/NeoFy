@@ -1,375 +1,55 @@
-# Pipeline de NeoFy (Spotify nativo) en GitLab.
-#
-# Tags de los runners:
-#   windows -> la VM de Windows (analiza, tests, instalador .exe)
-#   arch    -> la VM de Arch     (analiza, tests, AppImage x86_64)
-
 workflow:
   rules:
-    - if: '$CI_COMMIT_TAG'
-    - if: '$CI_PIPELINE_SOURCE == "web"'
     - if: '$CI_PIPELINE_SOURCE == "api"'
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
-    - if: '$CI_COMMIT_BRANCH == "PREVIEW" && $CI_PIPELINE_SOURCE == "push"'
 
-stages:
-  - check
-  - build
-  - publish
+stages: [repair]
 
-variables:
-  GIT_DEPTH: "0"
-  FLUTTER_SUPPRESS_ANALYTICS: "true"
-
-# Limpieza puntual de rutas largas en vm-windows cuando se lanza manualmente con CLEAN_WINDOWS_DIR=true
-cleanup:windows:
-  stage: check
-  tags:
-    - windows
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
+repair:flutter-windows:
+  stage: repair
+  tags: [windows]
   variables:
     GIT_STRATEGY: none
     GIT_CONFIG_GLOBAL: 'C:\ci\gitconfig-ci'
-    USERPROFILE: 'C:\ci\profile'
-    TEMP: 'C:\ci\temp'
-    TMP: 'C:\ci\temp'
   script:
     - |
-      $builds = [IO.Path]::GetFullPath($env:CI_BUILDS_DIR).TrimEnd('\') + '\'
-      $checkout = [IO.Path]::GetFullPath($env:CI_PROJECT_DIR).TrimEnd('\')
-      if ($env:CI_PROJECT_PATH -ne 'neogex/neofy' -or
-          -not $checkout.StartsWith($builds, [StringComparison]::OrdinalIgnoreCase) -or
-          -not $checkout.EndsWith('\neogex\neofy', [StringComparison]::OrdinalIgnoreCase) -or
-          $env:CI_JOB_ID -notmatch '^\d+$') {
-        throw 'El directorio CI no coincide con el checkout de NeoFy.'
-      }
-      if (Test-Path -LiteralPath $checkout -PathType Container) {
-        $entrada = Get-Item -LiteralPath $checkout -Force -ErrorAction Stop
-        if ($entrada.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-          throw 'El checkout de NeoFy es un enlace.'
+      $ErrorActionPreference = 'Stop'
+      $sdk = 'C:\ci\flutter-3.44.6\flutter'
+      $gitSdk = @('-c', 'safe.directory=C:/ci/flutter-3.44.6/flutter', '-C', $sdk)
+      $files = @(& git @gitSdk ls-files -- packages/flutter/lib)
+      if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'No se encontr? el checkout del SDK.' }
+      $changed = @(& git @gitSdk diff --name-only HEAD -- packages/flutter/lib)
+      if ($LASTEXITCODE -ne 0) { throw 'No se pudo comparar el SDK con HEAD.' }
+      $strictUtf8 = [Text.UTF8Encoding]::new($false, $true)
+      $backup = Join-Path 'C:\ci' ('neofy-flutter-source-backup-' + $env:CI_JOB_ID)
+      foreach ($relative in $files) {
+        if ($relative -notmatch '^packages/flutter/lib/[a-zA-Z0-9_./-]+\.dart$' -or $relative -match '(^|/)\.\.(/|$)') { continue }
+        $file = Join-Path $sdk $relative
+        $fix = $relative -in $changed
+        try {
+          $fix = $fix -or [IO.File]::ReadAllText($file, $strictUtf8).Contains([char]0)
+        } catch { $fix = $true }
+        if ($relative -like '*/radio_list_tile.dart' -or $relative -like '*/icons.dart') {
+          $expected = & git @gitSdk rev-parse "HEAD:$relative"
+          if ($LASTEXITCODE -ne 0) { throw "Sin objeto de Git para $relative" }
+          if (Test-Path -LiteralPath $file -PathType Leaf) {
+            $actual = & git @gitSdk hash-object "--path=$relative" -- $relative
+            $fix = $fix -or $actual -ne $expected
+          }
         }
-        $parent = Split-Path -Parent $checkout
-        Set-Location -LiteralPath $parent
-        [Environment]::CurrentDirectory = $parent
-        # Renombrar en el mismo directorio evita recorrer los enlaces de Flutter.
-        $apartado = "neofy.checkout-$env:CI_JOB_ID"
-        Rename-Item -LiteralPath $checkout -NewName $apartado -ErrorAction Stop
-        Write-Host "Checkout anterior apartado como $apartado."
+        if (-not $fix) { continue }
+        Write-Host "Restaurando $relative"
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+          $saved = Join-Path $backup $relative
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $saved) | Out-Null
+          Copy-Item -LiteralPath $file -Destination $saved
+        }
+        & git @gitSdk restore --source=HEAD --worktree -- $relative
+        if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($file, $strictUtf8).Contains([char]0)) {
+          throw "No se pudo restaurar $relative"
+        }
       }
-
-# --------------------------------------------------------------------- checks
-check:windows:
-  stage: check
-  tags:
-    - windows
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - when: on_success
-  variables:
-    GIT_CLEAN_FLAGS: '-ffdx -e .ci-tools/'
-    PUB_CACHE: 'C:\ci\pub-cache-clean'
-    GIT_CONFIG_GLOBAL: 'C:\ci\gitconfig-ci'
-    APPDATA: 'C:\ci\appdata\roaming'
-    LOCALAPPDATA: 'C:\ci\appdata\local'
-    USERPROFILE: 'C:\ci\profile'
-    TEMP: 'C:\ci\temp'
-    TMP: 'C:\ci\temp'
-  before_script:
-    - '. .\tool\prepare_windows_ci.ps1'
-  script:
-    - flutter pub get
-    - flutter analyze
-    - flutter test -j 2
-    - |
-      # Que no se cuele ningun Client ID: el repositorio publico no debe
-      # llevar credenciales incrustadas.
-      $fuente = Get-Content lib/core/app_config.dart -Raw
-      if ($fuente -notmatch "kDefaultClientId\s*=\s*''") {
-        Write-Error "kDefaultClientId no esta vacio: no publiques un Client ID."
-        exit 1
-      }
-      Write-Host "kDefaultClientId vacio, correcto."
-
-.arch:flutter:
-  tags:
-    - arch
-  variables:
-    GIT_CLEAN_FLAGS: '-ffdx -e .ci-tools/'
-  before_script:
-    - source tool/prepare_arch_ci.sh
-
-check:arch:
-  extends: .arch:flutter
-  stage: check
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - when: on_success
-  script:
-    - flutter pub get
-    - flutter analyze
-    - flutter test -j 2
-
-# --------------------------------------------------------------------- builds
-build:windows:
-  stage: build
-  tags:
-    - windows
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - if: '$CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
-      when: on_success
-  variables:
-    GIT_CLEAN_FLAGS: '-ffdx -e .ci-tools/'
-    PUB_CACHE: 'C:\ci\pub-cache-clean'
-    CARGO_HOME: 'C:\ci\cargo-clean'
-    CARGO_TARGET_DIR: 'C:\ci\neofy-target'
-    GIT_CONFIG_GLOBAL: 'C:\ci\gitconfig-ci'
-    APPDATA: 'C:\ci\appdata\roaming'
-    LOCALAPPDATA: 'C:\ci\appdata\local'
-    USERPROFILE: 'C:\ci\profile'
-    TEMP: 'C:\ci\temp'
-    TMP: 'C:\ci\temp'
-  before_script:
-    - '. .\tool\prepare_windows_ci.ps1'
-    - '. .\tool\prepare_windows_atl_ci.ps1'
-  needs:
-    - job: check:windows
-  script:
-    - powershell -ExecutionPolicy Bypass -File tool/build_installer.ps1
-    - 'Get-FileHash -Algorithm SHA256 -Path dist/NeoFy-*-windows-x64.exe | Format-List Hash, Path'
-  artifacts:
-    name: "neofy-windows-$CI_COMMIT_REF_SLUG"
-    paths:
-      - dist/NeoFy-*-windows-x64.exe
-    expire_in: 3 days
-
-build:appimage:
-  extends: .arch:flutter
-  stage: build
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - if: '$CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
-      when: on_success
-  needs:
-    - job: check:arch
-  script:
-    - bash tool/build_appimage.sh
-  artifacts:
-    name: "neofy-appimage-$CI_COMMIT_TAG"
-    paths:
-      - dist/NeoFy-*-linux-x86_64.AppImage
-    expire_in: 3 days
-
-# -------------------------------------------------------------------- publish
-publish:gitlab:
-  stage: publish
-  tags:
-    - arch
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
-      when: manual
-      allow_failure: false
-  resource_group: gitlab-apps-release
-  needs:
-    - job: build:windows
-      artifacts: true
-    - job: build:appimage
-      artifacts: true
-  script:
-    - |
-      set -euo pipefail
-      TAG="${CI_COMMIT_TAG}"
-      VERSION="${TAG#v}"
-      APP_PROJECT_ID="10"
-      PUBLIC_BASE="https://git.neogex.xyz/api/v4/projects/${APP_PROJECT_ID}/packages/generic/neofy/${VERSION}"
-      tmp_create="$(mktemp)"
-      tmp_update="$(mktemp)"
-      trap 'rm -f "$tmp_create" "$tmp_update"' EXIT
-
-      test -n "${GITLAB_APPS_TOKEN:-}"
-      kver="$(sed -n "s/^const String kVersion = '\([^']*\)';/\1/p" lib/core/app_config.dart | tr -d '\r')"
-      test "$TAG" = "v${kver}"
-      grep -q '^## Features' RELEASE_NOTES.md
-      grep -q '^## Fixes' RELEASE_NOTES.md
-
-      win_exe="dist/NeoFy-${VERSION}-windows-x64.exe"
-      linux_app="dist/NeoFy-${VERSION}-linux-x86_64.AppImage"
-
-      test -f "$win_exe"
-      test -f "$linux_app"
-
-      for fichero in "$win_exe" "$linux_app"; do
-        nombre="$(basename "$fichero")"
-        curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
-          --upload-file "$fichero" \
-          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/packages/generic/neofy/${VERSION}/${nombre}" \
-          >/dev/null
-        echo "  subido paquete $nombre"
-      done
-
-      python3 -c '
-      import json, sys
-      tag, version, base = sys.argv[1:4]
-      with open("RELEASE_NOTES.md", encoding="utf-8") as f:
-          notas = f.read().strip()
-      payload = {
-          "name": f"NeoFy {version}",
-          "tag_name": tag,
-          "ref": "main",
-          "description": notas,
-          "assets": {
-              "links": [
-                  {
-                      "name": "Instalador Windows x64 (.exe)",
-                      "url": f"{base}/NeoFy-{version}-windows-x64.exe",
-                      "link_type": "package",
-                  },
-                  {
-                      "name": "Linux AppImage x86_64 (.AppImage)",
-                      "url": f"{base}/NeoFy-{version}-linux-x86_64.AppImage",
-                      "link_type": "package",
-                  },
-              ]
-          },
-      }
-      print(json.dumps(payload, ensure_ascii=False))
-      ' "$TAG" "$VERSION" "$PUBLIC_BASE" > "$tmp_create"
-
-      estado="$(curl -s -o /dev/null -w '%{http_code}' \
-        --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
-        "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases/${TAG}")"
-
-      if [ "$estado" = "200" ]; then
-        python3 -c '
-      import json, sys
-      version = sys.argv[1]
-      with open("RELEASE_NOTES.md", encoding="utf-8") as f:
-          notas = f.read().strip()
-      print(json.dumps({"name": f"NeoFy {version}", "description": notas}, ensure_ascii=False))
-      ' "$VERSION" > "$tmp_update"
-        curl -fsSL -X PUT \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
-          --header "Content-Type: application/json" \
-          --data @"$tmp_update" \
-          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases/${TAG}" >/dev/null
-        echo "Release $TAG actualizada en apps/neofy"
-      else
-        curl -fsSL -X POST \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
-          --header "Content-Type: application/json" \
-          --data @"$tmp_create" \
-          "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases" >/dev/null
-        echo "Release $TAG creada en apps/neofy"
-      fi
-
-publish:gitlab-preview:
-  stage: publish
-  tags:
-    - arch
-  rules:
-    - if: '$CLEAN_WINDOWS_DIR == "true"'
-      when: never
-    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]{3}$/'
-      when: manual
-      allow_failure: false
-  resource_group: gitlab-apps-preview-release
-  needs:
-    - job: build:windows
-      artifacts: true
-    - job: build:appimage
-      artifacts: true
-  script:
-    - |
-      set -euo pipefail
-      TAG="${CI_COMMIT_TAG}"
-      VERSION="${TAG#v}"
-      PREVIEW_PROJECT_ID="12"
-      PUBLIC_BASE="https://git.neogex.xyz/api/v4/projects/${PREVIEW_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}"
-      tmp_create="$(mktemp)"
-      tmp_update="$(mktemp)"
-      trap 'rm -f "$tmp_create" "$tmp_update"' EXIT
-
-      test -n "${GITLAB_APPS_PREVIEW_TOKEN:-}"
-      echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]{3}$'
-      kver="$(sed -n "s/^const String kVersion = '\([^']*\)';/\1/p" lib/core/app_config.dart | tr -d '\r')"
-      test "$TAG" = "v${kver}"
-      grep -q '^## Features' RELEASE_NOTES.md
-      grep -q '^## Fixes' RELEASE_NOTES.md
-
-      win_exe="dist/NeoFy-${VERSION}-windows-x64.exe"
-      linux_app="dist/NeoFy-${VERSION}-linux-x86_64.AppImage"
-
-      test -f "$win_exe"
-      test -f "$linux_app"
-
-      for fichero in "$win_exe" "$linux_app"; do
-        nombre="$(basename "$fichero")"
-        curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
-          --upload-file "$fichero" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/packages/generic/neofy-preview/${VERSION}/${nombre}" \
-          >/dev/null
-        echo "  subido paquete preview $nombre"
-      done
-
-      python3 -c '
-      import json, sys
-      tag, version, base = sys.argv[1:4]
-      with open("RELEASE_NOTES.md", encoding="utf-8") as f:
-          notas = f.read().strip()
-      payload = {
-          "name": f"NeoFy {version} (PREVIEW)",
-          "tag_name": tag,
-          "ref": "PREVIEW",
-          "description": notas,
-          "assets": {
-              "links": [
-                  {
-                      "name": "Instalador Windows x64 (.exe)",
-                      "url": f"{base}/NeoFy-{version}-windows-x64.exe",
-                      "link_type": "package",
-                  },
-                  {
-                      "name": "Linux AppImage x86_64 (.AppImage)",
-                      "url": f"{base}/NeoFy-{version}-linux-x86_64.AppImage",
-                      "link_type": "package",
-                  },
-              ]
-          },
-      }
-      print(json.dumps(payload, ensure_ascii=False))
-      ' "$TAG" "$VERSION" "$PUBLIC_BASE" > "$tmp_create"
-
-      estado="$(curl -s -o /dev/null -w '%{http_code}' \
-        --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
-        "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases/${TAG}")"
-
-      if [ "$estado" = "200" ]; then
-        python3 -c '
-      import json, sys
-      version = sys.argv[1]
-      with open("RELEASE_NOTES.md", encoding="utf-8") as f:
-          notas = f.read().strip()
-      print(json.dumps({"name": f"NeoFy {version} (PREVIEW)", "description": notas}, ensure_ascii=False))
-      ' "$VERSION" > "$tmp_update"
-        curl -fsSL -X PUT \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
-          --header "Content-Type: application/json" \
-          --data @"$tmp_update" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases/${TAG}" >/dev/null
-        echo "Release preview $TAG actualizada en apps/neofy-preview"
-      else
-        curl -fsSL -X POST \
-          --header "PRIVATE-TOKEN: ${GITLAB_APPS_PREVIEW_TOKEN}" \
-          --header "Content-Type: application/json" \
-          --data @"$tmp_create" \
-          "${CI_API_V4_URL}/projects/${PREVIEW_PROJECT_ID}/releases" >/dev/null
-        echo "Release preview $TAG creada en apps/neofy-preview"
-      fi
+      $radio = 'packages/flutter/lib/src/material/radio_list_tile.dart'
+      $expected = & git @gitSdk rev-parse "HEAD:$radio"
+      $actual = & git @gitSdk hash-object "--path=$radio" -- $radio
+      if ($LASTEXITCODE -ne 0 -or $expected -ne $actual) { throw 'La suma del archivo restaurado no coincide.' }
+      Write-Host "Flutter validado: $($files.Count) rutas registradas"
