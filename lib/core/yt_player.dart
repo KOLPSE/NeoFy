@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 
+import 'crossfade_engine.dart';
 import 'procesos.dart' show sufijoEjecutable;
 import 'yt_models.dart';
 
@@ -16,19 +16,32 @@ class YtPlayerException implements Exception {
 }
 
 class YtPlayer extends ChangeNotifier {
-  YtPlayer({int volumenInicial = 60})
-      : volumen = volumenInicial.clamp(0, 100),
-        _mpv = libmpvDisponible ? Player() : null {
-    final mpv = _mpv;
-    if (mpv == null) {
+  YtPlayer({
+    int volumenInicial = 60,
+    CrossfadeConfig crossfadeConfig = const CrossfadeConfig(),
+    AudioDeck Function()? deckFactory,
+  })  : volumen = volumenInicial.clamp(0, 100),
+        _crossfadeConfig = crossfadeConfig {
+    final factory = deckFactory ?? (libmpvDisponible ? MediaKitAudioDeck.new : null);
+    if (factory == null) {
+      _dualDeck = null;
       error = motivoSinLibmpv;
       return;
     }
-    unawaited(mpv.setVolume(volumen.toDouble()));
-    _subCompletado = mpv.stream.completed.listen((terminada) {
-      if (terminada && !_cambiando && cola.isNotEmpty) unawaited(siguiente(automatico: true));
+    final dual = DualDeckCrossfadeController<YtTrack>(
+      deckFactory: factory,
+      resolveNextTrack: _resolverSiguienteParaPrebuffer,
+      resolveSource: (track) => _resolverUrl(track.videoId),
+      trackKey: (track) => track.videoId,
+      config: crossfadeConfig,
+      initialVolume: volumen.toDouble(),
+    );
+    dual.onTrackPromoted = _alPromoverPistaPorCrossfade;
+    _dualDeck = dual;
+    _subCompletado = dual.completedStream.listen((_) {
+      if (!_cambiando && cola.isNotEmpty) unawaited(siguiente(automatico: true));
     });
-    _subError = mpv.stream.error.listen((e) {
+    _subError = dual.errorStream.listen((e) {
       error = 'Error de reproducción: $e';
       notifyListeners();
     });
@@ -41,25 +54,43 @@ class YtPlayer extends ChangeNotifier {
       'Instala el paquete de tu distribución (Arch: mpv · Debian/Ubuntu: '
       'libmpv2 · Fedora: mpv-libs) y vuelve a abrir NeoFy.';
 
-  final Player? _mpv;
+  DualDeckCrossfadeController<YtTrack>? _dualDeck;
+  CrossfadeConfig _crossfadeConfig;
 
-  StreamSubscription<bool>? _subCompletado;
+  StreamSubscription<void>? _subCompletado;
   StreamSubscription<String>? _subError;
 
-  bool get disponible => _mpv != null;
+  bool get disponible => _dualDeck != null;
 
-  bool get sonando => _mpv?.state.playing ?? false;
+  bool get sonando => _dualDeck?.playing ?? false;
 
-  Stream<bool> get cambiosDeSonando => _mpv?.stream.playing ?? const Stream<bool>.empty();
+  Stream<bool> get cambiosDeSonando =>
+      _dualDeck?.playingStream ?? const Stream<bool>.empty();
 
-  Duration get posicion => _mpv?.state.position ?? Duration.zero;
+  Duration get posicion => _dualDeck?.position ?? Duration.zero;
 
   Stream<Duration> get cambiosDePosicion =>
-      _mpv?.stream.position ?? const Stream<Duration>.empty();
+      _dualDeck?.positionStream ?? const Stream<Duration>.empty();
 
-  Duration get duracion => _mpv?.state.duration ?? Duration.zero;
+  Duration get duracion => _dualDeck?.duration ?? Duration.zero;
+
+  CrossfadeConfig get crossfadeConfig => _crossfadeConfig;
+  bool get enCrossfade => _dualDeck?.isCrossfading ?? false;
+  bool get siguientePrebuffeada => _dualDeck?.hasPrebufferedTrack ?? false;
+
+  @visibleForTesting
+  DualDeckCrossfadeController<YtTrack>? get dualDeckForTest => _dualDeck;
+
+  void setCrossfadeConfig(CrossfadeConfig config) {
+    if (_crossfadeConfig == config) return;
+    _crossfadeConfig = config;
+    _dualDeck?.updateConfig(config);
+    if (!_disposed) notifyListeners();
+  }
 
   Future<void> Function()? alEmpezarAReproducir;
+  Future<YtTrack?> Function()? obtenerSiguientePista;
+  FutureOr<void> Function(YtTrack pista)? alPromoverPorCrossfade;
 
   List<YtTrack> cola = const [];
   int indice = -1;
@@ -173,6 +204,30 @@ class YtPlayer extends ChangeNotifier {
     return url;
   }
 
+  Future<YtTrack?> _resolverSiguienteParaPrebuffer() async {
+    if (indice + 1 < cola.length) {
+      return cola[indice + 1];
+    }
+    final proveedor = obtenerSiguientePista;
+    if (proveedor != null) {
+      return proveedor();
+    }
+    return null;
+  }
+
+  Future<void> _alPromoverPistaPorCrossfade(YtTrack promovida) async {
+    if (indice + 1 < cola.length && cola[indice + 1].videoId == promovida.videoId) {
+      indice++;
+      if (!_disposed) notifyListeners();
+      _adelantarSiguiente();
+      return;
+    }
+    cola = List.unmodifiable([promovida]);
+    indice = 0;
+    if (!_disposed) notifyListeners();
+    await alPromoverPorCrossfade?.call(promovida);
+  }
+
   void _adelantarSiguiente() {
     final proxima = indice + 1 < cola.length ? cola[indice + 1] : null;
     if (proxima == null) return;
@@ -197,8 +252,8 @@ class YtPlayer extends ChangeNotifier {
 
   Future<void> _abrirActual() async {
     final t = actual;
-    final mpv = _mpv;
-    if (t == null || mpv == null) return;
+    final dual = _dualDeck;
+    if (t == null || dual == null) return;
     _cambiando = true;
     resolviendo = t.videoId;
     error = null;
@@ -206,7 +261,7 @@ class YtPlayer extends ChangeNotifier {
     try {
       await alEmpezarAReproducir?.call();
       final url = await _resolverUrl(t.videoId);
-      await mpv.open(Media(url));
+      await dual.openTrack(url);
       _adelantarSiguiente();
     } catch (e) {
       error = '$e';
@@ -221,16 +276,16 @@ class YtPlayer extends ChangeNotifier {
   Future<void> Function()? alAcabarLaCola;
 
   Future<void> siguiente({bool automatico = false}) async {
-    final mpv = _mpv;
-    if (mpv == null) return;
+    final dual = _dualDeck;
+    if (dual == null) return;
     if (!puedeSaltar) {
       if (!automatico) return;
       if (alAcabarLaCola != null) {
         await alAcabarLaCola!();
         return;
       }
-      await mpv.pause();
-      await mpv.seek(Duration.zero);
+      await dual.pause();
+      await dual.seek(Duration.zero);
       return;
     }
     indice++;
@@ -242,10 +297,10 @@ class YtPlayer extends ChangeNotifier {
   }
 
   Future<void> anterior() async {
-    final mpv = _mpv;
-    if (mpv == null) return;
-    if (mpv.state.position.inSeconds > 3 || indice <= 0) {
-      await mpv.seek(Duration.zero);
+    final dual = _dualDeck;
+    if (dual == null) return;
+    if (dual.position.inSeconds > 3 || indice <= 0) {
+      await dual.seek(Duration.zero);
       return;
     }
     indice--;
@@ -253,15 +308,15 @@ class YtPlayer extends ChangeNotifier {
   }
 
   Future<void> alternar() async {
-    final mpv = _mpv;
-    if (mpv == null) return;
-    if (!mpv.state.playing &&
+    final dual = _dualDeck;
+    if (dual == null) return;
+    if (!dual.playing &&
         actual != null &&
-        mpv.state.position >= mpv.state.duration &&
-        mpv.state.duration > Duration.zero) {
-      await mpv.seek(Duration.zero);
+        dual.position >= dual.duration &&
+        dual.duration > Duration.zero) {
+      await dual.seek(Duration.zero);
     }
-    await (mpv.state.playing ? mpv.pause() : mpv.play());
+    await (dual.playing ? dual.pause() : dual.play());
   }
 
   void Function(int ms)? onSalto;
@@ -276,20 +331,21 @@ class YtPlayer extends ChangeNotifier {
     volumen = nuevo;
     if (!_disposed) notifyListeners();
     onVolumenFijado?.call(nuevo);
-    await _mpv?.setVolume(nuevo.toDouble());
+    await _dualDeck?.setMasterVolume(nuevo.toDouble());
   }
 
-  Future<void> pause() async => _mpv?.pause();
-  Future<void> resume() async => _mpv?.play();
+  Future<void> pause() async => _dualDeck?.pause();
+  Future<void> resume() async => _dualDeck?.play();
 
   Future<void> seek(Duration d) async {
-    if (_mpv == null) return;
-    await _mpv.seek(d);
+    final dual = _dualDeck;
+    if (dual == null) return;
+    await dual.seek(d);
     onSalto?.call(d.inMilliseconds);
   }
 
   Future<void> stop() async {
-    await _mpv?.stop();
+    await _dualDeck?.stop();
     cola = const [];
     indice = -1;
     contexto = null;
@@ -302,7 +358,7 @@ class YtPlayer extends ChangeNotifier {
     _disposed = true;
     unawaited(_subCompletado?.cancel());
     unawaited(_subError?.cancel());
-    unawaited(_mpv?.dispose());
+    unawaited(_dualDeck?.dispose());
     super.dispose();
   }
 }
