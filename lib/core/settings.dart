@@ -31,6 +31,8 @@ class Settings extends ChangeNotifier {
 
   void Function(CanalActualizacion canal)? onCambioCanalActualizacion;
 
+  void Function(ModoTransicion modo, int crossfadeSegundos)? onCambioTransicion;
+
   bool get performanceMode => modoRendimiento.value;
   bool get discordRpcEnabled => config.discordRpcEnabled;
   String get discordClientId => config.discordClientId;
@@ -45,6 +47,28 @@ class Settings extends ChangeNotifier {
   bool get esCanalPreview =>
       config.canalActualizacion == CanalActualizacion.preview;
   bool get enModoPreview => esCanalPreview || kEsCompilacionPreview;
+  ModoTransicion get modoTransicion => config.modoTransicion;
+  int get crossfadeSegundos => config.crossfadeSegundos;
+
+  Future<void> setModoTransicion(ModoTransicion modo) async {
+    if (config.modoTransicion == modo) return;
+    config.modoTransicion = modo;
+    onCambioTransicion?.call(modo, config.crossfadeSegundos);
+    notifyListeners();
+    await config.save();
+  }
+
+  Future<void> setCrossfadeSegundos(int segundos) async {
+    final ajustado = segundos.clamp(
+      kCrossfadeMinSegundos,
+      kCrossfadeMaxSegundos,
+    );
+    if (config.crossfadeSegundos == ajustado) return;
+    config.crossfadeSegundos = ajustado;
+    onCambioTransicion?.call(config.modoTransicion, ajustado);
+    notifyListeners();
+    await config.save();
+  }
 
   Future<void> setCanalActualizacion(CanalActualizacion canal) async {
     if (config.canalActualizacion == canal) return;
