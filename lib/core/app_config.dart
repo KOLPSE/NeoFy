@@ -135,6 +135,25 @@ void _migrarDesdeElNombreViejo(Directory nueva) {
   } catch (_) {}
 }
 
+const int kCrossfadeMinSegundos = 1;
+const int kCrossfadeMaxSegundos = 12;
+const int kCrossfadeDefaultSegundos = 5;
+
+enum ModoTransicion {
+  desactivado,
+  crossfade,
+  automix;
+
+  String get valor => name;
+
+  static ModoTransicion desdeValor(String? valor) {
+    for (final modo in values) {
+      if (modo.valor == valor) return modo;
+    }
+    return ModoTransicion.desactivado;
+  }
+}
+
 const kLimiteDesfaseLetraMs = 5000;
 
 class AppConfig {
@@ -182,6 +201,12 @@ class AppConfig {
   /// Rama de actualizaciones preferida (`estable` o `preview`).
   CanalActualizacion canalActualizacion;
 
+  /// Modo de transición entre pistas (`desactivado`, `crossfade` o `automix`).
+  ModoTransicion modoTransicion;
+
+  /// Duración del desfase simple (crossfade) en segundos.
+  int crossfadeSegundos;
+
   AppConfig({
     this.clientId = kDefaultClientId,
     this.initialVolume = 60,
@@ -203,9 +228,15 @@ class AppConfig {
     this.sidebarDerechoPlegado = false,
     this.anchoSidebarDerecho,
     CanalActualizacion? canalActualizacion,
+    this.modoTransicion = ModoTransicion.desactivado,
+    int crossfadeSegundos = kCrossfadeDefaultSegundos,
   }) : temaColores = temaColores ?? {},
        desfasesLetraMs = desfasesLetraMs ?? {},
-       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion);
+       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion),
+       crossfadeSegundos = crossfadeSegundos.clamp(
+         kCrossfadeMinSegundos,
+         kCrossfadeMaxSegundos,
+       );
 
   static File get _file => File(p.join(appDataDir().path, 'config.json'));
 
@@ -245,6 +276,12 @@ class AppConfig {
         canalActualizacion: CanalActualizacion.desdeValor(
           map['canalActualizacion'] as String?,
         ),
+        modoTransicion: ModoTransicion.desdeValor(
+          map['modoTransicion'] as String?,
+        ),
+        crossfadeSegundos:
+            (map['crossfadeSegundos'] as num?)?.toInt() ??
+            kCrossfadeDefaultSegundos,
         modoLetraPorPalabras: (map['modoLetraPorPalabras'] as bool?) ?? false,
         sincronizacionPorVoz: (map['sincronizacionPorVoz'] as bool?) ?? false,
         desfasesLetraMs: {
@@ -287,6 +324,8 @@ class AppConfig {
         if (anchoSidebarDerecho != null)
           'anchoSidebarDerecho': anchoSidebarDerecho,
         'canalActualizacion': canalActualizacion.valor,
+        'modoTransicion': modoTransicion.valor,
+        'crossfadeSegundos': crossfadeSegundos,
       }),
     );
   }

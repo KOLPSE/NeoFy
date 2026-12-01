@@ -60,6 +60,7 @@ class RightSidebar extends StatefulWidget {
     required this.onAbrirAlbum,
     this.onAbrirContexto,
     this.home,
+    this.settings,
     this.anchoCompacto = 312,
   });
 
@@ -72,6 +73,7 @@ class RightSidebar extends StatefulWidget {
   final TemporizadorApagado temporizador;
   final List<Playlist> playlists;
   final HomeStore? home;
+  final Settings? settings;
 
   final bool plegado;
   final bool expandido;
@@ -606,6 +608,7 @@ class _RightSidebarState extends State<RightSidebar> {
                       player: widget.player,
                       likes: widget.likes,
                       home: widget.home,
+                      settings: widget.settings,
                       onClose: widget.onCerrarCola,
                     ),
                   ),

@@ -39,6 +39,7 @@ import 'now_playing_bar.dart';
 import 'idioma_dialog.dart';
 import 'settings_dialog.dart';
 import 'temas_dialog.dart';
+import 'transiciones_ajustes.dart';
 import 'playlist_screen.dart';
 import 'podcast_screen.dart';
 import 'queue_screen.dart';
@@ -927,6 +928,7 @@ class _AppShellState extends State<AppShell> {
           temporizador: _temporizador,
           playlists: _playlists,
           home: widget.home,
+          settings: widget.settings,
           plegado: plegado,
           expandido: expandido,
           mostrarCola: _colaAbierta,
@@ -1303,6 +1305,7 @@ class _AppShellState extends State<AppShell> {
                     settings: widget.settings,
                     onReiniciar: widget.onReiniciarAudio,
                   ),
+                ConfiguracionDeTransiciones(settings: widget.settings),
                 ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
               ],
             );
@@ -1344,6 +1347,7 @@ class _AppShellState extends State<AppShell> {
           api: widget.api,
           player: widget.player,
           likes: widget.likes,
+          settings: widget.settings,
         );
       case _View.podcast:
         final podcast = _podcast;
@@ -2066,6 +2070,7 @@ class _Sidebar extends StatelessWidget {
         ],
         audio: [
           if (sinPremium) ConectarYouTubeMusic(auth: ytAuth),
+          ConfiguracionDeTransiciones(settings: settings),
           ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
         ],
       ),

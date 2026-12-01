@@ -258,6 +258,20 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Instalar': 'Install',
     'Reiniciar': 'Restart',
     'Mostrar todos': 'Show all',
+
+    // Transiciones
+    'Transiciones': 'Transitions',
+    'Transiciones entre canciones': 'Track transitions',
+    'Desactivado': 'Off',
+    'Crossfade': 'Crossfade',
+    'AutoMix': 'AutoMix',
+    'Duración del desfase': 'Crossfade duration',
+    'Reproduce las pistas una tras otra sin solapamiento.':
+        'Plays tracks one after another with no overlap.',
+    'Desfase simple (crossfade) entre la pista saliente y la entrante.':
+        'Simple crossfade between the outgoing and incoming track.',
+    'Transición inteligente estilo DJ (AutoMix) con mezcla armónica y de ritmo.':
+        'DJ-style smart transition (AutoMix) with beat and harmonic matching.',
     'Mostrar menos': 'Show less',
   },
   'fr': {
