@@ -174,6 +174,28 @@ $env:GIT_CONFIG_COUNT = '1'
 $env:GIT_CONFIG_KEY_0 = 'safe.directory'
 $env:GIT_CONFIG_VALUE_0 = $sdkRoot.Replace('\', '/')
 
+# Comprueba el catálogo de iconos aunque el marcador sdk-ready siga presente.
+# Git recalcula el objeto para detectar también daños con el mismo tamaño.
+$iconos = 'packages/flutter/lib/src/material/icons.dart'
+$blobIconos = & git -C $sdkRoot rev-parse "HEAD:$iconos"
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo identificar la versión de icons.dart en el SDK.' }
+$rutaIconos = Join-Path $sdkRoot $iconos
+$hashIconos = if (Test-Path -LiteralPath $rutaIconos -PathType Leaf) {
+  & git -C $sdkRoot hash-object "--path=$iconos" -- $iconos
+}
+if ($hashIconos -ne $blobIconos) {
+  Write-Host 'icons.dart difiere del SDK de Flutter; restaurando su versión original.'
+  if (Test-Path -LiteralPath $rutaIconos -PathType Leaf) {
+    Copy-Item -LiteralPath $rutaIconos -Destination (Join-Path $env:TEMP "flutter-icons-$PID.bak") -Force
+  }
+  & git -C $sdkRoot restore --source HEAD --worktree -- $iconos
+  if ($LASTEXITCODE -ne 0) { throw 'No se pudo restaurar icons.dart desde el SDK.' }
+  $hashIconos = & git -C $sdkRoot hash-object "--path=$iconos" -- $iconos
+  if ($LASTEXITCODE -ne 0 -or $hashIconos -ne $blobIconos) {
+    throw 'icons.dart no pasó la comprobación de integridad después de restaurarlo.'
+  }
+}
+
 function Ejecutar-FlutterVersion {
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
