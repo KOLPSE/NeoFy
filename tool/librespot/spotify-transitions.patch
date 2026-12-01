@@ -2,6 +2,45 @@ Backport de Crossfade de librespot (revolutionxk, PR #1756, f4ab4aa).
 https://github.com/librespot-org/librespot/pull/1756
 Adaptado a librespot v0.8.0. El módulo AutoMix de NeoFy se copia por separado.
 
+diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
+index 3f9a06f..908dc43 100644
+--- a/connect/src/spirc.rs
++++ b/connect/src/spirc.rs
+@@ -1561,8 +1561,14 @@ impl SpircTask {
+             _ => (),
+         }
+ 
++        self.refresh_preloaded_track();
++    }
++
++    fn refresh_preloaded_track(&mut self) {
+         if let Some(track_id) = self.connect_state.preview_next_track() {
+             self.player.preload(track_id);
++        } else {
++            self.player.clear_preload();
+         }
+     }
+ 
+@@ -1788,6 +1794,19 @@ impl SpircTask {
+     }
+ 
+     async fn notify(&mut self) -> Result<(), Error> {
++        // A queue or context update may have replaced the already preloaded track.
++        if matches!(
++            self.play_status,
++            SpircPlayStatus::Playing {
++                preloading_of_next_track_triggered: true,
++                ..
++            } | SpircPlayStatus::Paused {
++                preloading_of_next_track_triggered: true,
++                ..
++            }
++        ) {
++            self.refresh_preloaded_track();
++        }
+         self.connect_state.set_status(&self.play_status);
+ 
+         if self.connect_state.is_playing() {
 diff --git a/playback/src/config.rs b/playback/src/config.rs
 index 95d4871..46e34f7 100644
 --- a/playback/src/config.rs
@@ -35,7 +74,7 @@ index a637f00..0972751 100644
  mod symphonia_util;
  
 diff --git a/playback/src/player.rs b/playback/src/player.rs
-index 9c09be5..e73fc32 100644
+index 9c09be5..4eddc39 100644
 --- a/playback/src/player.rs
 +++ b/playback/src/player.rs
 @@ -1,5 +1,6 @@
@@ -195,6 +234,15 @@ index 9c09be5..e73fc32 100644
  }
  
  static PLAYER_COUNTER: AtomicUsize = AtomicUsize::new(0);
+@@ -106,7 +231,7 @@ enum PlayerCommand {
+         position_ms: u32,
+     },
+     Preload {
+-        track_id: SpotifyUri,
++        track_id: Option<SpotifyUri>,
+     },
+     Play,
+     Pause,
 @@ -117,6 +242,7 @@ enum PlayerCommand {
      SetSinkEventCallback(Option<SinkEventCallback>),
      EmitVolumeChangedEvent(u16),
@@ -226,7 +274,22 @@ index 9c09be5..e73fc32 100644
              };
  
              // While PlayerInternal is written as a future, it still contains blocking code.
-@@ -603,6 +738,10 @@ impl Player {
+@@ -550,7 +685,13 @@ impl Player {
+     }
+ 
+     pub fn preload(&self, track_id: SpotifyUri) {
+-        self.command(PlayerCommand::Preload { track_id });
++        self.command(PlayerCommand::Preload {
++            track_id: Some(track_id),
++        });
++    }
++
++    pub fn clear_preload(&self) {
++        self.command(PlayerCommand::Preload { track_id: None });
+     }
+ 
+     pub fn play(&self) {
+@@ -603,6 +744,10 @@ impl Player {
          self.command(PlayerCommand::SetAutoNormaliseAsAlbum(setting));
      }
  
@@ -237,7 +300,7 @@ index 9c09be5..e73fc32 100644
      pub fn emit_filter_explicit_content_changed_event(&self, filter: bool) {
          self.command(PlayerCommand::EmitFilterExplicitContentChangedEvent(filter));
      }
-@@ -670,6 +809,7 @@ struct PlayerLoadedTrackData {
+@@ -670,6 +815,7 @@ struct PlayerLoadedTrackData {
      duration_ms: u32,
      stream_position_ms: u32,
      is_explicit: bool,
@@ -245,7 +308,7 @@ index 9c09be5..e73fc32 100644
  }
  
  enum PlayerPreload {
-@@ -686,6 +826,28 @@ enum PlayerPreload {
+@@ -686,6 +832,28 @@ enum PlayerPreload {
  
  type Decoder = Box<dyn AudioDecoder + Send>;
  
@@ -274,7 +337,7 @@ index 9c09be5..e73fc32 100644
  enum PlayerState {
      Stopped,
      Loading {
-@@ -794,6 +956,7 @@ impl PlayerState {
+@@ -794,6 +962,7 @@ impl PlayerState {
                      track_id,
                      play_request_id,
                      loaded_track: PlayerLoadedTrackData {
@@ -282,7 +345,7 @@ index 9c09be5..e73fc32 100644
                          decoder,
                          normalisation_data,
                          stream_loader_controller,
-@@ -1201,6 +1364,7 @@ impl PlayerTrackLoader {
+@@ -1201,6 +1370,7 @@ impl PlayerTrackLoader {
              info!("<{}> ({} ms) loaded", audio_item.name, duration_ms);
  
              return Some(PlayerLoadedTrackData {
@@ -290,7 +353,7 @@ index 9c09be5..e73fc32 100644
                  decoder,
                  normalisation_data,
                  stream_loader_controller,
-@@ -1281,6 +1445,7 @@ impl PlayerTrackLoader {
+@@ -1281,6 +1451,7 @@ impl PlayerTrackLoader {
          info!("Loaded <{name}> from path <{}>", path.display());
  
          Some(PlayerLoadedTrackData {
@@ -298,7 +361,7 @@ index 9c09be5..e73fc32 100644
              decoder,
              normalisation_data,
              stream_loader_controller,
-@@ -1545,8 +1710,13 @@ impl Future for PlayerInternal {
+@@ -1545,8 +1716,13 @@ impl Future for PlayerInternal {
                      error!("PlayerInternal poll: Invalid PlayerState");
                      exit(1);
                  };
@@ -312,7 +375,7 @@ index 9c09be5..e73fc32 100644
              if let PlayerState::Playing {
                  ref track_id,
                  play_request_id,
-@@ -1581,7 +1751,10 @@ impl Future for PlayerInternal {
+@@ -1581,7 +1757,10 @@ impl Future for PlayerInternal {
                  }
              }
  
@@ -324,7 +387,7 @@ index 9c09be5..e73fc32 100644
                  return Poll::Pending;
              }
          }
-@@ -1639,6 +1812,7 @@ impl PlayerInternal {
+@@ -1639,6 +1818,7 @@ impl PlayerInternal {
      }
  
      fn handle_player_stop(&mut self) {
@@ -332,7 +395,7 @@ index 9c09be5..e73fc32 100644
          match self.state {
              PlayerState::Playing {
                  ref track_id,
-@@ -1706,6 +1880,7 @@ impl PlayerInternal {
+@@ -1706,6 +1886,7 @@ impl PlayerInternal {
      }
  
      fn handle_pause(&mut self) {
@@ -340,7 +403,7 @@ index 9c09be5..e73fc32 100644
          match self.state {
              PlayerState::Paused { .. } => self.ensure_sink_stopped(false),
              PlayerState::Playing {
-@@ -1735,110 +1910,288 @@ impl PlayerInternal {
+@@ -1735,110 +1916,288 @@ impl PlayerInternal {
          }
      }
  
@@ -720,7 +783,7 @@ index 9c09be5..e73fc32 100644
                      }
                  }
              }
-@@ -1870,6 +2223,8 @@ impl PlayerInternal {
+@@ -1870,6 +2229,8 @@ impl PlayerInternal {
          loaded_track: PlayerLoadedTrackData,
          start_playback: bool,
      ) {
@@ -729,7 +792,7 @@ index 9c09be5..e73fc32 100644
          let audio_item = Box::new(loaded_track.audio_item.clone());
  
          self.send_event(PlayerEvent::TrackChanged { audio_item });
-@@ -1949,7 +2304,7 @@ impl PlayerInternal {
+@@ -1949,7 +2310,7 @@ impl PlayerInternal {
  
          self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
  
@@ -738,7 +801,7 @@ index 9c09be5..e73fc32 100644
              self.ensure_sink_stopped(play);
          }
  
-@@ -1960,6 +2315,12 @@ impl PlayerInternal {
+@@ -1960,6 +2321,12 @@ impl PlayerInternal {
              )));
          }
  
@@ -751,7 +814,7 @@ index 9c09be5..e73fc32 100644
          // Now we check at different positions whether we already have a pre-loaded version
          // of this track somewhere. If so, use it and return.
  
-@@ -2046,6 +2407,7 @@ impl PlayerInternal {
+@@ -2046,6 +2413,7 @@ impl PlayerInternal {
                  } = old_state
                  {
                      let loaded_track = PlayerLoadedTrackData {
@@ -759,7 +822,7 @@ index 9c09be5..e73fc32 100644
                          decoder,
                          normalisation_data,
                          stream_loader_controller,
-@@ -2134,8 +2496,8 @@ impl PlayerInternal {
+@@ -2134,8 +2502,8 @@ impl PlayerInternal {
          self.preload = PlayerPreload::None;
  
          // If we don't have a loader yet, create one from scratch.
@@ -770,7 +833,15 @@ index 9c09be5..e73fc32 100644
  
          // Set ourselves to a loading state.
          self.state = PlayerState::Loading {
-@@ -2191,7 +2553,9 @@ impl PlayerInternal {
+@@ -2167,6 +2535,7 @@ impl PlayerInternal {
+             } else {
+                 // we're preloading something else - cancel it.
+                 self.preload = PlayerPreload::None;
++                self.auto_cue = None;
+             }
+         }
+ 
+@@ -2191,7 +2560,9 @@ impl PlayerInternal {
  
          // schedule the preload of the current track if desired.
          if preload_track {
@@ -781,7 +852,7 @@ index 9c09be5..e73fc32 100644
              self.preload = PlayerPreload::Loading {
                  track_id,
                  loader: Box::pin(loader),
-@@ -2200,6 +2564,8 @@ impl PlayerInternal {
+@@ -2200,6 +2571,8 @@ impl PlayerInternal {
      }
  
      fn handle_command_seek(&mut self, position_ms: u32) -> PlayerResult {
@@ -790,7 +861,22 @@ index 9c09be5..e73fc32 100644
          // When we are still loading, the user may immediately ask to
          // seek to another position yet the decoder won't be ready for
          // that. In this case just restart the loading process but
-@@ -2337,6 +2703,14 @@ impl PlayerInternal {
+@@ -2274,7 +2647,13 @@ impl PlayerInternal {
+                 position_ms,
+             } => self.handle_command_load(track_id, None, play, position_ms)?,
+ 
+-            PlayerCommand::Preload { track_id } => self.handle_command_preload(track_id),
++            PlayerCommand::Preload {
++                track_id: Some(track_id),
++            } => self.handle_command_preload(track_id),
++            PlayerCommand::Preload { track_id: None } => {
++                self.preload = PlayerPreload::None;
++                self.auto_cue = None;
++            }
+ 
+             PlayerCommand::Seek(position_ms) => self.handle_command_seek(position_ms)?,
+ 
+@@ -2337,6 +2716,14 @@ impl PlayerInternal {
              PlayerCommand::SetAutoNormaliseAsAlbum(setting) => {
                  self.auto_normalise_as_album = setting
              }
@@ -805,7 +891,7 @@ index 9c09be5..e73fc32 100644
  
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
                  self.send_event(PlayerEvent::FilterExplicitContentChanged { filter });
-@@ -2383,6 +2757,7 @@ impl PlayerInternal {
+@@ -2383,6 +2770,7 @@ impl PlayerInternal {
          &mut self,
          spotify_uri: SpotifyUri,
          position_ms: u32,
@@ -813,7 +899,7 @@ index 9c09be5..e73fc32 100644
      ) -> impl FusedFuture<Output = Result<PlayerLoadedTrackData, ()>> + Send + 'static {
          // This method creates a future that returns the loaded stream and associated info.
          // Ideally all work should be done using asynchronous code. However, seek() on the
-@@ -2403,7 +2778,29 @@ impl PlayerInternal {
+@@ -2403,7 +2791,29 @@ impl PlayerInternal {
  
          let load_handle = thread::spawn(move || {
              let data = handle.block_on(loader.load_track(spotify_uri, position_ms));
@@ -844,7 +930,7 @@ index 9c09be5..e73fc32 100644
                  let _ = result_tx.send(data);
              }
  
-@@ -2494,6 +2891,9 @@ impl fmt::Debug for PlayerCommand {
+@@ -2494,6 +2904,9 @@ impl fmt::Debug for PlayerCommand {
                  .debug_tuple("SetAutoNormaliseAsAlbum")
                  .field(&setting)
                  .finish(),
@@ -854,7 +940,7 @@ index 9c09be5..e73fc32 100644
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => f
                  .debug_tuple("EmitFilterExplicitContentChangedEvent")
                  .field(&filter)
-@@ -2647,3 +3047,136 @@ where
+@@ -2647,3 +3060,136 @@ where
          Some(self.length)
      }
  }
