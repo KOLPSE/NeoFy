@@ -6,6 +6,7 @@ import 'models.dart';
 import 'player_state.dart';
 import 'puente_yt.dart';
 import 'spotify_api.dart';
+import 'yt_models.dart';
 import 'yt_player.dart';
 
 class ReproduccionLibre {
@@ -36,11 +37,29 @@ class ReproduccionLibre {
 
   void _suscribirYtPlayer() {
     ytPlayer.alAcabarLaCola = () => siguiente(automatico: true);
+    ytPlayer.obtenerSiguientePista = _resolverSiguienteYtTrack;
+    ytPlayer.alPromoverPorCrossfade = _alPromoverPorCrossfade;
     _subSonando = ytPlayer.cambiosDeSonando.listen((_) => _actualizarEstadoController());
     _subPosicion = ytPlayer.cambiosDePosicion.listen((pos) {
       controller.progressMs.value = pos.inMilliseconds;
     });
     ytPlayer.addListener(_actualizarEstadoController);
+  }
+
+  Future<YtTrack?> _resolverSiguienteYtTrack() async {
+    if (_indice + 1 >= _colaSpotify.length) return null;
+    return puente.equivalenteDe(_colaSpotify[_indice + 1]);
+  }
+
+  Future<void> _alPromoverPorCrossfade(YtTrack _) async {
+    if (_indice + 1 < _colaSpotify.length) {
+      _indice++;
+      _actualizarEstadoController();
+      if (_indice + 1 < _colaSpotify.length) {
+        final proxima = _colaSpotify[_indice + 1];
+        unawaited(puente.equivalenteDe(proxima).catchError((_) => null));
+      }
+    }
   }
 
   void _actualizarEstadoController() {
@@ -207,6 +226,8 @@ class ReproduccionLibre {
 
   void dispose() {
     ytPlayer.alAcabarLaCola = null;
+    ytPlayer.obtenerSiguientePista = null;
+    ytPlayer.alPromoverPorCrossfade = null;
     unawaited(_subSonando?.cancel());
     unawaited(_subPosicion?.cancel());
     ytPlayer.removeListener(_actualizarEstadoController);
