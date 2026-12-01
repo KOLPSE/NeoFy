@@ -7,7 +7,6 @@ import '../core/resource_monitor.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import '../core/updater.dart';
-import '../core/neoreport.dart';
 import 'texto_traducido.dart';
 
 Future<void> mostrarAjustes(
@@ -16,7 +15,6 @@ Future<void> mostrarAjustes(
   required Settings settings,
   required Updater updater,
   required Future<void> Function() onSalirParaActualizar,
-  String? trackUri,
   List<Widget> apariencia = const [],
   List<Widget> audio = const [],
 }) {
@@ -27,7 +25,6 @@ Future<void> mostrarAjustes(
       settings: settings,
       updater: updater,
       onSalirParaActualizar: onSalirParaActualizar,
-      trackUri: trackUri,
       apariencia: apariencia,
       audio: audio,
     ),
@@ -41,7 +38,6 @@ class PanelAjustes extends StatelessWidget {
     required this.settings,
     required this.updater,
     required this.onSalirParaActualizar,
-    required this.trackUri,
     required this.apariencia,
     required this.audio,
     this.enPagina = false,
@@ -51,7 +47,6 @@ class PanelAjustes extends StatelessWidget {
   final ResourceMonitor monitor;
   final Settings settings;
   final Updater updater;
-  final String? trackUri;
 
   final Future<void> Function() onSalirParaActualizar;
 
@@ -209,7 +204,6 @@ class PanelAjustes extends StatelessWidget {
   }
 
   List<Widget> _soporte() => [
-    _EnviarReporte(trackUri: trackUri),
     _Actualizaciones(
       updater: updater,
       settings: settings,
@@ -319,127 +313,6 @@ class _SeccionDeAjustes extends StatelessWidget {
       ),
     );
   }
-}
-
-class _EnviarReporte extends StatefulWidget {
-  const _EnviarReporte({required this.trackUri});
-  final String? trackUri;
-
-  @override
-  State<_EnviarReporte> createState() => _EnviarReporteState();
-}
-
-class _EnviarReporteState extends State<_EnviarReporte> {
-  final _neoreport = NeoReport();
-  final _title = TextEditingController();
-  final _body = TextEditingController();
-  String _category = 'bug';
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _neoreport.close();
-    _title.dispose();
-    _body.dispose();
-    super.dispose();
-  }
-
-  Future<void> _send() async {
-    if (_title.text.trim().isEmpty || _body.text.trim().isEmpty) {
-      setState(() => _error = 'Escribe un título y una descripción.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final uri = await _neoreport.enviar(
-        title: _title.text,
-        body: _body.text,
-        category: _category,
-        trackUri: widget.trackUri,
-      );
-      if (mounted) {
-        _title.clear();
-        _body.clear();
-        setState(
-          () => _error =
-              'Reporte enviado. Continúa en NeoReport para consultar o vincular tu cuenta de Discord.',
-        );
-      }
-      try {
-        await _neoreport.abrir(uri);
-      } catch (_) {
-        if (mounted) {
-          setState(
-            () =>
-                _error = 'Reporte enviado. No se pudo abrir el navegador: $uri',
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Align(alignment: Alignment.centerLeft, child: T('Enviar un reporte')),
-      const SizedBox(height: 8),
-      TextField(
-        controller: _title,
-        maxLength: 300,
-        decoration: const InputDecoration(labelText: 'Título'),
-      ),
-      const SizedBox(height: 8),
-      DropdownButtonFormField<String>(
-        initialValue: _category,
-        decoration: const InputDecoration(labelText: 'Tipo'),
-        items: const [
-          DropdownMenuItem(value: 'bug', child: Text('Error')),
-          DropdownMenuItem(value: 'crash', child: Text('Cierre inesperado')),
-          DropdownMenuItem(value: 'idea', child: Text('Sugerencia')),
-          DropdownMenuItem(value: 'other', child: Text('Otro')),
-        ],
-        onChanged: (value) {
-          if (value != null) setState(() => _category = value);
-        },
-      ),
-      const SizedBox(height: 8),
-      TextField(
-        controller: _body,
-        minLines: 3,
-        maxLines: 5,
-        maxLength: 65536,
-        decoration: const InputDecoration(labelText: 'Descripción'),
-      ),
-      if (_error != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Text(_error!, style: Theme.of(context).textTheme.bodySmall),
-        ),
-      const SizedBox(height: 8),
-      FilledButton.icon(
-        onPressed: _busy ? null : _send,
-        icon: _busy
-            ? const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.send),
-        label: Text(_busy ? 'Enviando…' : 'Enviar y vincular con Discord'),
-      ),
-    ],
-  );
 }
 
 class ReiniciarAudioDeNeoFy extends StatefulWidget {

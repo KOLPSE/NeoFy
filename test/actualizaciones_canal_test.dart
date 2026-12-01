@@ -59,7 +59,6 @@ void main() {
             settings: settings,
             updater: updater,
             onSalirParaActualizar: _sinAccion,
-            trackUri: null,
             apariencia: const [],
             audio: const [],
           ),
@@ -69,6 +68,8 @@ void main() {
 
       expect(find.text('Estable'), findsOneWidget);
       expect(find.text('Preview'), findsOneWidget);
+      expect(find.text('Enviar un reporte'), findsNothing);
+      expect(find.text('Enviar y vincular con Discord'), findsNothing);
       expect(find.text(tituloEstable), findsOneWidget);
 
       await t.ensureVisible(find.text('Preview'));
@@ -88,7 +89,6 @@ void main() {
             settings: settings,
             updater: updater,
             onSalirParaActualizar: _sinAccion,
-            trackUri: null,
             apariencia: const [],
             audio: const [],
             enPagina: true,
@@ -161,7 +161,6 @@ void main() {
               settings: settings,
               updater: updater,
               onSalirParaActualizar: _sinAccion,
-              trackUri: null,
               apariencia: const [],
               audio: const [],
               enPagina: true,
