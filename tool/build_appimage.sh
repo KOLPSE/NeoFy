@@ -11,9 +11,7 @@ echo "NeoFy $version"
 
 librespot='tool/librespot-build/bin/librespot'
 sidecar='tool/metadata-sidecar/target/release/metadata-sidecar'
-if [ ! -x "$librespot" ] || [ ! -x "$sidecar" ]; then
-  bash ./tool/build_sidecars.sh
-fi
+bash ./tool/build_sidecars.sh
 for bin in "$librespot" "$sidecar"; do
   [ -x "$bin" ] || { echo "Falta $bin tras compilar sidecars." >&2; exit 1; }
 done

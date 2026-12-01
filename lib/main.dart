@@ -139,6 +139,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     ..onCambioDeModo = _alCambiarDeModo
     ..onCambioDiscord = _alCambiarDiscord
     ..onCambioCanalActualizacion = _alCambiarCanalActualizacion
+    ..onCambioTransiciones = _librespot.actualizarTransiciones
     ..onCambioIdioma = () {
       _traductor.refrescar();
     };

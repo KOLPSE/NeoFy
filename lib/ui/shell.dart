@@ -37,6 +37,7 @@ import 'now_playing_bar.dart';
 import 'idioma_dialog.dart';
 import 'settings_dialog.dart';
 import 'temas_dialog.dart';
+import 'transiciones_ajustes.dart';
 import 'playlist_screen.dart';
 import 'podcast_screen.dart';
 import 'queue_screen.dart';
@@ -1291,6 +1292,7 @@ class _AppShellState extends State<AppShell> {
                     settings: widget.settings,
                     onReiniciar: widget.onReiniciarAudio,
                   ),
+                  ConfiguracionDeTransiciones(settings: widget.settings),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                 ],
               ],
@@ -1984,8 +1986,10 @@ class _Sidebar extends StatelessWidget {
           BotonDeIdioma(settings: settings),
         ],
         audio: [
-          if (player.isPremium)
+          if (player.isPremium) ...[
+            ConfiguracionDeTransiciones(settings: settings),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
+          ],
         ],
       ),
     );

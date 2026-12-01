@@ -3,6 +3,9 @@
 $root = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $root 'tool\librespot-build'
 $version = '0.8.0'
+$fuente = & dart (Join-Path $PSScriptRoot 'prepare_librespot.dart')
+if ($LASTEXITCODE -ne 0 -or -not $fuente) { throw 'No se pudo preparar librespot.' }
+$features = 'native-tls,rodio-backend'
 
 function Limpiar-CacheCargo {
   $homes = @($env:CARGO_HOME, (Join-Path $env:USERPROFILE '.cargo'), 'C:\ci\cargo') |
@@ -42,11 +45,10 @@ function Limpiar-CacheCargo {
 }
 
 $argsCargo = @(
-  'install', 'librespot',
-  '--version', $version,
+  'install', '--path', $fuente, '--force',
   '--locked',
   '--no-default-features',
-  '--features', 'native-tls,rodio-backend',
+  '--features', $features,
   '--root', $installRoot
 )
 
@@ -59,6 +61,10 @@ $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
 
 try {
   $ErrorActionPreference = 'Continue'
+  if ($env:CI -eq 'true') {
+    & cargo test --locked --manifest-path (Join-Path $fuente 'Cargo.toml') -p librespot-playback --lib --no-default-features --features $features
+    if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del motor de audio.' }
+  }
   & cargo @argsCargo
   $codigoCargo = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'

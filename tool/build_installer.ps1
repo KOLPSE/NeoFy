@@ -9,11 +9,9 @@ function Paso($texto) { Write-Host "`n=== $texto ===" -ForegroundColor Cyan }
 $librespot = "tool\librespot-build\bin\librespot.exe"
 $sidecar   = "tool\metadata-sidecar\target\release\metadata-sidecar.exe"
 
-if (-not (Test-Path $librespot) -or -not (Test-Path $sidecar)) {
-  Paso "Compilando los sidecars (solo la primera vez, tarda un rato)"
-  & powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1
-  if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
-}
+Paso "Compilando los sidecars"
+& powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1
+if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
 foreach ($f in @($librespot, $sidecar)) {
   if (-not (Test-Path $f)) { throw "No se encuentra $f" }
 }

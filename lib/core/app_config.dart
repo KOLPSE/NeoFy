@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.1.101';
+const String kVersion = '1.7.1.102';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -137,6 +137,20 @@ void _migrarDesdeElNombreViejo(Directory nueva) {
 }
 
 const kLimiteDesfaseLetraMs = 5000;
+const kCrossfadeMinSegundos = 1;
+const kCrossfadeMaxSegundos = 12;
+
+enum ModoTransicion {
+  desactivado,
+  crossfade,
+  automix;
+
+  static ModoTransicion desdeValor(Object? valor) => switch (valor) {
+    'crossfade' => crossfade,
+    'automix' => automix,
+    _ => desactivado,
+  };
+}
 
 class AppConfig {
   String clientId;
@@ -144,7 +158,6 @@ class AppConfig {
   int bitrate;
 
   bool performanceMode;
-
 
   bool discordRpcEnabled;
 
@@ -181,6 +194,8 @@ class AppConfig {
 
   /// Rama de actualizaciones preferida (`estable` o `preview`).
   CanalActualizacion canalActualizacion;
+  ModoTransicion modoTransicion;
+  int crossfadeSegundos;
 
   Future<void> _guardado = Future.value();
 
@@ -204,9 +219,15 @@ class AppConfig {
     this.sidebarDerechoPlegado = false,
     this.anchoSidebarDerecho,
     CanalActualizacion? canalActualizacion,
+    this.modoTransicion = ModoTransicion.desactivado,
+    int crossfadeSegundos = 5,
   }) : temaColores = temaColores ?? {},
        desfasesLetraMs = desfasesLetraMs ?? {},
-       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion);
+       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion),
+       crossfadeSegundos = crossfadeSegundos.clamp(
+         kCrossfadeMinSegundos,
+         kCrossfadeMaxSegundos,
+       );
 
   static File get _file => File(p.join(appDataDir().path, 'config.json'));
 
@@ -245,6 +266,11 @@ class AppConfig {
         canalActualizacion: CanalActualizacion.desdeValor(
           map['canalActualizacion'] as String?,
         ),
+        modoTransicion: ModoTransicion.desdeValor(map['modoTransicion']),
+        crossfadeSegundos: switch (map['crossfadeSegundos']) {
+          final int segundos => segundos,
+          _ => 5,
+        },
         modoLetraPorPalabras: (map['modoLetraPorPalabras'] as bool?) ?? false,
         sincronizacionPorVoz: (map['sincronizacionPorVoz'] as bool?) ?? false,
         desfasesLetraMs: {
@@ -295,6 +321,8 @@ class AppConfig {
         if (anchoSidebarDerecho != null)
           'anchoSidebarDerecho': anchoSidebarDerecho,
         'canalActualizacion': canalActualizacion.valor,
+        'modoTransicion': modoTransicion.name,
+        'crossfadeSegundos': crossfadeSegundos,
       }),
     );
   }

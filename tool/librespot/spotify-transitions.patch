@@ -1,0 +1,1058 @@
+Backport de Crossfade de librespot (revolutionxk, PR #1756, f4ab4aa).
+https://github.com/librespot-org/librespot/pull/1756
+Adaptado a librespot v0.8.0. El módulo AutoMix de NeoFy se copia por separado.
+
+diff --git a/playback/src/config.rs b/playback/src/config.rs
+index 95d4871..46e34f7 100644
+--- a/playback/src/config.rs
++++ b/playback/src/config.rs
+@@ -110,6 +110,7 @@ pub struct PlayerConfig {
+     pub normalisation: bool,
+     pub normalisation_type: NormalisationType,
+     pub normalisation_method: NormalisationMethod,
++    pub crossfade: Duration,
+     pub normalisation_pregain_db: f64,
+     pub normalisation_threshold_dbfs: f64,
+     pub normalisation_attack_cf: f64,
+@@ -134,6 +135,7 @@ impl Default for PlayerConfig {
+             normalisation: false,
+             normalisation_type: NormalisationType::default(),
+             normalisation_method: NormalisationMethod::default(),
++            crossfade: Duration::ZERO,
+             normalisation_pregain_db: 0.0,
+             normalisation_threshold_dbfs: -2.0,
+             normalisation_attack_cf: duration_to_coefficient(Duration::from_millis(5)),
+diff --git a/playback/src/lib.rs b/playback/src/lib.rs
+index a637f00..0972751 100644
+--- a/playback/src/lib.rs
++++ b/playback/src/lib.rs
+@@ -12,6 +12,7 @@ pub mod decoder;
+ pub mod dither;
+ mod local_file;
+ pub mod mixer;
++mod automix;
+ pub mod player;
+ mod symphonia_util;
+ 
+diff --git a/playback/src/player.rs b/playback/src/player.rs
+index 9c09be5..e73fc32 100644
+--- a/playback/src/player.rs
++++ b/playback/src/player.rs
+@@ -1,5 +1,6 @@
+ use std::{
+-    collections::HashMap,
++    collections::{HashMap, VecDeque},
++    f64::consts::FRAC_PI_2,
+     fmt, fs,
+     fs::File,
+     future::Future,
+@@ -22,6 +23,7 @@ use crate::decoder::PassthroughDecoder;
+ use crate::{
+     audio::{AudioDecrypt, AudioFetchParams, AudioFile, StreamLoaderController},
+     audio_backend::Sink,
++    automix::{self, Envelope, Intro, Mode, Settings as TransitionSettings},
+     config::{Bitrate, NormalisationMethod, NormalisationType, PlayerConfig},
+     convert::Converter,
+     core::{Error, Session, SpotifyId, SpotifyUri, util::SeqGenerator},
+@@ -40,9 +42,125 @@ use symphonia::core::io::MediaSource;
+ use symphonia::core::probe::Hint;
+ use tokio::sync::{mpsc, oneshot};
+ 
+-use crate::SAMPLES_PER_SECOND;
++use crate::{NUM_CHANNELS, SAMPLE_RATE, SAMPLES_PER_SECOND};
+ 
+ const PRELOAD_NEXT_TRACK_BEFORE_END_DURATION_MS: u32 = 30000;
++
++const CROSSFADE_MAX: Duration = Duration::from_secs(12);
++
++const CROSSFADE_TAIL_PACKET_FRAMES: usize = 1024;
++
++fn crossfade_frames(crossfade: Duration) -> u64 {
++    let ms = crossfade.min(CROSSFADE_MAX).as_millis() as u64;
++    u64::from(SAMPLE_RATE) * ms / 1000
++}
++
++struct Ramp {
++    left: u64,
++    total: u64,
++}
++
++impl Ramp {
++    fn new(frames: u64) -> Self {
++        Self {
++            left: frames,
++            total: frames,
++        }
++    }
++
++    fn finished(&self) -> bool {
++        self.left == 0
++    }
++
++    fn progress(&self) -> f64 {
++        if self.total == 0 {
++            1.0
++        } else {
++            1.0 - (self.left as f64 / self.total as f64)
++        }
++    }
++
++    fn out_gain(&self) -> f64 {
++        (self.progress() * FRAC_PI_2).cos()
++    }
++
++    fn in_gain(&self) -> f64 {
++        (self.progress() * FRAC_PI_2).sin()
++    }
++
++    fn advance(&mut self) {
++        self.left = self.left.saturating_sub(1);
++    }
++}
++
++fn apply_fade_in(samples: &mut [f64], ramp: &mut Ramp) {
++    for frame in samples.chunks_mut(NUM_CHANNELS as usize) {
++        let gain = ramp.in_gain();
++        for sample in frame.iter_mut() {
++            *sample *= gain;
++        }
++        ramp.advance();
++    }
++}
++
++fn mix_tail(samples: &mut [f64], tail: &[f64], ramp: &mut Ramp) {
++    let channels = NUM_CHANNELS as usize;
++    for (frame, tail_frame) in samples.chunks_mut(channels).zip(tail.chunks(channels)) {
++        let gain = ramp.out_gain();
++        for (sample, tail_sample) in frame.iter_mut().zip(tail_frame) {
++            *sample += tail_sample * gain;
++        }
++        ramp.advance();
++    }
++}
++
++struct Outgoing {
++    decoder: Decoder,
++    normalisation_factor: f64,
++    pending: VecDeque<f64>,
++    ramp: Ramp,
++    ended: bool,
++}
++
++impl Outgoing {
++    fn new(decoder: Decoder, normalisation_factor: f64, frames: u64) -> Self {
++        Self {
++            decoder,
++            normalisation_factor,
++            pending: VecDeque::new(),
++            ramp: Ramp::new(frames),
++            ended: false,
++        }
++    }
++
++    fn take(&mut self, frames: usize) -> Vec<f64> {
++        let wanted = frames * NUM_CHANNELS as usize;
++        while self.pending.len() < wanted && !self.ended {
++            match self.decoder.next_packet() {
++                Ok(Some((_, AudioPacket::Samples(samples)))) => {
++                    let factor = self.normalisation_factor;
++                    self.pending
++                        .extend(samples.iter().map(|sample| sample * factor));
++                }
++                Ok(Some(_)) | Ok(None) => self.ended = true,
++                Err(e) => {
++                    warn!("Ending the crossfade, unable to decode the outgoing track: {e:?}");
++                    self.ended = true;
++                }
++            }
++        }
++        let mut taken: Vec<f64> = self
++            .pending
++            .drain(..wanted.min(self.pending.len()))
++            .collect();
++        taken.resize(wanted, 0.0);
++        taken
++    }
++
++    fn finished(&self) -> bool {
++        self.ramp.finished() || (self.ended && self.pending.is_empty())
++    }
++}
+ pub const DB_VOLTAGE_RATIO: f64 = 20.0;
+ pub const PCM_AT_0DBFS: f64 = 1.0;
+ 
+@@ -95,6 +213,13 @@ struct PlayerInternal {
+     last_progress_update: Instant,
+ 
+     local_file_lookup: Arc<LocalFileLookup>,
++
++    transitions: TransitionSettings,
++    envelope: Envelope,
++    auto_cue: Option<u32>,
++    outgoing: Option<Outgoing>,
++    fade_in: Option<Ramp>,
++    adopting: Option<SpotifyUri>,
+ }
+ 
+ static PLAYER_COUNTER: AtomicUsize = AtomicUsize::new(0);
+@@ -117,6 +242,7 @@ enum PlayerCommand {
+     SetSinkEventCallback(Option<SinkEventCallback>),
+     EmitVolumeChangedEvent(u16),
+     SetAutoNormaliseAsAlbum(bool),
++    SetCrossfade(Duration),
+     EmitSessionDisconnectedEvent {
+         connection_id: String,
+         user_name: String,
+@@ -483,6 +609,8 @@ impl Player {
+             let local_file_lookup =
+                 create_local_file_lookup(config.local_file_directories.as_slice());
+ 
++            let crossfade = config.crossfade;
++
+             let internal = PlayerInternal {
+                 session,
+                 config,
+@@ -510,6 +638,13 @@ impl Player {
+                 last_progress_update: Instant::now(),
+ 
+                 local_file_lookup: Arc::new(local_file_lookup),
++
++                transitions: TransitionSettings::new(crossfade),
++                envelope: Envelope::default(),
++                auto_cue: None,
++                outgoing: None,
++                fade_in: None,
++                adopting: None,
+             };
+ 
+             // While PlayerInternal is written as a future, it still contains blocking code.
+@@ -603,6 +738,10 @@ impl Player {
+         self.command(PlayerCommand::SetAutoNormaliseAsAlbum(setting));
+     }
+ 
++    pub fn set_crossfade(&self, crossfade: Duration) {
++        self.command(PlayerCommand::SetCrossfade(crossfade));
++    }
++
+     pub fn emit_filter_explicit_content_changed_event(&self, filter: bool) {
+         self.command(PlayerCommand::EmitFilterExplicitContentChangedEvent(filter));
+     }
+@@ -670,6 +809,7 @@ struct PlayerLoadedTrackData {
+     duration_ms: u32,
+     stream_position_ms: u32,
+     is_explicit: bool,
++    intro: Option<Intro>,
+ }
+ 
+ enum PlayerPreload {
+@@ -686,6 +826,28 @@ enum PlayerPreload {
+ 
+ type Decoder = Box<dyn AudioDecoder + Send>;
+ 
++struct PrefetchedDecoder {
++    inner: Decoder,
++    captured: VecDeque<(AudioPacketPosition, AudioPacket)>,
++}
++
++impl AudioDecoder for PrefetchedDecoder {
++    fn seek(&mut self, position_ms: u32) -> crate::decoder::DecoderResult<u32> {
++        let result = self.inner.seek(position_ms)?;
++        self.captured.clear();
++        Ok(result)
++    }
++
++    fn next_packet(
++        &mut self,
++    ) -> crate::decoder::DecoderResult<Option<(AudioPacketPosition, AudioPacket)>> {
++        if let Some(packet) = self.captured.pop_front() {
++            return Ok(Some(packet));
++        }
++        self.inner.next_packet()
++    }
++}
++
+ enum PlayerState {
+     Stopped,
+     Loading {
+@@ -794,6 +956,7 @@ impl PlayerState {
+                     track_id,
+                     play_request_id,
+                     loaded_track: PlayerLoadedTrackData {
++                        intro: None,
+                         decoder,
+                         normalisation_data,
+                         stream_loader_controller,
+@@ -1201,6 +1364,7 @@ impl PlayerTrackLoader {
+             info!("<{}> ({} ms) loaded", audio_item.name, duration_ms);
+ 
+             return Some(PlayerLoadedTrackData {
++                intro: None,
+                 decoder,
+                 normalisation_data,
+                 stream_loader_controller,
+@@ -1281,6 +1445,7 @@ impl PlayerTrackLoader {
+         info!("Loaded <{name}> from path <{}>", path.display());
+ 
+         Some(PlayerLoadedTrackData {
++            intro: None,
+             decoder,
+             normalisation_data,
+             stream_loader_controller,
+@@ -1545,8 +1710,13 @@ impl Future for PlayerInternal {
+                     error!("PlayerInternal poll: Invalid PlayerState");
+                     exit(1);
+                 };
++            } else if self.outgoing.is_some() {
++                self.ensure_sink_running();
++                self.write_tail();
+             }
+ 
++            self.maybe_begin_crossfade();
++
+             if let PlayerState::Playing {
+                 ref track_id,
+                 play_request_id,
+@@ -1581,7 +1751,10 @@ impl Future for PlayerInternal {
+                 }
+             }
+ 
+-            if (!self.state.is_playing()) && all_futures_completed_or_not_ready {
++            if (!self.state.is_playing())
++                && self.outgoing.is_none()
++                && all_futures_completed_or_not_ready
++            {
+                 return Poll::Pending;
+             }
+         }
+@@ -1639,6 +1812,7 @@ impl PlayerInternal {
+     }
+ 
+     fn handle_player_stop(&mut self) {
++        self.drop_crossfade();
+         match self.state {
+             PlayerState::Playing {
+                 ref track_id,
+@@ -1706,6 +1880,7 @@ impl PlayerInternal {
+     }
+ 
+     fn handle_pause(&mut self) {
++        self.drop_crossfade();
+         match self.state {
+             PlayerState::Paused { .. } => self.ensure_sink_stopped(false),
+             PlayerState::Playing {
+@@ -1735,110 +1910,288 @@ impl PlayerInternal {
+         }
+     }
+ 
++    fn crossfade(&self) -> Duration {
++        if self.config.passthrough {
++            Duration::ZERO
++        } else {
++            Duration::from_millis(u64::from(self.transitions.mode.duration_ms()))
++        }
++    }
++
++    fn crossfading(&self) -> bool {
++        self.outgoing.is_some() || self.fade_in.is_some()
++    }
++
++    fn drop_crossfade(&mut self) {
++        self.outgoing = None;
++        self.fade_in = None;
++        self.adopting = None;
++        self.auto_cue = None;
++    }
++
++    fn write_packet(&mut self, packet: AudioPacket) {
++        if let Err(e) = self.sink.write(packet, &mut self.converter) {
++            error!("{e}");
++            self.handle_pause();
++        }
++    }
++
++    fn write_samples(&mut self, mut data: Vec<f64>) {
++        if let Some(ramp) = &mut self.fade_in {
++            apply_fade_in(&mut data, ramp);
++        }
++        self.fade_in.take_if(|ramp| ramp.finished());
++        self.mix_outgoing(&mut data);
++        self.apply_output_gain(&mut data);
++        self.write_packet(AudioPacket::Samples(data));
++    }
++
++    fn write_tail(&mut self) {
++        let mut data = vec![0.0; CROSSFADE_TAIL_PACKET_FRAMES * NUM_CHANNELS as usize];
++        self.mix_outgoing(&mut data);
++        self.apply_output_gain(&mut data);
++        self.write_packet(AudioPacket::Samples(data));
++    }
++
++    fn mix_outgoing(&mut self, data: &mut [f64]) {
++        let frames = data.len() / NUM_CHANNELS as usize;
++        if let Some(outgoing) = &mut self.outgoing {
++            let tail = outgoing.take(frames);
++            mix_tail(data, &tail, &mut outgoing.ramp);
++        }
++        self.outgoing.take_if(|outgoing| outgoing.finished());
++    }
++
++    fn apply_output_gain(&mut self, data: &mut [f64]) {
++        let volume = self.volume_getter.attenuation_factor();
++        match (self.config.normalisation, self.config.normalisation_method) {
++            (false, _) | (true, NormalisationMethod::Basic) => {
++                if volume < 1.0 {
++                    for sample in data.iter_mut() {
++                        *sample *= volume;
++                    }
++                }
++            }
++            (true, NormalisationMethod::Dynamic) => {
++                let threshold_db = self.config.normalisation_threshold_dbfs;
++                let knee_db = self.config.normalisation_knee_db;
++                let attack_cf = self.config.normalisation_attack_cf;
++                let release_cf = self.config.normalisation_release_cf;
++
++                for sample in data.iter_mut() {
++                    // Feedforward limiter in the log domain
++                    // After: Giannoulis, D., Massberg, M., & Reiss, J.D. (2012).
++                    // Digital Dynamic Range Compressor Design—A Tutorial and
++                    // Analysis. Journal of The Audio Engineering Society, 60,
++                    // 399-408.
++
++                    // This implementation assumes audio is stereo.
++
++                    // step 1-4: half-wave rectification and conversion into dB, and
++                    // gain computer with soft knee and subtractor
++                    let limiter_db = {
++                        // Add slight DC offset. Some samples are silence, which is
++                        // -inf dB and gets the limiter stuck. Adding a small
++                        // positive offset prevents this.
++                        *sample += f64::MIN_POSITIVE;
++
++                        let bias_db = ratio_to_db(sample.abs()) - threshold_db;
++                        let knee_boundary_db = bias_db * 2.0;
++                        if knee_boundary_db < -knee_db {
++                            0.0
++                        } else if knee_boundary_db.abs() <= knee_db {
++                            let term = knee_boundary_db + knee_db;
++                            term * term * self.normalisation_knee_factor
++                        } else {
++                            bias_db
++                        }
++                    };
++
++                    // track left/right channel
++                    let channel = self.normalisation_channel;
++                    self.normalisation_channel ^= 1;
++
++                    // step 5: smooth, decoupled peak detector for each channel
++                    // Use direct references to reduce repeated array indexing
++                    let integrator = &mut self.normalisation_integrators[channel];
++                    let peak = &mut self.normalisation_peaks[channel];
++
++                    *integrator = f64::max(
++                        limiter_db,
++                        release_cf * *integrator + (1.0 - release_cf) * limiter_db,
++                    );
++                    *peak = attack_cf * *peak + (1.0 - attack_cf) * *integrator;
++
++                    // steps 6-8: conversion into level and multiplication into gain
++                    // stage. Find maximum peak across both channels to couple the
++                    // gain and maintain stereo imaging.
++                    let max_peak =
++                        f64::max(self.normalisation_peaks[0], self.normalisation_peaks[1]);
++                    *sample *= db_to_ratio(-max_peak) * volume;
++                }
++            }
++        }
++    }
++
++    fn maybe_begin_crossfade(&mut self) {
++        if self.transitions.refresh() {
++            self.auto_cue = None;
++            self.envelope = Envelope::default();
++        }
++        let crossfade = self.crossfade();
++        if crossfade.is_zero() || self.crossfading() {
++            return;
++        }
++        let PlayerState::Playing {
++            duration_ms,
++            stream_position_ms,
++            ..
++        } = &self.state
++        else {
++            return;
++        };
++        let (end, position) = (*duration_ms, *stream_position_ms);
++        let remaining = end.saturating_sub(position);
++        if remaining <= 100 || remaining > 12_500 {
++            return;
++        }
++        let PlayerPreload::Ready { loaded_track, .. } = &self.preload else {
++            return;
++        };
++        let duration = (crossfade.as_millis() as u32)
++            .min(end / 2)
++            .min(loaded_track.duration_ms / 2);
++        let fallback = end.saturating_sub(duration);
++        let start = match (self.transitions.mode, loaded_track.intro) {
++            (Mode::AutoMix(_), Some(intro)) => *self.auto_cue.get_or_insert_with(|| {
++                automix::cue(&self.envelope, intro, end, duration)
++                    .max(end.saturating_sub(loaded_track.duration_ms / 2))
++                    .max(end / 2)
++            }),
++            _ => fallback,
++        };
++        if position >= start {
++            let overlap = remaining.min(duration.max(end.saturating_sub(start)));
++            info!(
++                "NeoFy transition {:?}: {} ms",
++                self.transitions.mode, overlap
++            );
++            self.begin_crossfade(Duration::from_millis(u64::from(overlap)));
++        }
++    }
++
++    fn begin_crossfade(&mut self, crossfade: Duration) {
++        let (next_track_id, loaded_track) =
++            match mem::replace(&mut self.preload, PlayerPreload::None) {
++                PlayerPreload::Ready {
++                    track_id,
++                    loaded_track,
++                } => (track_id, loaded_track),
++                other => {
++                    self.preload = other;
++                    return;
++                }
++            };
++        let frames = crossfade_frames(crossfade);
++        let (track_id, play_request_id) = match self.take_outgoing(frames) {
++            Some(taken) => taken,
++            None => {
++                self.preload = PlayerPreload::Ready {
++                    track_id: next_track_id,
++                    loaded_track,
++                };
++                return;
++            }
++        };
++        self.fade_in = Some(Ramp::new(frames));
++        self.adopting = Some(next_track_id.clone());
++        self.send_event(PlayerEvent::EndOfTrack {
++            track_id,
++            play_request_id,
++        });
++        let play_request_id = self.play_request_id_generator.get();
++        self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
++        self.start_playback(next_track_id, play_request_id, *loaded_track, true);
++    }
++
++    fn take_outgoing(&mut self, frames: u64) -> Option<(SpotifyUri, u64)> {
++        match mem::replace(&mut self.state, PlayerState::Invalid) {
++            PlayerState::Playing {
++                track_id,
++                play_request_id,
++                decoder,
++                normalisation_factor,
++                ..
++            } => {
++                let factor = if self.config.normalisation {
++                    normalisation_factor
++                } else {
++                    1.0
++                };
++                self.outgoing = Some(Outgoing::new(decoder, factor, frames));
++                Some((track_id, play_request_id))
++            }
++            other => {
++                self.state = other;
++                None
++            }
++        }
++    }
++
++    fn is_adopting(&self, track_id: &SpotifyUri, position_ms: u32) -> bool {
++        if position_ms != 0 || !self.crossfading() {
++            return false;
++        }
++        if self.adopting.as_ref() != Some(track_id) {
++            return false;
++        }
++        matches!(
++            &self.state,
++            PlayerState::Playing { track_id: playing, .. } if playing == track_id
++        )
++    }
++
++    fn adopt(&mut self, track_id: SpotifyUri, play_request_id: u64) {
++        self.adopting = None;
++        let position_ms = match &mut self.state {
++            PlayerState::Playing {
++                play_request_id: current,
++                stream_position_ms,
++                ..
++            } => {
++                *current = play_request_id;
++                *stream_position_ms
++            }
++            _ => 0,
++        };
++        self.send_event(PlayerEvent::Playing {
++            track_id,
++            play_request_id,
++            position_ms,
++        });
++    }
++
+     fn handle_packet(
+         &mut self,
+         packet: Option<(AudioPacketPosition, AudioPacket)>,
+         normalisation_factor: f64,
+     ) {
+         match packet {
+-            Some((_, mut packet)) => {
++            Some((position, packet)) => {
+                 if !packet.is_empty() {
+-                    if let AudioPacket::Samples(ref mut data) = packet {
+-                        // Get the volume for the packet. In the case of hardware volume control
+-                        // this will always be 1.0 (no change).
+-                        let volume = self.volume_getter.attenuation_factor();
+-
+-                        // For the basic normalisation method, a normalisation factor of 1.0
+-                        // indicates that there is nothing to normalise (all samples should pass
+-                        // unaltered). For the dynamic method, there may still be peaks that we
+-                        // want to shave off.
+-                        //
+-                        // No matter the case we apply volume attenuation last if there is any.
+-                        match (self.config.normalisation, self.config.normalisation_method) {
+-                            (false, _) => {
+-                                if volume < 1.0 {
+-                                    for sample in data.iter_mut() {
+-                                        *sample *= volume;
+-                                    }
+-                                }
++                    match packet {
++                        AudioPacket::Samples(mut data) => {
++                            if matches!(self.transitions.mode, Mode::AutoMix(_)) {
++                                self.envelope.add(position.position_ms, &data);
+                             }
+-                            (true, NormalisationMethod::Dynamic) => {
+-                                // zero-cost shorthands
+-                                let threshold_db = self.config.normalisation_threshold_dbfs;
+-                                let knee_db = self.config.normalisation_knee_db;
+-                                let attack_cf = self.config.normalisation_attack_cf;
+-                                let release_cf = self.config.normalisation_release_cf;
+-
++                            if self.config.normalisation && normalisation_factor != 1.0 {
+                                 for sample in data.iter_mut() {
+-                                    // Feedforward limiter in the log domain
+-                                    // After: Giannoulis, D., Massberg, M., & Reiss, J.D. (2012).
+-                                    // Digital Dynamic Range Compressor Design—A Tutorial and
+-                                    // Analysis. Journal of The Audio Engineering Society, 60,
+-                                    // 399-408.
+-
+-                                    // This implementation assumes audio is stereo.
+-
+-                                    // step 0: apply gain stage
+                                     *sample *= normalisation_factor;
+-
+-                                    // step 1-4: half-wave rectification and conversion into dB, and
+-                                    // gain computer with soft knee and subtractor
+-                                    let limiter_db = {
+-                                        // Add slight DC offset. Some samples are silence, which is
+-                                        // -inf dB and gets the limiter stuck. Adding a small
+-                                        // positive offset prevents this.
+-                                        *sample += f64::MIN_POSITIVE;
+-
+-                                        let bias_db = ratio_to_db(sample.abs()) - threshold_db;
+-                                        let knee_boundary_db = bias_db * 2.0;
+-                                        if knee_boundary_db < -knee_db {
+-                                            0.0
+-                                        } else if knee_boundary_db.abs() <= knee_db {
+-                                            let term = knee_boundary_db + knee_db;
+-                                            term * term * self.normalisation_knee_factor
+-                                        } else {
+-                                            bias_db
+-                                        }
+-                                    };
+-
+-                                    // track left/right channel
+-                                    let channel = self.normalisation_channel;
+-                                    self.normalisation_channel ^= 1;
+-
+-                                    // step 5: smooth, decoupled peak detector for each channel
+-                                    // Use direct references to reduce repeated array indexing
+-                                    let integrator = &mut self.normalisation_integrators[channel];
+-                                    let peak = &mut self.normalisation_peaks[channel];
+-
+-                                    *integrator = f64::max(
+-                                        limiter_db,
+-                                        release_cf * *integrator + (1.0 - release_cf) * limiter_db,
+-                                    );
+-                                    *peak = attack_cf * *peak + (1.0 - attack_cf) * *integrator;
+-
+-                                    // steps 6-8: conversion into level and multiplication into gain
+-                                    // stage. Find maximum peak across both channels to couple the
+-                                    // gain and maintain stereo imaging.
+-                                    let max_peak = f64::max(
+-                                        self.normalisation_peaks[0],
+-                                        self.normalisation_peaks[1],
+-                                    );
+-                                    *sample *= db_to_ratio(-max_peak) * volume;
+-                                }
+-                            }
+-                            (true, NormalisationMethod::Basic) => {
+-                                if normalisation_factor < 1.0 || volume < 1.0 {
+-                                    for sample in data.iter_mut() {
+-                                        *sample *= normalisation_factor * volume;
+-                                    }
+                                 }
+                             }
++                            self.write_samples(data);
+                         }
+-                    }
+-
+-                    if let Err(e) = self.sink.write(packet, &mut self.converter) {
+-                        error!("{e}");
+-                        self.handle_pause();
++                        raw => self.write_packet(raw),
+                     }
+                 }
+             }
+@@ -1870,6 +2223,8 @@ impl PlayerInternal {
+         loaded_track: PlayerLoadedTrackData,
+         start_playback: bool,
+     ) {
++        self.envelope = Envelope::default();
++        self.auto_cue = None;
+         let audio_item = Box::new(loaded_track.audio_item.clone());
+ 
+         self.send_event(PlayerEvent::TrackChanged { audio_item });
+@@ -1949,7 +2304,7 @@ impl PlayerInternal {
+ 
+         self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
+ 
+-        if !self.config.gapless {
++        if !self.config.gapless && self.crossfade().is_zero() {
+             self.ensure_sink_stopped(play);
+         }
+ 
+@@ -1960,6 +2315,12 @@ impl PlayerInternal {
+             )));
+         }
+ 
++        if self.is_adopting(&track_id, position_ms) {
++            self.adopt(track_id, play_request_id);
++            return Ok(());
++        }
++        self.drop_crossfade();
++
+         // Now we check at different positions whether we already have a pre-loaded version
+         // of this track somewhere. If so, use it and return.
+ 
+@@ -2046,6 +2407,7 @@ impl PlayerInternal {
+                 } = old_state
+                 {
+                     let loaded_track = PlayerLoadedTrackData {
++                        intro: None,
+                         decoder,
+                         normalisation_data,
+                         stream_loader_controller,
+@@ -2134,8 +2496,8 @@ impl PlayerInternal {
+         self.preload = PlayerPreload::None;
+ 
+         // If we don't have a loader yet, create one from scratch.
+-        let loader =
+-            loader.unwrap_or_else(|| Box::pin(self.load_track(track_id.clone(), position_ms)));
++        let loader = loader
++            .unwrap_or_else(|| Box::pin(self.load_track(track_id.clone(), position_ms, false)));
+ 
+         // Set ourselves to a loading state.
+         self.state = PlayerState::Loading {
+@@ -2191,7 +2553,9 @@ impl PlayerInternal {
+ 
+         // schedule the preload of the current track if desired.
+         if preload_track {
+-            let loader = self.load_track(track_id.clone(), 0);
++            self.auto_cue = None;
++            let analyze = matches!(self.transitions.mode, Mode::AutoMix(_));
++            let loader = self.load_track(track_id.clone(), 0, analyze);
+             self.preload = PlayerPreload::Loading {
+                 track_id,
+                 loader: Box::pin(loader),
+@@ -2200,6 +2564,8 @@ impl PlayerInternal {
+     }
+ 
+     fn handle_command_seek(&mut self, position_ms: u32) -> PlayerResult {
++        self.drop_crossfade();
++        self.envelope = Envelope::default();
+         // When we are still loading, the user may immediately ask to
+         // seek to another position yet the decoder won't be ready for
+         // that. In this case just restart the loading process but
+@@ -2337,6 +2703,14 @@ impl PlayerInternal {
+             PlayerCommand::SetAutoNormaliseAsAlbum(setting) => {
+                 self.auto_normalise_as_album = setting
+             }
++            PlayerCommand::SetCrossfade(crossfade) => {
++                self.transitions.mode = if crossfade.is_zero() {
++                    Mode::Off
++                } else {
++                    Mode::Crossfade(crossfade.min(CROSSFADE_MAX).as_millis() as u32)
++                };
++                self.auto_cue = None;
++            }
+ 
+             PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
+                 self.send_event(PlayerEvent::FilterExplicitContentChanged { filter });
+@@ -2383,6 +2757,7 @@ impl PlayerInternal {
+         &mut self,
+         spotify_uri: SpotifyUri,
+         position_ms: u32,
++        analyze: bool,
+     ) -> impl FusedFuture<Output = Result<PlayerLoadedTrackData, ()>> + Send + 'static {
+         // This method creates a future that returns the loaded stream and associated info.
+         // Ideally all work should be done using asynchronous code. However, seek() on the
+@@ -2403,7 +2778,29 @@ impl PlayerInternal {
+ 
+         let load_handle = thread::spawn(move || {
+             let data = handle.block_on(loader.load_track(spotify_uri, position_ms));
+-            if let Some(data) = data {
++            if let Some(mut data) = data {
++                if analyze && !loader.config.passthrough {
++                    let mut envelope = Envelope::default();
++                    let cap = data.duration_ms.min(6_000);
++                    let mut captured = VecDeque::new();
++                    while let Ok(Some((position, packet))) = data.decoder.next_packet() {
++                        if let Ok(samples) = packet.samples() {
++                            envelope.add(position.position_ms, samples);
++                        }
++                        let position_ms = position.position_ms;
++                        captured.push_back((position, packet));
++                        if position_ms >= cap || captured.len() >= 700 || result_tx.is_closed() {
++                            break;
++                        }
++                    }
++                    data.intro = envelope.intro();
++                    if !captured.is_empty() {
++                        data.decoder = Box::new(PrefetchedDecoder {
++                            inner: data.decoder,
++                            captured,
++                        });
++                    }
++                }
+                 let _ = result_tx.send(data);
+             }
+ 
+@@ -2494,6 +2891,9 @@ impl fmt::Debug for PlayerCommand {
+                 .debug_tuple("SetAutoNormaliseAsAlbum")
+                 .field(&setting)
+                 .finish(),
++            PlayerCommand::SetCrossfade(crossfade) => {
++                f.debug_tuple("SetCrossfade").field(&crossfade).finish()
++            }
+             PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => f
+                 .debug_tuple("EmitFilterExplicitContentChangedEvent")
+                 .field(&filter)
+@@ -2647,3 +3047,136 @@ where
+         Some(self.length)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::f64::consts::FRAC_1_SQRT_2;
++    use std::time::Duration;
++
++    use super::{
++        AudioPacket, AudioPacketPosition, CROSSFADE_MAX, Outgoing, Ramp, apply_fade_in,
++        crossfade_frames, mix_tail,
++    };
++    use crate::decoder::{AudioDecoder, DecoderError, DecoderResult};
++
++    struct StubDecoder {
++        packets: Vec<Vec<f64>>,
++    }
++
++    impl AudioDecoder for StubDecoder {
++        fn seek(&mut self, position_ms: u32) -> Result<u32, DecoderError> {
++            Ok(position_ms)
++        }
++
++        fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket)>> {
++            if self.packets.is_empty() {
++                return Ok(None);
++            }
++            let samples = self.packets.remove(0);
++            Ok(Some((
++                AudioPacketPosition {
++                    position_ms: 0,
++                    skipped: false,
++                },
++                AudioPacket::Samples(samples),
++            )))
++        }
++    }
++
++    #[test]
++    fn ramp_runs_from_one_track_to_the_other() {
++        let mut ramp = Ramp::new(100);
++        assert!((ramp.out_gain() - 1.0).abs() < 1e-9);
++        assert!(ramp.in_gain().abs() < 1e-9);
++        for _ in 0..100 {
++            ramp.advance();
++        }
++        assert!(ramp.finished());
++        assert!(ramp.out_gain().abs() < 1e-9);
++        assert!((ramp.in_gain() - 1.0).abs() < 1e-9);
++    }
++
++    #[test]
++    fn ramp_holds_its_level_at_the_midpoint() {
++        let mut ramp = Ramp::new(100);
++        for _ in 0..50 {
++            ramp.advance();
++        }
++        assert!((ramp.out_gain() - FRAC_1_SQRT_2).abs() < 1e-6);
++        assert!((ramp.out_gain().powi(2) + ramp.in_gain().powi(2) - 1.0).abs() < 1e-9);
++    }
++
++    #[test]
++    fn ramp_holds_its_target_once_finished() {
++        let mut ramp = Ramp::new(10);
++        for _ in 0..100 {
++            ramp.advance();
++        }
++        assert!(ramp.out_gain().abs() < 1e-9);
++    }
++
++    #[test]
++    fn fade_in_steps_once_per_frame() {
++        let mut ramp = Ramp::new(4);
++        let mut samples = vec![1.0f64; 8];
++        apply_fade_in(&mut samples, &mut ramp);
++        for frame in samples.chunks(2) {
++            assert_eq!(frame[0], frame[1]);
++        }
++        assert!(samples[0].abs() < 1e-9);
++        assert!(samples[6] > samples[4]);
++        assert!(ramp.finished());
++    }
++
++    #[test]
++    fn tail_is_mixed_frame_for_frame() {
++        let mut ramp = Ramp::new(4);
++        let mut samples = vec![0.0f64; 8];
++        mix_tail(&mut samples, &vec![1.0f64; 8], &mut ramp);
++        assert!((samples[0] - 1.0).abs() < 1e-9);
++        assert!(samples[6] < samples[4]);
++        assert!(ramp.finished());
++    }
++
++    #[test]
++    fn tail_spans_packets_of_different_lengths() {
++        let decoder = StubDecoder {
++            packets: vec![vec![1.0; 6], vec![1.0; 2], vec![1.0; 10]],
++        };
++        let mut outgoing = Outgoing::new(Box::new(decoder), 1.0, 100);
++        assert_eq!(outgoing.take(4).len(), 8);
++        assert_eq!(outgoing.take(4).len(), 8);
++    }
++
++    #[test]
++    fn tail_pads_with_silence_once_spent() {
++        let decoder = StubDecoder {
++            packets: vec![vec![1.0; 4]],
++        };
++        let mut outgoing = Outgoing::new(Box::new(decoder), 1.0, 100);
++        assert_eq!(
++            outgoing.take(4),
++            vec![1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
++        );
++        assert!(outgoing.finished());
++    }
++
++    #[test]
++    fn tail_carries_its_own_normalisation() {
++        let decoder = StubDecoder {
++            packets: vec![vec![1.0; 4]],
++        };
++        let mut outgoing = Outgoing::new(Box::new(decoder), 0.5, 100);
++        assert_eq!(outgoing.take(2), vec![0.5, 0.5, 0.5, 0.5]);
++    }
++
++    #[test]
++    fn crossfade_frames_follow_the_sample_rate_and_the_cap() {
++        assert_eq!(crossfade_frames(Duration::from_secs(1)), 44_100);
++        assert_eq!(crossfade_frames(Duration::ZERO), 0);
++        assert_eq!(
++            crossfade_frames(Duration::from_secs(60)),
++            crossfade_frames(CROSSFADE_MAX)
++        );
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index fb85803..3b48ef8 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -225,6 +225,7 @@ struct Setup {
+ 
+ async fn get_setup() -> Setup {
+     const VALID_INITIAL_VOLUME_RANGE: RangeInclusive<u16> = 0..=100;
++    const VALID_CROSSFADE_RANGE: RangeInclusive<u64> = 0..=12;
+     const VALID_VOLUME_RANGE: RangeInclusive<f64> = 0.0..=100.0;
+     const VALID_NORMALISATION_KNEE_RANGE: RangeInclusive<f64> = 0.0..=10.0;
+     const VALID_NORMALISATION_PREGAIN_RANGE: RangeInclusive<f64> = -10.0..=10.0;
+@@ -241,6 +242,7 @@ async fn get_setup() -> Setup {
+     const CACHE_SIZE_LIMIT: &str = "cache-size-limit";
+     const DEVICE: &str = "device";
+     const DEVICE_TYPE: &str = "device-type";
++    const CROSSFADE: &str = "crossfade";
+     const DEVICE_IS_GROUP: &str = "group";
+     const DISABLE_AUDIO_CACHE: &str = "disable-audio-cache";
+     const DISABLE_CREDENTIAL_CACHE: &str = "disable-credential-cache";
+@@ -301,6 +303,7 @@ async fn get_setup() -> Setup {
+     const FORMAT_SHORT: &str = "f";
+     const DISABLE_AUDIO_CACHE_SHORT: &str = "G";
+     const DISABLE_GAPLESS_SHORT: &str = "g";
++    const CROSSFADE_SHORT: &str = ""; // no short flag
+     const DISABLE_CREDENTIAL_CACHE_SHORT: &str = "H";
+     const HELP_SHORT: &str = "h";
+     const ZEROCONF_INTERFACE_SHORT: &str = "i";
+@@ -422,6 +425,12 @@ async fn get_setup() -> Setup {
+         DISABLE_GAPLESS,
+         "Disable gapless playback.",
+     )
++    .optopt(
++        CROSSFADE_SHORT,
++        CROSSFADE,
++        "Overlap one track with the next by SECONDS, from 0 to 12. Defaults to 0, which disables crossfading.",
++        "SECONDS",
++    )
+     .optflag(
+         EMIT_SINK_EVENTS_SHORT,
+         EMIT_SINK_EVENTS,
+@@ -1583,6 +1592,15 @@ async fn get_setup() -> Setup {
+             })
+             .unwrap_or(player_default_config.bitrate);
+ 
++        let crossfade = opt_str(CROSSFADE)
++            .map(|seconds| match seconds.parse::<u64>() {
++                Ok(value) if VALID_CROSSFADE_RANGE.contains(&value) => Duration::from_secs(value),
++                _ => {
++                    invalid_error_msg(CROSSFADE, CROSSFADE_SHORT, &seconds, "0 - 12", "0");
++                    exit(1);
++                }
++            })
++            .unwrap_or_default();
+         let gapless = !opt_present(DISABLE_GAPLESS);
+ 
+         let normalisation = opt_present(ENABLE_VOLUME_NORMALISATION);
+@@ -1821,6 +1839,7 @@ async fn get_setup() -> Setup {
+         PlayerConfig {
+             bitrate,
+             gapless,
++            crossfade,
+             passthrough,
+             normalisation,
+             normalisation_type,

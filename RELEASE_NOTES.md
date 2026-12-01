@@ -1,9 +1,8 @@
 ## Features
 
-- Spotify Connect gestiona la reproducción de audio con una cuenta Premium.
+- Vuelven las transiciones en Ajustes de NeoFy. Crossfade mezcla hasta 12 segundos de pistas consecutivas de Spotify Premium en el dispositivo NeoFy.
+- AutoMix usa el ritmo del audio de Spotify para ajustar el solapamiento. Cuando el ritmo no coincide, usa la duración de Crossfade como referencia.
 
 ## Fixes
 
-- Retirada la integración de YouTube Music de la conexión de cuentas, los ajustes, la reproducción y los instaladores de NeoFy.
-- Retirados los controles de Crossfade y AutoMix, que solo se aplicaban a YouTube Music.
-- Las cuentas gratuitas muestran el requisito de Spotify Premium para reproducir audio.
+- Las preferencias se aplican al motor de Spotify Connect durante la reproducción.

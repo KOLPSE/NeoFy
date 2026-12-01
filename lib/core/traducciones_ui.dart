@@ -251,6 +251,15 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Reiniciar': 'Restart',
     'La reproducción en NeoFy requiere Spotify Premium.':
         'Playback in NeoFy requires Spotify Premium.',
+    'Transiciones entre canciones': 'Track transitions',
+    'Se aplican al reproducir en el dispositivo NeoFy.':
+        'Applies when playing on the NeoFy device.',
+    'Desactivado': 'Off',
+    'AutoMix ajusta la mezcla al ritmo de las canciones y usa Crossfade cuando el ritmo no coincide.':
+        'AutoMix aligns the mix to song beats and uses crossfade when the tempos differ.',
+    'Duración de Crossfade': 'Crossfade duration',
+    'Duración de respaldo': 'Fallback duration',
+    'No se pudieron aplicar las transiciones.': 'Could not apply track transitions.',
     'Mostrar todos': 'Show all',
     'Mostrar menos': 'Show less',
   },

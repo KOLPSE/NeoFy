@@ -13,6 +13,7 @@
 # entender. Lo mismo vale para el PKGBUILD, que makepkg ejecuta como shell.
 *.sh text eol=lf
 PKGBUILD text eol=lf
+tool/librespot/spotify-transitions.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
 
 # Los .desktop tambien: la especificacion los define como texto con LF.
 *.desktop text eol=lf

@@ -5,16 +5,22 @@ set -euo pipefail
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 destino="$raiz/tool/librespot-build"
 version='0.8.0'
+fuente="$(dart "$raiz/tool/prepare_librespot.dart")"
+features='rustls-tls-native-roots,pulseaudio-backend'
+
+if [ "${CI:-}" = true ]; then
+    cargo test --locked --manifest-path "$fuente/Cargo.toml" -p librespot-playback \
+        --lib --no-default-features --features "$features"
+fi
 
 echo "Compilando librespot $version..."
 CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
 CARGO_PROFILE_RELEASE_LTO=thin \
 CARGO_PROFILE_RELEASE_STRIP=symbols \
-cargo install librespot \
-    --version "$version" \
+cargo install --path "$fuente" --force \
     --locked \
     --no-default-features \
-    --features rustls-tls-native-roots,pulseaudio-backend \
+    --features "$features" \
     --root "$destino"
 
 bin="$destino/bin/librespot"
