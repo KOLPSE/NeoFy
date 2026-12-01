@@ -1,50 +1,127 @@
 #!/usr/bin/env bash
-# Crea un AppImage a partir del bundle Flutter compilado para Linux x86_64.
+# Compila el bundle Linux (sidecars + yt-dlp + Flutter) y genera el AppImage x86_64.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+
+raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$raiz"
+
 version="$(sed -n "s/^const String kVersion = '\([^']*\)';/\1/p" lib/core/app_config.dart | tr -d '\r')"
-bundle="build/linux/x64/release/bundle"
-[ -x "$bundle/neofy" ] && [ -n "$version" ] || { echo 'Falta el bundle Linux o la versión' >&2; exit 1; }
-cache="${APPIMAGE_TOOL_CACHE:-$PWD/tool/.appimage-cache}"
-mkdir -p "$cache" dist
-linuxdeploy="$cache/linuxdeploy-x86_64.AppImage"
-if [ ! -x "$linuxdeploy" ]; then
-  curl -fsSL --retry 3 -o "$linuxdeploy" https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-  chmod +x "$linuxdeploy"
+[ -n "$version" ] || { echo "No encuentro kVersion en lib/core/app_config.dart" >&2; exit 1; }
+echo "NeoFy $version"
+
+librespot='tool/librespot-build/bin/librespot'
+sidecar='tool/metadata-sidecar/target/release/metadata-sidecar'
+if [ ! -x "$librespot" ] || [ ! -x "$sidecar" ]; then
+  bash ./tool/build_sidecars.sh
 fi
+for bin in "$librespot" "$sidecar"; do
+  [ -x "$bin" ] || { echo "Falta $bin tras compilar sidecars." >&2; exit 1; }
+done
+
+bash ./tool/fetch_ytdlp.sh
+[ -x 'tool/ytdlp-build/bin/yt-dlp' ] || { echo 'Falta tool/ytdlp-build/bin/yt-dlp' >&2; exit 1; }
+
+flutter pub get
+flutter build linux --release
+
+bundle='build/linux/x64/release/bundle'
+for bin in neofy librespot metadata-sidecar yt-dlp; do
+  [ -x "$bundle/$bin" ] || { echo "El bundle no trae $bin" >&2; exit 1; }
+done
+
+cache="${APPIMAGE_TOOL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/neofy-appimage}"
+mkdir -p "$cache" dist
+
+appimagetool="$cache/appimagetool-x86_64.AppImage"
+if [ ! -x "$appimagetool" ]; then
+  url='https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage'
+  echo "Descargando appimagetool desde $url ..."
+  curl -fsSL --retry 3 -o "$appimagetool" "$url"
+  chmod +x "$appimagetool"
+fi
+
+mpv="$(ldconfig -p | awk '/libmpv\.so\.2 / {path=$NF} END {print path}')"
+[ -n "$mpv" ] && [ -f "$mpv" ] || { echo 'Falta libmpv.so.2 para empaquetar AppImage' >&2; exit 1; }
+
 appdir="$PWD/dist/NeoFy.AppDir"
 rm -rf "$appdir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/lib"
-cp -a "$bundle/." "$appdir/usr/bin/"
-# linuxdeploy excluye estas bibliotecas por defecto, pero libmpv las necesita
-# incluso en escritorios que no ejecutan JACK o PipeWire o carecen de libusb.
-for name in libjack.so.0 libpipewire-0.3.so.0 libusb-1.0.so.0; do
-  path="$(ldconfig -p | awk -v name="$name" '$1 == name {path=$NF} END {print path}')"
-  [ -n "$path" ] || { echo "Falta $name para el AppImage" >&2; exit 1; }
-  cp -L "$path" "$appdir/usr/lib/$name"
-done
-cat > "$PWD/dist/neofy-appimage.desktop" <<'DESKTOP'
-[Desktop Entry]
-Type=Application
-Name=NeoFy
-Comment=Reproductor de música
-Exec=neofy
-Icon=neofy
-Terminal=false
-Categories=AudioVideo;Audio;Player;
-StartupWMClass=xyz.neogex.neofy
-DESKTOP
+mkdir -p "$appdir/usr/lib" "$appdir/usr/share/icons/hicolor/256x256/apps"
 
-# linuxdeploy recopila dependencias ELF; las bibliotecas del bundle permanecen
-# junto al ejecutable para que Flutter y sus sidecars las encuentren.
-export APPIMAGE_EXTRACT_AND_RUN=1
-export ARCH=x86_64
-export OUTPUT="$PWD/dist/NeoFy-$version-linux-x86_64.AppImage"
-mpv="$(ldconfig -p | awk '/libmpv\.so\.2 / {path=$NF} END {print path}')"
-[ -n "$mpv" ] || { echo 'Falta libmpv2 para el AppImage' >&2; exit 1; }
-"$linuxdeploy" --appdir "$appdir" --desktop-file "$PWD/dist/neofy-appimage.desktop" \
-  --icon-file "$PWD/linux/packaging/icons/256x256/neofy.png" --executable "$appdir/usr/bin/neofy" \
-  --executable "$appdir/usr/bin/librespot" \
-  --executable "$appdir/usr/bin/metadata-sidecar" --library "$mpv" --output appimage
-chmod +x "$OUTPUT"
-sha256sum "$OUTPUT"
+cp -a "$bundle/." "$appdir/"
+cp LICENSE "$appdir/"
+cp -L "$mpv" "$appdir/usr/lib/libmpv.so.2"
+ln -s libmpv.so.2 "$appdir/usr/lib/libmpv.so"
+
+epoxy="$(ldconfig -p | awk '/libepoxy\.so\.0 / {path=$NF} END {print path}')"
+if [ -n "$epoxy" ] && [ -f "$epoxy" ]; then
+  cp -L "$epoxy" "$appdir/usr/lib/$(basename "$epoxy")"
+  if [ ! -e "$appdir/usr/lib/libepoxy.so.0" ]; then
+    ln -s "$(basename "$epoxy")" "$appdir/usr/lib/libepoxy.so.0"
+  fi
+fi
+
+cp linux/packaging/icons/256x256/neofy.png "$appdir/neofy.png"
+cp linux/packaging/icons/256x256/neofy.png \
+  "$appdir/usr/share/icons/hicolor/256x256/apps/neofy.png"
+sed 's|^Exec=.*|Exec=neofy|' linux/packaging/xyz.neogex.neofy.desktop \
+  > "$appdir/xyz.neogex.neofy.desktop"
+
+cat > "$appdir/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/lib:${LD_LIBRARY_PATH:-}"
+export LIBMPV_LIBRARY_PATH="$HERE/usr/lib/libmpv.so.2"
+export PATH="$HERE:${PATH:-}"
+exec "$HERE/neofy" "$@"
+EOF
+chmod +x "$appdir/AppRun"
+
+salida="dist/NeoFy-$version-linux-x86_64.AppImage"
+rm -f "$salida"
+ARCH=x86_64 "$appimagetool" --appimage-extract-and-run "$appdir" "$salida"
+chmod +x "$salida"
+rm -rf "$appdir"
+
+# Comprueba el archivo distribuible sin depender de FUSE.
+verificacion="$(mktemp -d "$raiz/dist/.appimage-check.XXXXXXXX")"
+trap 'rm -rf -- "$verificacion"' EXIT
+(
+  cd "$verificacion"
+  "$raiz/$salida" --appimage-extract >/dev/null
+  app='squashfs-root'
+  test -x "$app/AppRun"
+  test -x "$app/neofy"
+  test -x "$app/librespot"
+  test -x "$app/metadata-sidecar"
+  "$app/yt-dlp" --version
+  for f in data/icudtl.dat lib/libapp.so lib/libflutter_linux_gtk.so; do
+    test -f "$app/$f" || { echo "Falta $f en el AppImage" >&2; exit 1; }
+  done
+  bibliotecas="$(LD_LIBRARY_PATH="$app/usr/lib:$app/lib" ldd \
+    "$app/neofy" "$app/librespot" "$app/metadata-sidecar" \
+    "$app/usr/lib/libmpv.so.2" "$app/lib/"*.so)"
+  if grep 'not found' <<< "$bibliotecas"; then
+    echo 'Faltan bibliotecas para ejecutar AppImage.' >&2
+    exit 1
+  fi
+  if [ "${CI:-}" = true ]; then
+    mkdir -m 700 home runtime
+    estado=0
+    HOME="$PWD/home" XDG_CONFIG_HOME="$PWD/home/config" XDG_CACHE_HOME="$PWD/home/cache" \
+      XDG_RUNTIME_DIR="$PWD/runtime" LIBGL_ALWAYS_SOFTWARE=1 \
+      timeout --kill-after=5s 15s dbus-run-session -- \
+      xvfb-run -a -s '-screen 0 1280x720x24' "$app/AppRun" \
+      > arranque.log 2>&1 || estado=$?
+    if [ "$estado" -ne 124 ] || grep -qi 'sin libmpv' arranque.log; then
+      cat arranque.log >&2
+      echo "Falló el arranque del AppImage (estado $estado)." >&2
+      exit 1
+    fi
+    echo 'Arranque del AppImage verificado en pantalla virtual.'
+  fi
+)
+
+echo
+echo "AppImage listo: $salida ($(du -h "$salida" | cut -f1))"
+echo "sha256: $(sha256sum "$salida" | cut -d' ' -f1)"
