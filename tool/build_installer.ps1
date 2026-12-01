@@ -9,20 +9,6 @@ function Paso($texto) { Write-Host "`n=== $texto ===" -ForegroundColor Cyan }
 $librespot = "tool\librespot-build\bin\librespot.exe"
 $sidecar   = "tool\metadata-sidecar\target\release\metadata-sidecar.exe"
 
-Paso "Compilando los sidecars"
-& powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1
-if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
-foreach ($f in @($librespot, $sidecar)) {
-  if (-not (Test-Path $f)) { throw "No se encuentra $f" }
-}
-
-Paso "Compilando NeoFy"
-if (-not $NoCerrarProcesos) {
-  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar')) {
-    Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
-  }
-}
-
 $flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
 if (-not $flutter -and $env:FLUTTER_ROOT) {
   $candidato = Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat'
@@ -39,6 +25,21 @@ if (-not $flutter) {
   throw 'No encuentro Flutter. Añádelo al PATH o define FLUTTER_ROOT con la ' +
         'carpeta donde lo tengas (la que contiene bin\flutter.bat).'
 }
+Paso "Compilando los sidecars"
+$dartSdk = Join-Path (Split-Path -Parent $flutter) 'dart.bat'
+& powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1 -DartSdk $dartSdk
+if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
+foreach ($f in @($librespot, $sidecar)) {
+  if (-not (Test-Path $f)) { throw "No se encuentra $f" }
+}
+
+Paso "Compilando NeoFy"
+if (-not $NoCerrarProcesos) {
+  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar')) {
+    Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
+  }
+}
+
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {

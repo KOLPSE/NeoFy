@@ -39,6 +39,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startup"; Description: "Iniciar NeoFy al encender el equipo"; GroupDescription: "Inicio"; Flags: unchecked
 
 [Files]
+Source: "..\tool\librespot\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-librespot"; Flags: ignoreversion
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "yt-dlp.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll,desktop_webview_window_plugin.dll,Webview2Loader.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]

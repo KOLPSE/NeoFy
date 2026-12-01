@@ -11,6 +11,7 @@ echo "NeoFy $version"
 
 librespot='tool/librespot-build/bin/librespot'
 sidecar='tool/metadata-sidecar/target/release/metadata-sidecar'
+bash ./tool/build_sidecars.sh
 for bin in "$librespot" "$sidecar"; do
     [ -x "$bin" ] || { echo "Falta $bin. Ejecuta tool/build_sidecars.sh primero." >&2; exit 1; }
 done
@@ -28,6 +29,7 @@ done
 cp linux/packaging/xyz.neogex.neofy.desktop "$bundle/"
 cp -r linux/packaging/icons "$bundle/"
 cp LICENSE "$bundle/"
+cp tool/librespot/LICENSE "$bundle/LICENSE-librespot"
 
 mkdir -p dist
 nombre="NeoFy-$version-linux-x86_64"

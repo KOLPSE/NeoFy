@@ -1,9 +1,18 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([string]$DartSdk)
+
+$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $root 'tool\librespot-build'
 $version = '0.8.0'
-$fuente = & dart (Join-Path $PSScriptRoot 'prepare_librespot.dart')
+if (-not $DartSdk -and $env:FLUTTER_ROOT) {
+  $DartSdk = Join-Path $env:FLUTTER_ROOT 'bin\dart.bat'
+}
+if (-not $DartSdk -or -not (Test-Path -LiteralPath $DartSdk -PathType Leaf)) {
+  $DartSdk = (Get-Command dart -ErrorAction SilentlyContinue).Source
+}
+if (-not $DartSdk) { throw 'No encuentro Dart en el SDK de Flutter ni en el PATH.' }
+$fuente = & $DartSdk (Join-Path $PSScriptRoot 'prepare_librespot.dart')
 if ($LASTEXITCODE -ne 0 -or -not $fuente) { throw 'No se pudo preparar librespot.' }
 $features = 'native-tls,rodio-backend'
 

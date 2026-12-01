@@ -45,6 +45,7 @@ for obsoleto in "${obsoletos[@]}"; do
   rm -f -- "$appdir/$obsoleto"
 done
 cp LICENSE "$appdir/"
+cp tool/librespot/LICENSE "$appdir/LICENSE-librespot"
 
 epoxy="$(ldconfig -p | awk '/libepoxy\.so\.0 / {path=$NF} END {print path}')"
 if [ -n "$epoxy" ] && [ -f "$epoxy" ]; then
@@ -87,6 +88,7 @@ trap 'rm -rf -- "$verificacion"' EXIT
   test -x "$app/neofy"
   test -x "$app/librespot"
   test -x "$app/metadata-sidecar"
+  cmp "$app/LICENSE-librespot" "$raiz/tool/librespot/LICENSE"
   for obsoleto in "${obsoletos[@]}"; do
     test ! -e "$app/$obsoleto" || { echo "Componente obsoleto en el AppImage: $obsoleto" >&2; exit 1; }
   done
