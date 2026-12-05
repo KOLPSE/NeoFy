@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.2';
+const String kVersion = '1.7.1.103';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -55,8 +55,9 @@ final RegExp kRegexVersionValida = RegExp(r'^\d+\.\d+\.\d+(?:\.\d{3})?$');
 
 bool esVersionPreview(String version) => kRegexVersionPreview.hasMatch(version);
 
-CanalActualizacion canalDeVersion(String version) =>
-    esVersionPreview(version) ? CanalActualizacion.preview : CanalActualizacion.estable;
+CanalActualizacion canalDeVersion(String version) => esVersionPreview(version)
+    ? CanalActualizacion.preview
+    : CanalActualizacion.estable;
 
 bool get kEsCompilacionPreview => esVersionPreview(kVersion);
 
@@ -144,6 +145,20 @@ void _migrarDesdeElNombreViejo(Directory nueva) {
 }
 
 const kLimiteDesfaseLetraMs = 5000;
+const kCrossfadeMinSegundos = 1;
+const kCrossfadeMaxSegundos = 12;
+
+enum ModoTransicion {
+  desactivado,
+  crossfade,
+  automix;
+
+  static ModoTransicion desdeValor(Object? valor) => switch (valor) {
+    'crossfade' => crossfade,
+    'automix' => automix,
+    _ => desactivado,
+  };
+}
 
 class AppConfig {
   String clientId;
@@ -151,8 +166,6 @@ class AppConfig {
   int bitrate;
 
   bool performanceMode;
-
-  int volumenNeoTube;
 
   bool discordRpcEnabled;
 
@@ -189,13 +202,16 @@ class AppConfig {
 
   /// Rama de actualizaciones preferida (`estable` o `preview`).
   CanalActualizacion canalActualizacion;
+  ModoTransicion modoTransicion;
+  int crossfadeSegundos;
+
+  Future<void> _guardado = Future.value();
 
   AppConfig({
     this.clientId = kDefaultClientId,
     this.initialVolume = 60,
     this.bitrate = 320,
     this.performanceMode = false,
-    this.volumenNeoTube = 60,
     this.discordRpcEnabled = false,
     this.discordClientId = kDiscordClientId,
     this.tema = kTemaPorDefecto,
@@ -211,9 +227,15 @@ class AppConfig {
     this.sidebarDerechoPlegado = false,
     this.anchoSidebarDerecho,
     CanalActualizacion? canalActualizacion,
+    this.modoTransicion = ModoTransicion.desactivado,
+    int crossfadeSegundos = 5,
   }) : temaColores = temaColores ?? {},
        desfasesLetraMs = desfasesLetraMs ?? {},
-       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion);
+       canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion),
+       crossfadeSegundos = crossfadeSegundos.clamp(
+         kCrossfadeMinSegundos,
+         kCrossfadeMaxSegundos,
+       );
 
   static File get _file => File(p.join(appDataDir().path, 'config.json'));
 
@@ -229,7 +251,6 @@ class AppConfig {
         initialVolume: (map['initialVolume'] as int?) ?? 60,
         bitrate: (map['bitrate'] as int?) ?? 320,
         performanceMode: (map['performanceMode'] as bool?) ?? false,
-        volumenNeoTube: (map['volumenNeoTube'] as int?) ?? 60,
         discordRpcEnabled: (map['discordRpcEnabled'] as bool?) ?? false,
         discordClientId:
             (map['discordClientId'] as String?) ?? kDiscordClientId,
@@ -246,13 +267,18 @@ class AppConfig {
         },
         menusEnElemento: (map['menusEnElemento'] as bool?) ?? true,
         sidebarPlegado: (map['sidebarPlegado'] as bool?) ?? false,
-        anchoSidebarIzquierdo:
-            (map['anchoSidebarIzquierdo'] as num?)?.toDouble(),
+        anchoSidebarIzquierdo: (map['anchoSidebarIzquierdo'] as num?)
+            ?.toDouble(),
         sidebarDerechoPlegado: (map['sidebarDerechoPlegado'] as bool?) ?? false,
         anchoSidebarDerecho: (map['anchoSidebarDerecho'] as num?)?.toDouble(),
         canalActualizacion: CanalActualizacion.desdeValor(
           map['canalActualizacion'] as String?,
         ),
+        modoTransicion: ModoTransicion.desdeValor(map['modoTransicion']),
+        crossfadeSegundos: switch (map['crossfadeSegundos']) {
+          final int segundos => segundos,
+          _ => 5,
+        },
         modoLetraPorPalabras: (map['modoLetraPorPalabras'] as bool?) ?? false,
         sincronizacionPorVoz: (map['sincronizacionPorVoz'] as bool?) ?? false,
         desfasesLetraMs: {
@@ -270,14 +296,22 @@ class AppConfig {
     }
   }
 
-  Future<void> save() async {
+  Future<void> save() {
+    final guardado = _guardado.then((_) => _escribirConfig());
+    _guardado = guardado.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return guardado;
+  }
+
+  Future<void> _escribirConfig() async {
     await _file.writeAsString(
       jsonEncode({
         'clientId': clientId,
         'initialVolume': initialVolume,
         'bitrate': bitrate,
         'performanceMode': performanceMode,
-        'volumenNeoTube': volumenNeoTube,
         'discordRpcEnabled': discordRpcEnabled,
         'discordClientId': discordClientId,
         'tema': tema,
@@ -295,6 +329,8 @@ class AppConfig {
         if (anchoSidebarDerecho != null)
           'anchoSidebarDerecho': anchoSidebarDerecho,
         'canalActualizacion': canalActualizacion.valor,
+        'modoTransicion': modoTransicion.name,
+        'crossfadeSegundos': crossfadeSegundos,
       }),
     );
   }

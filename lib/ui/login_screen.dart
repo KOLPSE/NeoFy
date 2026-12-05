@@ -5,8 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/app_config.dart';
 import '../core/auth.dart';
 import '../core/settings.dart';
-import '../core/yt_auth.dart';
-import 'conectar_youtube.dart';
 import 'texto_traducido.dart';
 
 String _resumen(String id) => id.length <= 12
@@ -22,14 +20,12 @@ class LoginScreen extends StatefulWidget {
     required this.auth,
     required this.config,
     required this.onLoggedIn,
-    required this.ytAuth,
   });
 
   final SpotifyAuth auth;
   final AppConfig config;
   final Future<void> Function() onLoggedIn;
 
-  final YtAuth ytAuth;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -153,10 +149,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 _bloqueDeLaApp(theme, configurada),
                 const SizedBox(height: 24),
                 _bloqueDeSesion(theme, configurada),
-                const SizedBox(height: 24),
-                const Divider(),
-                const SizedBox(height: 16),
-                ConectarYouTubeMusic(auth: widget.ytAuth),
               ],
             ),
           ),

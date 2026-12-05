@@ -72,6 +72,7 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   Future<void> _load() async {
+    if (!widget.player.isPremium) return;
     final peticion = ++_peticion;
     try {
       final q = await widget.api.queue();
@@ -105,7 +106,9 @@ class _QueueScreenState extends State<QueueScreen> {
           return TrackTile(
             track: track,
             actions: TrackActions(
-              onPlay: () => widget.player.playTrack(track.uri),
+              onPlay: widget.player.isPremium
+                  ? () => widget.player.playTrack(track.uri)
+                  : null,
             ),
           );
         },
@@ -130,7 +133,7 @@ class _QueueScreenState extends State<QueueScreen> {
               IconButton(
                 tooltip: 'Actualizar',
                 icon: const Icon(Icons.refresh),
-                onPressed: _load,
+                onPressed: widget.player.isPremium ? _load : null,
               ),
               if (widget.onClose != null)
                 IconButton(
@@ -187,6 +190,10 @@ class _QueueScreenState extends State<QueueScreen> {
         Expanded(
           child: _verRecientes && widget.home != null
               ? _recientes(widget.home!)
+              : !widget.player.isPremium
+              ? const Center(
+                  child: T('La reproducción en NeoFy requiere Spotify Premium.'),
+                )
               : _loading
               ? const Center(child: CircularProgressIndicator())
               : _error != null

@@ -27,7 +27,6 @@ import 'package:neofy/core/temas.dart';
 import 'package:neofy/core/temas_incluidos.dart';
 import 'package:neofy/core/temporizador_apagado.dart';
 import 'package:neofy/core/updater.dart';
-import 'package:neofy/core/yt_auth.dart';
 import 'package:neofy/ui/like_button.dart';
 import 'package:neofy/ui/right_sidebar.dart';
 import 'package:neofy/ui/shell.dart';
@@ -451,7 +450,6 @@ void main() {
       final librespot = LibrespotManager(config);
       final ram = ResourceMonitor(pidsDeSidecars: () => const []);
       final updater = Updater();
-      final ytAuth = YtAuth();
 
       addTearDown(() {
         temas.dispose();
@@ -483,7 +481,6 @@ void main() {
         settings: settings,
         temas: temas,
         updater: updater,
-        ytAuth: ytAuth,
         onSalirParaActualizar: _sinAccion,
         onReiniciarAudio: _sinAccion,
         onLogout: _sinAccion,

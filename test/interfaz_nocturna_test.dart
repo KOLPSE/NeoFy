@@ -21,7 +21,6 @@ import 'package:neofy/core/spotify_api.dart';
 import 'package:neofy/core/tema_store.dart';
 import 'package:neofy/core/temas_incluidos.dart';
 import 'package:neofy/core/updater.dart';
-import 'package:neofy/core/yt_auth.dart';
 import 'package:neofy/ui/shell.dart';
 
 class _ConfiguracionDePrueba extends AppConfig {
@@ -123,7 +122,6 @@ void main() {
       settings: Settings(config),
       temas: temas,
       updater: Updater(),
-      ytAuth: YtAuth(),
       onSalirParaActualizar: _sinAccion,
       onReiniciarAudio: _sinAccion,
       onLogout: () async {

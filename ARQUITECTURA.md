@@ -466,78 +466,11 @@ El refresh token vive en `%APPDATA%\neofy\tokens.json`; las credenciales de libr
   `start()` hace `taskkill /F /IM librespot.exe` antes de lanzar el suyo. Es seguro porque
   la app es de instancia única.
 
-## La vía libre: sonar sin Premium
+## Reproducción Spotify Connect
 
-La Web API de Spotify **exige Premium para controlar la reproducción**. Sin ella, `/me/player`
-contesta 403 y no hay forma de que librespot suene. La vía libre es la salida: los metadatos
-(listas, biblioteca, carátulas, búsquedas) siguen siendo los de tu cuenta de Spotify, y lo
-único que cambia es de dónde sale el audio — lo pone **YouTube Music**.
-
-Se enciende sola: `_cargarCuenta()` en `main.dart` mira `product` en `/me` y, si no es
-`premium`, construye `ReproduccionLibre` y **para librespot**. A partir de ahí
-`PlayerController` desvía cada orden (`play`, `next`, `seek`, volumen…) a `ReproduccionLibre`,
-que es lo que hace que el resto de la app no se entere: la barra, los atajos, MPRIS y el panel
-de Windows siguen hablando con el mismo controlador de siempre.
-
-| Fichero | Papel |
-|---|---|
-| `core/reproduccion_libre.dart` | La cola en memoria y el puente con `PlayerController`. |
-| `core/puente_yt.dart` | Dada una pista de Spotify, encuentra su equivalente en YouTube. |
-| `core/yt_music_api.dart` | Cliente de la API interna `youtubei/v1`. |
-| `core/yt_auth.dart` | La sesión de Google, capturada de una WebView. |
-| `core/yt_player.dart` | yt-dlp resuelve la URL, `media_kit` (libmpv) la suena. |
-| `ui/conectar_youtube.dart` | El bloque para conectar la sesión, en el setup y en Ajustes. |
-
-Tres cosas que no son evidentes:
-
-- **Hace falta sesión de YouTube, y se pide en el setup.** Sin ella no hay de dónde sacar el
-  audio y la app se queda muda con una cuenta que por lo demás funciona. Por eso
-  `LoginScreen` lo ofrece desde el primer arranque y no solo cuando ya has entrado y
-  descubierto el problema; después sigue estando en Ajustes, que solo lo enseña si la cuenta
-  **no** es Premium.
-- **La cola vive en memoria, no en Spotify Connect.** No hay dispositivo que consultar ni
-  sondeo que hacer: `ReproduccionLibre` publica el estado en el `PlayerController` cada vez
-  que `media_kit` avanza. Por eso `player_state.dart` está lleno de `if (libre != null)
-  return …`: son las ramas que se saltan todo lo que asume un dispositivo Connect.
-- **La siguiente canción se resuelve por adelantado.** Buscar el equivalente en YouTube y
-  pedirle la URL a yt-dlp tarda; hacerlo al terminar la pista anterior se oiría como un
-  silencio entre canciones.
-
-> **Las trampas de la API interna de YouTube Music no están aquí.** Están documentadas en el
-> repositorio **[NeoTube](https://github.com/KOLPSE/NeoTube)**, que es de donde salió este
-> código: hasta la 0.2.9 fue un segundo modo completo dentro de esta misma app y desde
-> entonces vive por su cuenta. NeoFy se quedó con el núcleo que necesita la vía libre, así que
-> **son dos copias del mismo código**: un arreglo de parseo allí no llega solo hasta aquí.
->
-> La más cara, por si sirve de aviso: `APISID` y `SAPISID` son cookies **distintas**, y firmar
-> con la primera no da un 401 — da un **200 con la sesión anónima**, así que todo parece
-> funcionar salvo lo único que depende de saber quién eres.
-
-### yt-dlp: el tercer sidecar
-
-La vía libre no reproduce **nada** sin `yt-dlp`, que es quien resuelve la URL del stream de cada
-pista. Se trata como un sidecar más: `YtPlayer.findYtDlpBinary()` lo busca junto al
-ejecutable, luego en `tool/ytdlp-build/bin/` (el árbol de desarrollo) y, por último, **en el
-PATH** — a diferencia de librespot, es el mismo binario que empaqueta cualquier
-distribución, así que el del usuario sirve igual y suele estar más fresco.
-
-- **No se compila, se baja** (`tool/fetch_ytdlp.ps1` / `.sh`), y se rebaja **en cada
-  empaquetado**, no se cachea: YouTube le rompe los extractores cada pocas semanas y el de
-  la release anterior puede estar ya muerto.
-- **En Linux se empaqueta `yt-dlp_linux`, el binario autónomo (~40 MB), y no el *zipapp*
-  (3 MB)**, que necesitaría un `python3 >= 3.9` en el sistema. Hasta la 0.2.4 era al revés,
-  para ahorrar esos 40 MB en cada artefacto. El problema no era el tamaño: era que la vía
-  libre dejaba de reproducir en cuanto el intérprete no estaba o era viejo, o sea una dependencia
-  que el usuario tiene que entender y resolver antes de que la app le sirva. El autónomo
-  trae su propio Python dentro y **ningún paquete declara ya `python3`**. Si algún día se
-  vuelve al zipapp, hay que devolver esa dependencia.
-- El workflow no se limita a comprobar que el fichero está: ejecuta **`yt-dlp --version`**
-  sobre el tarball y tras instalar el paquete de Arch. Un binario presente pero roto existe, es
-  ejecutable y no arranca — y eso, sin esta comprobación, solo se descubre pulsando una
-  canción en una copia ya instalada. El contenedor de Arch **no lleva `python` instalado a
-  propósito**: es lo que demuestra que el binario es de verdad autónomo, porque el runner de
-  Ubuntu trae python de serie y allí la comprobación pasaría igual con el zipapp.
-- Ajustes enseña la versión y la ruta del que se está usando, por lo mismo.
+El perfil de Spotify determina si se inicia librespot y se buscan dispositivos
+Spotify Connect. Un perfil gratuito puede consultar el catálogo y su biblioteca
+según los permisos de la Web API. La reproducción y sus controles requieren Premium.
 
 ## RAM: cómo se mide
 
@@ -1015,8 +948,7 @@ todavía no existe y la subida fallaría.
 Hasta la 0.2.5 eran cinco. Se redujeron a tres **a propósito**, y el motivo está en este
 mismo documento: ninguna de las cuatro familias de Linux se podía probar de verdad, y el
 coste de fingir que sí se cobró entero en la serie 0.2, que **se publicó completa —los cinco
-paquetes en verde— con la app abriéndose y cerrándose sin ventana en cualquier Arch sin
-`mpv`**. Cuatro plataformas a medias dan menos alcance real que una sostenida.
+paquetes en verde— con fallos de arranque en Arch. Cuatro plataformas a medias dan menos alcance real que una sostenida.
 
 Dos consecuencias que conviene tener presentes:
 
@@ -1066,91 +998,10 @@ Y que los nombres de las dependencias no se parecen entre familias: `gtk3` en Ar
 `libgtk-3-0` en Debian, `libpulse` es `libpulse0` allí y `pulseaudio-libs` en Fedora. Es parte
 de por qué mantener cuatro formatos salía caro.
 
-#### ⚠️ Fallos de WebKitGTK en la WebView del login (ventana en blanco y aborto por GBM/DMA-BUF)
+#### Prueba de arranque del AppImage
 
-El login de YouTube Music (la vía libre) abre una WebView de verdad (`YtAuth.login()`). Existen **dos fallos independientes** en WebKitGTK al inicializar el soporte gráfico que pueden impedir el login si no se desactivan explícitamente:
-
-1. **Ventana en blanco por composición acelerada (0.2.6)**: WebKitGTK intenta composición acelerada al crear la ventana y, donde no hay un contexto OpenGL utilizable, falla con `Failed to setup compositor shaders, unable to make OpenGL context current`. La ventana sale completamente en blanco, pero WebKit arranca perfectamente (`WebKitWebProcess` y `WebKitNetworkProcess` siguen vivos) y a la app no le llega ningún error.
-
-2. **Aborto del proceso por renderizador DMA-BUF/GBM (0.2.9)**: En portátiles híbridos (Intel+NVIDIA) bajo Wayland con `egl-gbm`, el renderizador DMA-BUF de WebKit intenta inicializar GBM abriendo el nodo de render equivocado (la GPU dedicada NVIDIA dormida por runtime PM o sin `nvidia_drm.modeset=1`). La llamada `eglInitialize` devuelve `EGL_NOT_INITIALIZED`, WebKit no reintenta con el otro nodo (la GPU integrada Intel) y aborta su proceso inmediatamente con:
-   `Could not create GBM EGL display: EGL_NOT_INITIALIZED. Aborting...`
-
-   **Por qué `WEBKIT_DISABLE_COMPOSITING_MODE=1` no sirve para este segundo fallo**: la variable de la 0.2.6 apaga la composición acelerada del compositor, pero el renderizador DMA-BUF inicializa GBM de forma previa e independiente. Por eso en portátiles híbridos con Wayland el login abortaba aunque ya estuviese puesta la variable de la 0.2.6.
-
-Los dos arreglos están en `linux/runner/main.cc`:
-
-```cpp
-setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
-setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
-```
-
-Detalles de estas líneas que no son evidentes:
-
-- **Van en el runner de C++ y no en Dart** porque WebKit lee las variables al inicializarse, antes de que exista ningún código nuestro de Flutter.
-- **El tercer argumento es `0`** (`overwrite` a falso): si el usuario ya las trae puestas en su entorno, se respeta su valor.
-- **Renunciar a la composición acelerada y al renderizador DMA-BUF no cuesta nada aquí**, porque la WebView existe *solo* para la pantalla de login y no se vuelve a abrir en toda la sesión. Por eso se aplican incondicionalmente en vez de intentar detectar la distribución o el hardware, que sería frágil y no ganaría nada.
-
-Verificación de los fallos:
-
-- **Primer fallo (0.2.6)**: Verificado en Ubuntu 24.04 con GNOME. Sin la variable la ventana salía en blanco; con ella el login entra y se capturan las 18 cookies, comprobadas contra la API real con `tool/probe_yt.dart` (devuelve la biblioteca del usuario, no la sesión anónima).
-- **Segundo fallo (0.2.9)**: Verificado que la cadena de error `Could not create GBM EGL display: %s. Aborting...` pertenece a WebKitGTK (comprobado con `strings` sobre `/usr/lib/libwebkit2gtk-4.1.so.0` 2.52.5-2 en Arch), que la variable `WEBKIT_DISABLE_DMABUF_RENDERER` existe en la librería y que el runner de C++ compila correctamente en Arch. **Queda pendiente la confirmación de punta a punta en la máquina afectada** (CachyOS + KDE Wayland en portátil híbrido Intel+NVIDIA), ya que bajo WSL no se dispone del hardware gráfico ni se alcanza la WebView.
-
-Para usuarios en la 0.2.8 que no puedan esperar a la 0.2.9, el apaño provisional consiste en lanzar la app definiendo la variable:
-
-```bash
-WEBKIT_DISABLE_DMABUF_RENDERER=1 neofy
-```
-
-O para dejarlo fijo en el lanzador del sistema:
-
-```bash
-cp /usr/share/applications/xyz.neogex.neofy.desktop ~/.local/share/applications/
-sed -i 's|^Exec=.*|Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/neofy|' \
-  ~/.local/share/applications/xyz.neogex.neofy.desktop
-```
-
-> **Esto no arregla el otro fallo de la WebView**, que sigue abierto: al cerrarse la ventana,
-> `desktop_webview_window` 0.3.0 le pide al motor que elimine **la vista implícita** —la ventana
-> principal— y se lleva la app por delante (`FlutterEngineRemoveView` → `kInvalidArguments`, y
-> después punteros liberados). Es una incompatibilidad con el embedder multi-vista de Flutter y
-> **0.3.0 es la última versión publicada**: no hay actualización que esperar. Las cookies se
-> guardan justo antes de morir, así que reiniciando la app quedas logueado. Es el argumento
-> principal para sustituir la WebView por el flujo de código de dispositivo.
-
-#### ⚠️ libmpv se abre con `dlopen`, así que `ldd` no la ve
-
-`media_kit`, con el que suena la vía libre, **no empaqueta libmpv en Linux** (a diferencia de
-Windows, donde `libmpv-2.dll` viaja dentro del paquete): la busca en el sistema y la abre en
-caliente al llamar a `MediaKit.ensureInitialized()`. Nadie enlaza contra ella, así que **no
-aparece en `ldd`** y el binario parece completo sin estarlo.
-
-Toda la serie 0.2 se publicó sin declararla, y el síntoma fue el peor posible: como esa
-inicialización va en `main()` antes de `runApp()`, en un Arch sin `mpv` instalado —o sea, en
-casi cualquiera— la app **abría y se cerraba sin ventana y sin un mensaje que mirar**. Los
-cinco paquetes habían salido verdes: la comprobación de `ldd` del job `arch` no podía verlo.
-
-Dos cosas lo cierran, y hacen falta las dos:
-
-- **La dependencia, con un nombre distinto por familia**: `mpv` en Arch (no hay un `mpv-libs`
-  suelto en los repositorios oficiales), `libmpv2 | libmpv1` en Debian y Ubuntu (cambió de
-  soname en Debian 13 y Ubuntu 24.04), y en el `.rpm` va **por soname**
-  (`libmpv.so.2()(64bit)`) porque el paquete se llama `mpv-libs` en Fedora y `libmpv2` en
-  openSUSE, pero los dos declaran el mismo `Provides`.
-- **Que faltar no mate la app.** La llamada va en un `try`/`catch` que apaga la vía libre
-  (`YtPlayer.libmpvDisponible`) y deja NeoFy entera, que con Premium suena por librespot en otro proceso y
-  no depende de libmpv para nada. Hace falta por el tarball, que no tiene forma de exigir nada
-  a nadie. En ese estado Ajustes enseña qué paquete instalar en vez de dejar la app muda sin
-  explicar por qué.
-
-Y una tercera para que no se repita: el job `arch` **arranca la app de verdad**
-(`dbus-run-session xvfb-run`), comprueba que sigue viva a los 25 s y que no ha renunciado a
-la vía libre por el camino. Es el único paso que la ejecuta; todo lo demás mira ficheros y
-enlazado estático, que es exactamente lo que no pilla un `dlopen`. Por eso `mpv` **no** se
-instala a mano en el paso de dependencias del job: lo tiene que traer `pacman -U` resolviendo
-las del paquete, o la comprobación no comprobaría nada.
-
-`linux/packaging/PRUEBAS.md` tiene la lista de comprobación manual: el audio, la bandeja y
-MPRIS no los cubre ningún test y no se pueden validar desde Windows.
+El job de Arch comprueba el empaquetado y arranca NeoFy en una pantalla virtual.
+La lista de pruebas manuales en Arch está en **linux/packaging/PRUEBAS.md**.
 
 ## Sondeo: por qué es como es
 

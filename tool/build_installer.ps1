@@ -9,28 +9,6 @@ function Paso($texto) { Write-Host "`n=== $texto ===" -ForegroundColor Cyan }
 $librespot = "tool\librespot-build\bin\librespot.exe"
 $sidecar   = "tool\metadata-sidecar\target\release\metadata-sidecar.exe"
 
-if (-not (Test-Path $librespot) -or -not (Test-Path $sidecar)) {
-  Paso "Compilando los sidecars (solo la primera vez, tarda un rato)"
-  & powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1
-  if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
-}
-foreach ($f in @($librespot, $sidecar)) {
-  if (-not (Test-Path $f)) { throw "No se encuentra $f" }
-}
-
-$ytdlp = "tool\ytdlp-build\bin\yt-dlp.exe"
-Paso "Actualizando yt-dlp (el descodificador de la via libre)"
-& powershell -ExecutionPolicy Bypass -File tool\fetch_ytdlp.ps1
-if ($LASTEXITCODE -ne 0) { throw "Falló la descarga de yt-dlp" }
-if (-not (Test-Path $ytdlp)) { throw "No se encuentra $ytdlp" }
-
-Paso "Compilando NeoFy"
-if (-not $NoCerrarProcesos) {
-  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar', 'yt-dlp')) {
-    Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
-  }
-}
-
 $flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
 if (-not $flutter -and $env:FLUTTER_ROOT) {
   $candidato = Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat'
@@ -47,6 +25,21 @@ if (-not $flutter) {
   throw 'No encuentro Flutter. Añádelo al PATH o define FLUTTER_ROOT con la ' +
         'carpeta donde lo tengas (la que contiene bin\flutter.bat).'
 }
+Paso "Compilando los sidecars"
+$dartSdk = Join-Path (Split-Path -Parent $flutter) 'dart.bat'
+& powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1 -DartSdk $dartSdk
+if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
+foreach ($f in @($librespot, $sidecar)) {
+  if (-not (Test-Path $f)) { throw "No se encuentra $f" }
+}
+
+Paso "Compilando NeoFy"
+if (-not $NoCerrarProcesos) {
+  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar')) {
+    Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
+  }
+}
+
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
@@ -76,8 +69,7 @@ $release = "build\windows\x64\runner\Release"
 Paso "Copiando los sidecars junto al ejecutable"
 Copy-Item $librespot $release -Force
 Copy-Item $sidecar   $release -Force
-Copy-Item $ytdlp     $release -Force
-foreach ($n in @('librespot.exe', 'metadata-sidecar.exe', 'yt-dlp.exe')) {
+foreach ($n in @('librespot.exe', 'metadata-sidecar.exe')) {
   if (-not (Test-Path (Join-Path $release $n))) { throw "No llegó $n al Release" }
 }
 Get-ChildItem $release -Filter *.exe | ForEach-Object {

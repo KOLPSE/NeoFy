@@ -7,7 +7,6 @@ import 'app_config.dart';
 import 'home_store.dart';
 import 'liked_store.dart';
 import 'models.dart';
-import 'reproduccion_libre.dart';
 import 'spotify_api.dart';
 import 'ultima_reproduccion.dart';
 import 'volumen_local.dart';
@@ -42,15 +41,6 @@ class PlayerController extends ChangeNotifier {
   bool premiumChecked = false;
   bool isPremium = true;
 
-  ReproduccionLibre? _libre;
-
-  ReproduccionLibre? get libre => _libre;
-
-  set libre(ReproduccionLibre? valor) {
-    _libre = valor;
-    _actualizarTickTimer();
-  }
-
   String? currentUserId;
   String? currentDisplayName;
 
@@ -61,6 +51,17 @@ class PlayerController extends ChangeNotifier {
     final sinPremium = producto == 'free' || producto == 'open';
     premiumChecked = producto == 'premium' || sinPremium;
     isPremium = !sinPremium;
+    if (sinPremium) {
+      _pollTimer?.cancel();
+      _reintentoVolumen?.cancel();
+      _revisionPosicion++;
+      _porRetomar = null;
+      ourDeviceId = null;
+      state = Playback.empty;
+      _fijarPosicion(0);
+      currentUri.value = null;
+      _actualizarTickTimer();
+    }
     notifyListeners();
   }
 
@@ -80,8 +81,6 @@ class PlayerController extends ChangeNotifier {
   final ValueNotifier<int> progressMs = ValueNotifier(0);
 
   int get posicionActualMs {
-    final alternativa = libre;
-    if (alternativa != null) return alternativa.posicionActualMs;
     final pista = state.track;
     final anclaje = _ultimoAnclajeMs;
     if (!state.isPlaying || pista == null || anclaje == null) {
@@ -162,19 +161,6 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _retomarGuardada(UltimaReproduccion ultima) async {
     _revisionPosicion++;
-    final enLibre = libre;
-    if (enLibre != null) {
-      _porRetomar = null;
-      final uris = ultima.uris;
-      if (uris != null && uris.isNotEmpty) {
-        await enLibre.playLista(uris);
-      } else {
-        await enLibre.playTrack(ultima.track.uri);
-      }
-      if (ultima.posicionMs > 0) await enLibre.saltar(ultima.posicionMs);
-      return;
-    }
-
     if (ourDeviceId == null) await resolveDevice();
 
     state = state.copyWith(isPlaying: true);
@@ -207,7 +193,7 @@ class PlayerController extends ChangeNotifier {
   void _actualizarTickTimer() {
     final debeCorrer = !_disposed &&
         _windowVisible &&
-        _libre == null &&
+        isPremium &&
         state.isPlaying &&
         state.track != null;
     if (debeCorrer) {
@@ -236,6 +222,7 @@ class PlayerController extends ChangeNotifier {
       a.canSkipPrevious == b.canSkipPrevious;
 
   void start() {
+    if (!isPremium) return;
     _actualizarTickTimer();
     _schedulePoll(const Duration(milliseconds: 200));
     _aplicarVolumenAlAudio(volumeShown);
@@ -246,7 +233,7 @@ class PlayerController extends ChangeNotifier {
     _windowVisible = visible;
     _actualizarTickTimer();
     if (visible) {
-      if (_libre == null && state.isPlaying && state.track != null) {
+      if (isPremium && state.isPlaying && state.track != null) {
         progressMs.value = posicionActualMs;
       }
       _schedulePoll(Duration.zero);
@@ -266,13 +253,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _schedulePoll(Duration d) {
-    if (_disposed) return;
+    if (_disposed || !isPremium) return;
     _pollTimer?.cancel();
     _pollTimer = Timer(d, _poll);
   }
 
   Future<void> _poll() async {
-    if (libre != null) {
+    if (!isPremium) {
       _pollTimer?.cancel();
       _actualizarTickTimer();
       return;
@@ -424,12 +411,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _tick() {
-    if (libre != null || !state.isPlaying || state.track == null) return;
+    if (!isPremium || !state.isPlaying || state.track == null) return;
     progressMs.value = posicionActualMs;
   }
 
   Future<bool> resolveDevice({bool transfer = true, String? distintoDe}) async {
-    if (libre != null) return false;
+    if (!isPremium) return false;
     try {
       final list = await api.devices();
       final ours = list
@@ -464,7 +451,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> retomar(ReproduccionEnCurso antes) async {
     final device = ourDeviceId;
-    if (device == null) return;
+    if (!isPremium || device == null) return;
     _revisionPosicion++;
     try {
       await api.transfer(device, play: antes.sonaba);
@@ -509,7 +496,7 @@ class PlayerController extends ChangeNotifier {
   bool _mandoDelUsuario = false;
 
   Future<void> ensurePausedAtStartup() async {
-    if (libre != null || _mandoDelUsuario) return;
+    if (!isPremium || _mandoDelUsuario) return;
     try {
       final pb = await api.playbackState();
       if (pb == null || !pb.isPlaying || _mandoDelUsuario || _disposed) return;
@@ -529,7 +516,7 @@ class PlayerController extends ChangeNotifier {
     Future<void> Function() action, {
     Future<bool> Function()? siProhibido,
   }) async {
-    if (libre != null) return false;
+    if (!isPremium) return false;
     try {
       await action();
     } on ApiException catch (e) {
@@ -560,10 +547,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> togglePlay() async {
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
     if (guardada != null && !state.isPlaying) return _retomarGuardada(guardada);
-    if (libre != null) return libre!.alternar();
     if (!state.isPlaying && state.track == null && await _volverAlPrincipio()) {
       return;
     }
@@ -572,7 +559,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
-    if (libre != null) return libre!.pause();
+    if (!isPremium) return;
     if (!state.isPlaying) return;
     await _cambiarPausaSpotify();
   }
@@ -603,10 +590,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
     if (guardada != null) return _retomarGuardada(guardada);
-    if (libre != null) return libre!.siguiente();
     if (_colaLocalActiva && _lastUris != null && _lastUris!.isNotEmpty) {
       await _saltarEnColaLocal(1);
       return;
@@ -622,10 +609,10 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
     if (guardada != null) return _retomarGuardada(guardada);
-    if (libre != null) return libre!.anterior();
     if (_colaLocalActiva && _lastUris != null && _lastUris!.isNotEmpty) {
       if (progressMs.value > 3000) {
         await seek(0);
@@ -709,6 +696,7 @@ class PlayerController extends ChangeNotifier {
   void Function(int ms)? onSalto;
 
   Future<void> seek(int ms) async {
+    if (!isPremium) return;
     final guardada = _porRetomar;
     if (guardada != null) {
       _porRetomar = guardada.conPosicion(ms);
@@ -717,7 +705,6 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (libre != null) return libre!.saltar(ms);
     final revision = ++_revisionPosicion;
     final posicionPrevia = _lastSyncedProgress;
     final anclajePrevio = _ultimoAnclajeMs;
@@ -755,19 +742,17 @@ class PlayerController extends ChangeNotifier {
   /// Solo el audio, sin hablar con Spotify. El arrastre del slider lo usa
   /// para no disparar un PUT por cada pixel (eso acaba en 429).
   void previsualizarVolumen(int percent) {
+    if (!isPremium) return;
     final v = percent.clamp(0, 100);
     if (_volumenAntesDeMutear != null) {
       _volumenAntesDeMutear = null;
-    }
-    if (libre != null) {
-      unawaited(libre!.fijarVolumen(v));
-      return;
     }
     state = state.copyWith(volumePercent: v);
     _aplicarVolumenAlAudio(v);
   }
 
   Future<void> alternarMute() async {
+    if (!isPremium) return;
     if (muteado) {
       final v = _volumenAntesDeMutear!;
       _volumenAntesDeMutear = null;
@@ -776,10 +761,6 @@ class PlayerController extends ChangeNotifier {
     }
     _volumenAntesDeMutear = volumeShown == 0 ? 50 : volumeShown;
     notifyListeners();
-    if (libre != null) {
-      await libre!.fijarVolumen(0);
-      return;
-    }
     _aplicarVolumenAlAudio(0);
     _pendingVolume = 0;
     _pendingVolumeAt = DateTime.now();
@@ -787,8 +768,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> setVolume(int percent) async {
+    if (!isPremium) return;
     _volumenAntesDeMutear = null;
-    if (libre != null) return libre!.fijarVolumen(percent);
     final v = percent.clamp(0, 100);
     _pendingVolume = v;
     _pendingVolumeAt = DateTime.now();
@@ -849,7 +830,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> ciclarModoAleatorio({LikedStore? likes, HomeStore? home}) async {
-    if (libre != null) return;
+    if (!isPremium) return;
     switch (modoAleatorio) {
       case ModoAleatorio.apagado:
         _aleatorioInteligente = false;
@@ -876,7 +857,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> activarAleatorioInteligente({LikedStore? likes, HomeStore? home}) async {
-    if (libre != null) return;
+    if (!isPremium) return;
     try {
       final urisConocidas = <String>{};
       final pistasConocidas = <String>[];
@@ -1066,7 +1047,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> cycleRepeat() async {
-    if (libre != null) return;
+    if (!isPremium) return;
     const order = ['off', 'context', 'track'];
     final next = order[(order.indexOf(state.repeat) + 1) % order.length];
     state = state.copyWith(repeat: next);
@@ -1078,17 +1059,17 @@ class PlayerController extends ChangeNotifier {
     String contextUri, {
     int? offset,
     String? offsetUri,
-  }) {
+  }) async {
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
     _albumDeRespaldoActual = null;
     _marcarArranque(offsetUri);
-    if (libre != null) return libre!.playContext(contextUri, offset: offset);
     _aleatorioInteligente = false;
     _lastContextUri = contextUri;
     _lastUris = null;
-    return _withDevice(() async {
+    await _withDevice(() async {
       try {
         await api.play(
           deviceId: ourDeviceId,
@@ -1116,8 +1097,8 @@ class PlayerController extends ChangeNotifier {
     int desde = 0,
     bool esInteligente = false,
     int? posicionMs,
-  }) {
-    if (uris.isEmpty) return Future<void>.value();
+  }) async {
+    if (!isPremium || uris.isEmpty) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
@@ -1125,7 +1106,6 @@ class PlayerController extends ChangeNotifier {
     final inicio = desde.clamp(0, uris.length - 1);
     _indiceColaLocal = inicio;
     _marcarArranque(uris[inicio]);
-    if (libre != null) return libre!.playLista(uris, desde: inicio);
     if (!esInteligente) {
       _aleatorioInteligente = false;
     }
@@ -1134,20 +1114,20 @@ class PlayerController extends ChangeNotifier {
     // Spotify solo admite offset con un contexto de álbum o playlist.
     // Para una cola de URIs, la primera de la petición es la que debe sonar.
     final cola = uris.sublist(inicio);
-    return _withDevice(() => _reproducirUris(cola, posicionMs: posicionMs));
+    await _withDevice(() => _reproducirUris(cola, posicionMs: posicionMs));
   }
 
-  Future<void> playTrack(String uri) {
+  Future<void> playTrack(String uri) async {
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
     _albumDeRespaldoActual = null;
     _marcarArranque(uri);
-    if (libre != null) return libre!.playTrack(uri);
     _aleatorioInteligente = false;
     _lastContextUri = null;
     _lastUris = null;
-    return _withDevice(() => _reproducirUris([uri]));
+    await _withDevice(() => _reproducirUris([uri]));
   }
 
   Future<void> _reproducirUris(List<String> uris, {int? posicionMs}) async {
@@ -1178,14 +1158,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> addToQueue(String uri) {
-    if (libre != null) return libre!.addToQueue(uri);
     return _withDevice(() => api.addToQueue(uri));
   }
 
   @override
   void dispose() {
     _disposed = true;
-    libre?.dispose();
     _pollTimer?.cancel();
     _tickTimer?.cancel();
     _reintentoVolumen?.cancel();

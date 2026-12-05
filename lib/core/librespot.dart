@@ -40,6 +40,7 @@ class LibrespotManager extends ChangeNotifier {
   bool _disposed = false;
   StreamSubscription<String>? _subOut;
   StreamSubscription<String>? _subErr;
+  Future<void> _escrituraTransiciones = Future.value();
 
   static final _reOAuthUrl = RegExp(r'https://accounts\.spotify\.com/\S+');
 
@@ -60,6 +61,22 @@ class LibrespotManager extends ChangeNotifier {
 
   bool get hasCredentials =>
       File(p.join(_credencialesDir.path, 'credentials.json')).existsSync();
+
+  File get _archivoTransiciones =>
+      File(p.join(_credencialesDir.path, 'transiciones'));
+
+  Future<void> actualizarTransiciones() {
+    final actualizacion = _escrituraTransiciones.then((_) async {
+      await _archivoTransiciones.writeAsString(
+        '${config.modoTransicion.name} ${config.crossfadeSegundos}\n',
+      );
+    });
+    _escrituraTransiciones = actualizacion.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return actualizacion;
+  }
 
   static File? findBinary() {
     final nombre = 'librespot$sufijoEjecutable';
@@ -115,10 +132,14 @@ class LibrespotManager extends ChangeNotifier {
     ];
 
     try {
+      await actualizarTransiciones();
       final proc = await Process.start(
         bin.path,
         args,
-        environment: const {'TOKIO_WORKER_THREADS': '2'},
+        environment: {
+          'TOKIO_WORKER_THREADS': '2',
+          'NEOFY_TRANSITIONS_FILE': _archivoTransiciones.path,
+        },
       );
       _proc = proc;
       _startedAt = DateTime.now();

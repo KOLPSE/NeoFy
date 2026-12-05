@@ -30,6 +30,7 @@ class Settings extends ChangeNotifier {
   void Function()? onCambioIdioma;
 
   void Function(CanalActualizacion canal)? onCambioCanalActualizacion;
+  Future<void> Function()? onCambioTransiciones;
 
   bool get performanceMode => modoRendimiento.value;
   bool get discordRpcEnabled => config.discordRpcEnabled;
@@ -45,6 +46,22 @@ class Settings extends ChangeNotifier {
   bool get esCanalPreview =>
       config.canalActualizacion == CanalActualizacion.preview;
   bool get enModoPreview => esCanalPreview || kEsCompilacionPreview;
+
+  ModoTransicion get modoTransicion => config.modoTransicion;
+  int get crossfadeSegundos => config.crossfadeSegundos;
+
+  Future<void> setTransiciones(ModoTransicion modo, int segundos) async {
+    final duracion = segundos.clamp(
+      kCrossfadeMinSegundos,
+      kCrossfadeMaxSegundos,
+    );
+    if (modo == modoTransicion && duracion == crossfadeSegundos) return;
+    config.modoTransicion = modo;
+    config.crossfadeSegundos = duracion;
+    notifyListeners();
+    await config.save();
+    await onCambioTransiciones?.call();
+  }
 
   Future<void> setCanalActualizacion(CanalActualizacion canal) async {
     if (config.canalActualizacion == canal) return;

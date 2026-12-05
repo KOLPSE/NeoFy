@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/auth.dart';
-import 'package:neofy/core/yt_auth.dart';
 import 'package:neofy/ui/login_screen.dart';
 
 class _ConfigDeMentira extends AppConfig {
@@ -24,7 +23,6 @@ void main() {
         auth: SpotifyAuth(config),
         config: config,
         onLoggedIn: () async {},
-        ytAuth: YtAuth(),
       ),
     ));
     return config;

@@ -13,10 +13,9 @@
 
 > Proyecto independiente sin afiliación con Spotify AB. Usa la Web API pública de Spotify.
 >
-> Con **Spotify Premium** reproduce mediante Spotify Connect. **Sin Premium** también funciona:
-> como la Web API exige Premium para controlar la reproducción, el audio se obtiene desde
-> YouTube Music mientras la biblioteca, listas, búsquedas y carátulas siguen viniendo de tu
-> cuenta de Spotify.
+> La reproducción usa **Spotify Premium** mediante Spotify Connect. Con una
+> cuenta gratuita puedes consultar las secciones del catálogo y la biblioteca
+> que permite la Web API de Spotify.
 
 ## Cómo funciona
 
@@ -29,8 +28,6 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 - **Interfaz y control**: la Web API oficial con OAuth PKCE gestiona biblioteca, búsqueda,
   playlists y reproducción sobre ese dispositivo (compatible también con Stream Deck o
   cualquier cliente que use la API de Spotify).
-- **Audio alternativo (sin Premium)**: `yt-dlp` y `libmpv` (`media_kit`) reproducen el audio
-  equivalente desde YouTube Music manteniendo tu catálogo de Spotify.
 
 ## Funciones
 
@@ -62,7 +59,7 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 
 Descarga el instalador (`NeoFy-x.y.z-windows-x64.exe`) desde la sección
 [Releases](https://git.neogex.xyz/apps/neofy/-/releases). Incluye la aplicación,
-`librespot`, `metadata-sidecar` y `yt-dlp`, y se instala por usuario sin permisos de
+`librespot` y `metadata-sidecar`, y se instala por usuario sin permisos de
 administrador.
 
 ### Linux
@@ -70,21 +67,8 @@ administrador.
 La distribución soportada oficialmente en Linux es **Arch** (y derivadas como Manjaro o
 EndeavourOS). Para otras distribuciones se puede [compilar desde el código](#compilar-desde-el-código).
 
-El paquete instala NeoFy en `/opt/neofy`, la entrada del menú de aplicaciones y el comando
-`neofy` en el `PATH`.
-
-- **Paquete Arch (`.pkg.tar.zst`)**: descarga la última versión en
-  [Releases](https://git.neogex.xyz/apps/neofy/-/releases) e instálala con:
-  ```bash
-  sudo pacman -U NeoFy-*.pkg.tar.zst   # sustituye por neofy-bin-x.y.z-1-x86_64.pkg.tar.zst
-  ```
-- **AppImage y binario portable (`.AppImage` / `.tar.gz`)**: disponibles en cada release para
-  ejecutar sin instalar paquete.
-- **Compilando el paquete con `PKGBUILD`**:
-  ```bash
-  git clone https://git.neogex.xyz/apps/neofy && cd neofy/linux/packaging
-  makepkg -si
-  ```
+Descarga el **AppImage x86_64** desde [Releases](https://git.neogex.xyz/apps/neofy/-/releases).
+Marca el archivo como ejecutable y ábrelo desde tu sesión de escritorio.
 
 > En **GNOME** hace falta la extensión de AppIndicator para ver el icono en la bandeja. Sin
 > bandeja disponible, cerrar la ventana cierra la aplicación.
@@ -114,7 +98,7 @@ inicio de sesión de `librespot`) y ambos tokens quedan guardados localmente.
 
 | Limitación | Detalle |
 |---|---|
-| Cuenta **Premium** para Spotify Connect | La API exige Premium para el control nativo. Sin Premium se reproduce el audio mediante YouTube Music iniciando sesión con Google. |
+| Cuenta **Premium** para Spotify Connect | La API reserva el control de reproducción para cuentas Premium. |
 | Playlists ajenas | La Web API devuelve 403 al leer sus pistas; NeoFy las resuelve mediante `metadata-sidecar` sobre `librespot`. |
 | Búsqueda paginada de 10 en 10 | Se amplía con «Ver más». |
 | Sin Daily Mix ni Radar de novedades | Spotify no expone las listas personalizadas por usuario en la Web API. |
@@ -138,20 +122,16 @@ Dependencias en Arch:
 
 ```bash
 sudo pacman -S --needed base-devel clang cmake ninja pkgconf \
-                        gtk3 libayatana-appindicator libpulse openssl rust \
-                        webkit2gtk-4.1 mpv libsecret
+                        gtk3 libayatana-appindicator libpulse openssl rust
 ```
 
-En Debian/Ubuntu usa los equivalentes `-dev` (`clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libpulse-dev libssl-dev libwebkit2gtk-4.1-dev libsecret-1-dev libmpv-dev`).
+En Debian/Ubuntu usa los equivalentes `-dev` (`clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libpulse-dev libssl-dev`).
 
 ```bash
 ./tool/build_sidecars.sh        # sidecars, primera vez
 flutter build linux --release
 ./tool/build_linux_bundle.sh    # genera dist/NeoFy-x.y.z-linux-x86_64.tar.gz
 ```
-
-`libayatana-appindicator` y `webkit2gtk-4.1` son necesarios al compilar. `libmpv` se carga en
-tiempo de ejecución con `dlopen` y es imprescindible para la reproducción vía YouTube Music.
 
 ```bash
 flutter analyze

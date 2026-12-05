@@ -176,7 +176,7 @@ class _PodcastScreenState extends State<PodcastScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (episode.playable && widget.player.libre == null)
+                      if (episode.playable && widget.player.isPremium)
                         FilledButton.tonalIcon(
                           onPressed: () => widget.player.playTrack(track.uri),
                           icon: const Icon(Icons.play_arrow),

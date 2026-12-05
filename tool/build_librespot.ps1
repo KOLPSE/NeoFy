@@ -1,8 +1,20 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([string]$DartSdk)
+
+$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $root 'tool\librespot-build'
 $version = '0.8.0'
+if (-not $DartSdk -and $env:FLUTTER_ROOT) {
+  $DartSdk = Join-Path $env:FLUTTER_ROOT 'bin\dart.bat'
+}
+if (-not $DartSdk -or -not (Test-Path -LiteralPath $DartSdk -PathType Leaf)) {
+  $DartSdk = (Get-Command dart -ErrorAction SilentlyContinue).Source
+}
+if (-not $DartSdk) { throw 'No encuentro Dart en el SDK de Flutter ni en el PATH.' }
+$fuente = & $DartSdk (Join-Path $PSScriptRoot 'prepare_librespot.dart')
+if ($LASTEXITCODE -ne 0 -or -not $fuente) { throw 'No se pudo preparar librespot.' }
+$features = 'native-tls,rodio-backend'
 
 function Limpiar-CacheCargo {
   $homes = @($env:CARGO_HOME, (Join-Path $env:USERPROFILE '.cargo'), 'C:\ci\cargo') |
@@ -42,11 +54,10 @@ function Limpiar-CacheCargo {
 }
 
 $argsCargo = @(
-  'install', 'librespot',
-  '--version', $version,
+  'install', '--path', $fuente, '--force',
   '--locked',
   '--no-default-features',
-  '--features', 'native-tls,rodio-backend',
+  '--features', $features,
   '--root', $installRoot
 )
 
@@ -59,6 +70,10 @@ $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
 
 try {
   $ErrorActionPreference = 'Continue'
+  if ($env:CI -eq 'true') {
+    & cargo test --locked --manifest-path (Join-Path $fuente 'Cargo.toml') -p librespot-playback --lib --no-default-features --features $features
+    if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del motor de audio.' }
+  }
   & cargo @argsCargo
   $codigoCargo = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'

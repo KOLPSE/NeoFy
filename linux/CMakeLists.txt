@@ -158,21 +158,6 @@ else()
   message(WARNING "No se encuentra metadata-sidecar; compilalo con: cargo build --release --manifest-path tool/metadata-sidecar/Cargo.toml")
 endif()
 
-# yt-dlp: el descodificador de la via libre, que resuelve la URL del stream de cada
-# pista. Sin el, las cuentas sin Premium no suenan. No se compila: lo baja
-# tool/fetch_ytdlp.sh del release del propio proyecto.
-#
-# El que se empaqueta es `yt-dlp_linux`, el binario autonomo (~40 MB), y no el
-# zipapp de 3 MB: aquel necesitaria un python3 >= 3.9 en el sistema y este trae
-# su propio interprete dentro, asi que ningun paquete declara ya python3.
-set(YTDLP_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../tool/ytdlp-build/bin/yt-dlp")
-if(EXISTS "${YTDLP_BIN}")
-  install(PROGRAMS "${YTDLP_BIN}"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}"
-    COMPONENT Runtime)
-else()
-  message(WARNING "No se encuentra yt-dlp; ejecuta tool/fetch_ytdlp.sh antes de empaquetar (las cuentas sin Premium no sonaran sin el).")
-endif()
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")

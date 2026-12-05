@@ -1,8 +1,9 @@
 # Maintainer: KOLPSE <https://github.com/KOLPSE>
+# Receta histórica para el tarball publicado de la versión indicada.
 
 pkgname=neofy-bin
 _pkgname=neofy
-pkgver=1.7.1
+pkgver=1.7.3
 pkgrel=1
 pkgdesc="Cliente de Spotify ligero y nativo (Flutter + librespot)"
 arch=('x86_64')
@@ -13,10 +14,7 @@ depends=(
   'gtk3'
   'libayatana-appindicator'
   'libpulse'
-  'libsecret'
   'openssl'
-  'webkit2gtk-4.1'
-  'mpv'
 )
 optdepends=(
   'gnome-shell-extension-appindicator: icono de bandeja en GNOME'
@@ -37,7 +35,6 @@ package() {
   install -Dm755 neofy "$pkgdir/opt/$_pkgname/neofy"
   install -Dm755 librespot "$pkgdir/opt/$_pkgname/librespot"
   install -Dm755 metadata-sidecar "$pkgdir/opt/$_pkgname/metadata-sidecar"
-  install -Dm755 yt-dlp "$pkgdir/opt/$_pkgname/yt-dlp"
 
   install -dm755 "$pkgdir/usr/bin"
   ln -s "/opt/$_pkgname/neofy" "$pkgdir/usr/bin/$_pkgname"
@@ -51,4 +48,5 @@ package() {
   done
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSE-librespot "$pkgdir/usr/share/licenses/$pkgname/LICENSE-librespot"
 }

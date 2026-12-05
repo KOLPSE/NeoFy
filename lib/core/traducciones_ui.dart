@@ -227,14 +227,6 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Set this exact Redirect URI: 127.0.0.1.',
     'Copia el Client ID de tu app y pégalo aquí.':
         'Copy your app’s Client ID and paste it here.',
-    '¿Sin Premium?': 'No Premium?',
-    'Esperando el login…': 'Waiting for login…',
-    'Volver a conectar YouTube Music': 'Reconnect YouTube Music',
-    'Conectar YouTube Music': 'Connect YouTube Music',
-    'YouTube Music está conectado. Si tu cuenta de Spotify no es Premium, la música sonará desde aquí.':
-        'YouTube Music is connected. If your Spotify account isn’t Premium, playback will stream from here.',
-    'La API de Spotify exige Premium para controlar la reproducción. Si tu cuenta es gratuita, conecta tu cuenta de YouTube Music para escuchar tu música en NeoFy.':
-        'Spotify’s API requires Premium for playback control. If you have a free account, connect YouTube Music to listen in NeoFy.',
     'Falta un permiso para la portada': 'Missing permission for Home',
     'Hace falta un permiso más': 'One more permission is needed',
     'Para ver tus canciones guardadas necesitas dar el permiso «user-library-read».\n\nSolo tienes que volver a iniciar sesión en Spotify. No perderás nada.':
@@ -257,6 +249,17 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Actualizar': 'Update',
     'Instalar': 'Install',
     'Reiniciar': 'Restart',
+    'La reproducción en NeoFy requiere Spotify Premium.':
+        'Playback in NeoFy requires Spotify Premium.',
+    'Transiciones entre canciones': 'Track transitions',
+    'Se aplican al reproducir en el dispositivo NeoFy.':
+        'Applies when playing on the NeoFy device.',
+    'Desactivado': 'Off',
+    'AutoMix ajusta la mezcla al ritmo de las canciones y usa Crossfade cuando el ritmo no coincide.':
+        'AutoMix aligns the mix to song beats and uses crossfade when the tempos differ.',
+    'Duración de Crossfade': 'Crossfade duration',
+    'Duración de respaldo': 'Fallback duration',
+    'No se pudieron aplicar las transiciones.': 'Could not apply track transitions.',
     'Mostrar todos': 'Show all',
     'Mostrar menos': 'Show less',
   },

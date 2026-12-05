@@ -131,8 +131,8 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _controles(context),
-                                _progreso(context, duracion),
+                                if (widget.player.isPremium) _controles(context),
+                                if (widget.player.isPremium) _progreso(context, duracion),
                               ],
                             ),
                           ),
@@ -170,7 +170,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                       color: theme.colorScheme.primary,
                                     ),
                                   ),
-                                Flexible(
+                                if (widget.player.isPremium) Flexible(
                                   child: _volume(
                                     widget.player.volumeShown,
                                     compacto: true,
@@ -192,13 +192,13 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _controles(context),
-                                _progreso(context, duracion),
+                                if (widget.player.isPremium) _controles(context),
+                                if (widget.player.isPremium) _progreso(context, duracion),
                               ],
                             ),
                           ),
                           const SizedBox(width: 8),
-                          _volume(widget.player.volumeShown),
+                          if (widget.player.isPremium) _volume(widget.player.volumeShown),
                         ],
                       ),
               ),
@@ -454,26 +454,18 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
     if (cuota != null && !_cuotaIgnorada) {
       return _MensajeDeEstado(cuota, traducir: true);
     }
-    if (widget.player.premiumChecked && !widget.player.isPremium) {
-      final libre = widget.player.libre;
-      if (libre != null && !libre.tieneSesionYt) {
-        return const _MensajeDeEstado(
-          'Sin Premium el audio suena desde YouTube Music. Conéctalo en Ajustes',
-        );
-      }
+    if (!widget.player.isPremium) {
       return const _MensajeDeEstado(
-        'Cuenta sin Premium: el audio llega desde YouTube Music.',
+        'La reproducción en NeoFy requiere Spotify Premium.',
       );
     }
-    if (widget.player.libre == null) {
-      if (widget.librespot.status == LibrespotStatus.failed) {
-        final err = widget.librespot.lastError;
-        if (err != null) return _MensajeDeEstado(err, traducir: false);
-        return const _MensajeDeEstado('El reproductor no arrancó.');
-      }
-      if (widget.player.ourDeviceId == null) {
-        return const _MensajeDeEstado('Buscando el reproductor local…');
-      }
+    if (widget.librespot.status == LibrespotStatus.failed) {
+      final err = widget.librespot.lastError;
+      if (err != null) return _MensajeDeEstado(err, traducir: false);
+      return const _MensajeDeEstado('El reproductor no arrancó.');
+    }
+    if (widget.player.ourDeviceId == null) {
+      return const _MensajeDeEstado('Buscando el reproductor local…');
     }
     final err = widget.player.lastError;
     if (err != null && !_esAvisoDeCuota(err)) {
