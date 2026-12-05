@@ -30,53 +30,32 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
     return ListenableBuilder(
       listenable: settings,
       builder: (context, _) {
-        final modo = settings.modoTransicion;
+        final activo = settings.modoTransicion == ModoTransicion.crossfade;
         final segundos = settings.crossfadeSegundos;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
+            SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const T('Transiciones entre canciones'),
+              title: const T('Crossfade entre canciones'),
               subtitle: const T(
-                'Se aplican al reproducir en el dispositivo NeoFy.',
+                'Se aplica al reproducir en el dispositivo NeoFy.',
               ),
-              trailing: DropdownButton<ModoTransicion>(
-                value: modo,
-                items: const [
-                  DropdownMenuItem(
-                    value: ModoTransicion.desactivado,
-                    child: T('Desactivado'),
-                  ),
-                  DropdownMenuItem(
-                    value: ModoTransicion.crossfade,
-                    child: T('Crossfade'),
-                  ),
-                  DropdownMenuItem(
-                    value: ModoTransicion.automix,
-                    child: T('AutoMix'),
-                  ),
-                ],
-                onChanged: (valor) {
-                  if (valor != null) _guardar(context, valor, segundos);
-                },
+              value: activo,
+              onChanged: (valor) => _guardar(
+                context,
+                valor ? ModoTransicion.crossfade : ModoTransicion.desactivado,
+                segundos,
               ),
             ),
-            if (modo == ModoTransicion.automix)
-              T(
-                'AutoMix ajusta la mezcla al ritmo de las canciones y usa Crossfade cuando el ritmo no coincide.',
-                style: theme.textTheme.bodySmall,
-              ),
-            if (modo != ModoTransicion.desactivado) ...[
+            if (activo) ...[
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
                     child: T(
-                      modo == ModoTransicion.automix
-                          ? 'Duración de respaldo'
-                          : 'Duración de Crossfade',
+                      'Duración de Crossfade',
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
@@ -89,7 +68,11 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
                 max: kCrossfadeMaxSegundos.toDouble(),
                 divisions: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
                 label: '$segundos s',
-                onChanged: (valor) => _guardar(context, modo, valor.round()),
+                onChanged: (valor) => _guardar(
+                  context,
+                  ModoTransicion.crossfade,
+                  valor.round(),
+                ),
               ),
             ],
           ],

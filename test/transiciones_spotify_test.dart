@@ -10,8 +10,18 @@ class _ConfigEnMemoria extends AppConfig {
 }
 
 void main() {
+  test('ModoTransicion degrada automix a crossfade en el canal estable', () {
+    expect(ModoTransicion.desdeValor('automix'), ModoTransicion.crossfade);
+    expect(ModoTransicion.desdeValor('crossfade'), ModoTransicion.crossfade);
+    expect(
+      ModoTransicion.desdeValor('desactivado'),
+      ModoTransicion.desactivado,
+    );
+    expect(ModoTransicion.desdeValor(null), ModoTransicion.desactivado);
+  });
+
   testWidgets(
-    'Ajustes entrega Crossfade de 12 segundos y AutoMix a librespot',
+    'Ajustes activa Crossfade de hasta 12 segundos y lo entrega a librespot',
     (tester) async {
       final settings = Settings(_ConfigEnMemoria());
       final cambios = <(ModoTransicion, int)>[];
@@ -21,27 +31,29 @@ void main() {
       addTearDown(settings.dispose);
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: ConfiguracionDeTransiciones(settings: settings)),
+          home: Scaffold(
+            body: ConfiguracionDeTransiciones(settings: settings),
+          ),
         ),
       );
 
-      Finder selector() => find.byType(DropdownButton<ModoTransicion>);
-      tester.widget<DropdownButton<ModoTransicion>>(selector()).onChanged!(
-        ModoTransicion.crossfade,
-      );
+      expect(find.byType(Slider), findsNothing);
+      await tester.tap(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
+
+      expect(find.byType(Slider), findsOneWidget);
       tester.widget<Slider>(find.byType(Slider)).onChanged!(12);
       await tester.pumpAndSettle();
       expect(find.text('12 s'), findsOneWidget);
 
-      tester.widget<DropdownButton<ModoTransicion>>(selector()).onChanged!(
-        ModoTransicion.automix,
-      );
+      await tester.tap(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsNothing);
+
       expect(cambios, [
         (ModoTransicion.crossfade, 5),
         (ModoTransicion.crossfade, 12),
-        (ModoTransicion.automix, 12),
+        (ModoTransicion.desactivado, 12),
       ]);
     },
   );
