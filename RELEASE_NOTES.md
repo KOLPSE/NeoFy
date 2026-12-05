@@ -1,10 +1,10 @@
 ## Features
 
-- Unificado el repositorio público de NeoFy Preview en `git.neogex.xyz/apps/neofy` (rama `PREVIEW`).
-- Vuelven las transiciones en Ajustes de NeoFy. Crossfade mezcla hasta 12 segundos de pistas consecutivas de Spotify Premium en el dispositivo NeoFy.
-- AutoMix usa el ritmo del audio de Spotify para ajustar el solapamiento. Cuando el ritmo no coincide, usa la duración de Crossfade como referencia.
+- Alineado NeoFy Preview **1.7.3.100** sobre la base de NeoFy **1.7.3** en el repositorio unificado `git.neogex.xyz/apps/neofy` (rama `PREVIEW`).
+- Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect: AutoMix analiza el ritmo de las pistas para ajustar el solapamiento y usa Crossfade como respaldo cuando el ritmo no coincide.
 
 ## Fixes
 
-- Actualizado el comprobador de actualizaciones para consultar y filtrar las releases del canal seleccionado directamente desde `apps/neofy`.
-- Las preferencias se aplican al motor de Spotify Connect durante la reproducción.
+- Actualizada la receta de empaquetado Linux (`PKGBUILD`) para apuntar al repositorio unificado `apps/neofy` sin dependencias de YouTube Music.
+- Incorporada la limpieza de la caché de Cargo en el flujo de recuperación de CI en Windows.
+- Las preferencias de transición se aplican en caliente al motor de Spotify Connect y la pista precargada se actualiza al cambiar la cola.
