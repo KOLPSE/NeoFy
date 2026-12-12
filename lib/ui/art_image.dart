@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -218,5 +220,79 @@ class _ArtImageState extends State<ArtImage> {
         color: Colors.white.withValues(alpha: 0.55),
       ),
     );
+  }
+}
+
+Color colorFallbackParaSemilla(String semilla) {
+  final tono = (semilla.hashCode.abs() % 360).toDouble();
+  return HSLColor.fromAHSL(1, tono, 0.44, 0.36).toColor();
+}
+
+Color normalizarColorAmbiental(Color color) {
+  final hsl = HSLColor.fromColor(color);
+  return hsl
+      .withLightness(hsl.lightness.clamp(0.18, 0.44))
+      .withSaturation(hsl.saturation.clamp(0.0, 0.72))
+      .toColor();
+}
+
+/// Extrae un color dominante de una carátula ya cacheada en disco (sin red ni trabajo en modo rendimiento).
+Future<Color?> extraerColorCaratula(String url) async {
+  if (modoRendimiento.value) return null;
+  final fichero = ArtCache.ficheroSiEstaEnDisco(url);
+  if (fichero == null) return null;
+  try {
+    final bytes = await fichero.readAsBytes();
+    if (bytes.isEmpty || modoRendimiento.value) return null;
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 8,
+      targetHeight: 8,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      final imagen = frame.image;
+      try {
+        final data = await imagen.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        if (data == null) return null;
+        final rgba = data.buffer.asUint8List();
+        var rSum = 0.0;
+        var gSum = 0.0;
+        var bSum = 0.0;
+        var pesoTotal = 0.0;
+        for (var i = 0; i + 3 < rgba.length; i += 4) {
+          final a = rgba[i + 3];
+          if (a < 128) continue;
+          final r = rgba[i].toDouble();
+          final g = rgba[i + 1].toDouble();
+          final b = rgba[i + 2].toDouble();
+          final maxC = math.max(r, math.max(g, b));
+          final minC = math.min(r, math.min(g, b));
+          final sat = maxC == 0 ? 0.0 : (maxC - minC) / maxC;
+          final lum = (r + g + b) / (3 * 255);
+          final peso =
+              (0.25 + sat * 1.5) * (lum > 0.08 && lum < 0.92 ? 1.0 : 0.25);
+          rSum += r * peso;
+          gSum += g * peso;
+          bSum += b * peso;
+          pesoTotal += peso;
+        }
+        if (pesoTotal <= 0) return null;
+        return Color.fromARGB(
+          255,
+          (rSum / pesoTotal).round().clamp(0, 255),
+          (gSum / pesoTotal).round().clamp(0, 255),
+          (bSum / pesoTotal).round().clamp(0, 255),
+        );
+      } finally {
+        imagen.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  } catch (_) {
+    return null;
   }
 }

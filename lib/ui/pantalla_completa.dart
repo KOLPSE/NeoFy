@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -51,35 +52,115 @@ class _PantallaCompletaNowPlayingState
 
   bool _verLetra = false;
   bool _hoverTitulo = false;
+  final Map<String, Color> _cacheColores = {};
+  Color? _colorAmbiental;
+  String? _trackUriColor;
 
   @override
   void initState() {
     super.initState();
     _escucha = Listenable.merge([widget.player, modoRendimiento]);
+    widget.player.addListener(_alCambiarEstadoPista);
+    modoRendimiento.addListener(_alCambiarModoRendimiento);
+    _actualizarColorPista(widget.player.state.track, notificar: false);
   }
 
   @override
   void didUpdateWidget(covariant PantallaCompletaNowPlaying oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_alCambiarEstadoPista);
+      widget.player.addListener(_alCambiarEstadoPista);
       _escucha = Listenable.merge([widget.player, modoRendimiento]);
+      _actualizarColorPista(widget.player.state.track, notificar: false);
     }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_alCambiarEstadoPista);
+    modoRendimiento.removeListener(_alCambiarModoRendimiento);
+    super.dispose();
+  }
+
+  void _alCambiarEstadoPista() {
+    _actualizarColorPista(widget.player.state.track);
+  }
+
+  void _alCambiarModoRendimiento() {
+    if (!mounted) return;
+    if (modoRendimiento.value) {
+      if (_colorAmbiental != null) {
+        setState(() => _colorAmbiental = null);
+      }
+      return;
+    }
+    _trackUriColor = null;
+    _actualizarColorPista(widget.player.state.track);
+  }
+
+  void _actualizarColorPista(Track? track, {bool notificar = true}) {
+    final uri = track?.uri;
+    if (uri == _trackUriColor) return;
+    _trackUriColor = uri;
+    if (track == null || modoRendimiento.value) {
+      if (_colorAmbiental != null && notificar && mounted) {
+        setState(() => _colorAmbiental = null);
+      } else {
+        _colorAmbiental = null;
+      }
+      return;
+    }
+
+    final url = track.artMedium ?? track.artSmall;
+    final cached = url != null ? _cacheColores[url] : null;
+    final siguiente = cached ?? colorFallbackParaSemilla(url ?? track.uri);
+    if (notificar && mounted) {
+      setState(() => _colorAmbiental = siguiente);
+    } else {
+      _colorAmbiental = siguiente;
+    }
+    if (url == null || _cacheColores.containsKey(url)) return;
+    unawaited(() async {
+      final extraido = await extraerColorCaratula(url);
+      if (extraido == null) return;
+      if (_cacheColores.length >= 32) {
+        _cacheColores.remove(_cacheColores.keys.first);
+      }
+      _cacheColores[url] = extraido;
+      if (mounted && _trackUriColor == uri && !modoRendimiento.value) {
+        setState(() => _colorAmbiental = extraido);
+      }
+    }());
   }
 
   Widget _fondoAmbiente(BuildContext context, ColorScheme colores) {
     final rendimiento = modoRendimiento.value;
-    final primario = colores.primary;
-    final medio = Color.lerp(const Color(0xFF101318), primario, rendimiento ? 0.08 : 0.14)!;
-    final superior = Color.lerp(const Color(0xFF12151C), primario, rendimiento ? 0.13 : 0.24)!;
+    final sinAnimar = rendimiento || MediaQuery.disableAnimationsOf(context);
+    final acento = (!rendimiento && _colorAmbiental != null)
+        ? normalizarColorAmbiental(_colorAmbiental!)
+        : colores.primary;
+    final superior = Color.lerp(
+      const Color(0xFF12151C),
+      acento,
+      rendimiento ? 0.13 : 0.34,
+    )!;
+    final medio = Color.lerp(
+      const Color(0xFF101318),
+      acento,
+      rendimiento ? 0.08 : 0.16,
+    )!;
     const base = Color(0xFF0A0B0D);
 
-    return DecoratedBox(
+    return AnimatedContainer(
+      duration: sinAnimar ? Duration.zero : const Duration(milliseconds: 650),
+      curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [superior, medio, base],
-          stops: const [0.0, 0.45, 1.0],
+          stops: const [0.0, 0.48, 1.0],
         ),
       ),
       child: rendimiento
@@ -90,7 +171,7 @@ class _PantallaCompletaNowPlayingState
                   center: const Alignment(0, -0.35),
                   radius: 0.95,
                   colors: [
-                    primario.withValues(alpha: 0.16),
+                    acento.withValues(alpha: 0.18),
                     Colors.transparent,
                   ],
                 ),
@@ -178,6 +259,7 @@ class _PantallaCompletaNowPlayingState
     BuildContext context,
     Track track, {
     required bool centrado,
+    required bool sinAnimar,
     double maxAncho = 480,
   }) {
     final tema = Theme.of(context);
@@ -211,8 +293,8 @@ class _PantallaCompletaNowPlayingState
     final mostrarLike =
         widget.likes != null && !track.isEpisode && track.uri.isNotEmpty;
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxAncho),
+    final bloque = KeyedSubtree(
+      key: ValueKey('fs-info-${track.uri}'),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment:
@@ -252,32 +334,108 @@ class _PantallaCompletaNowPlayingState
         ],
       ),
     );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxAncho),
+      child: sinAnimar
+          ? bloque
+          : AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (actual, anteriores) => Stack(
+                alignment: centrado
+                    ? Alignment.center
+                    : AlignmentDirectional.centerStart,
+                children: [...anteriores, ?actual],
+              ),
+              transitionBuilder: (child, animacion) => FadeTransition(
+                opacity: animacion,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.08),
+                    end: Offset.zero,
+                  ).animate(animacion),
+                  child: child,
+                ),
+              ),
+              child: bloque,
+            ),
+    );
   }
 
-  Widget _caratulaGrande(Track track, double lado) {
+  Widget _caratulaGrande(Track track, double lado, {required bool sinAnimar}) {
     final imagen = ArtImage(
       url: track.artMedium ?? track.artSmall,
       urlGrande: track.artMedium,
       size: lado,
       radius: 12,
     );
-    if (modoRendimiento.value) return imagen;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.52),
-            blurRadius: 32,
-            offset: const Offset(0, 14),
+    final Widget caratula = modoRendimiento.value
+        ? imagen
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.52),
+                  blurRadius: 32,
+                  offset: const Offset(0, 14),
+                ),
+              ],
+            ),
+            child: imagen,
+          );
+
+    if (sinAnimar) return caratula;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 340),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animacion) => FadeTransition(
+        opacity: animacion,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.025),
+            end: Offset.zero,
+          ).animate(animacion),
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(animacion),
+            child: child,
           ),
-        ],
+        ),
       ),
-      child: imagen,
+      child: KeyedSubtree(
+        key: ValueKey('fs-art-${track.uri}'),
+        child: caratula,
+      ),
+    );
+  }
+
+  Widget _entradaSuaveLetra({
+    required bool sinAnimar,
+    required Widget child,
+  }) {
+    if (sinAnimar) return child;
+    return TweenAnimationBuilder<double>(
+      key: const ValueKey('fs-letra-entrada'),
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, contenido) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset((1 - t) * 18, 0),
+          child: contenido,
+        ),
+      ),
+      child: child,
     );
   }
 
   Widget _escenarioCentral(BuildContext context, Track? track) {
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
     if (track == null) {
       return Center(
         child: Column(
@@ -306,52 +464,56 @@ class _PantallaCompletaNowPlayingState
         if (mostrarLetra) {
           if (constraints.maxWidth >= 780 && constraints.maxHeight >= 300) {
             final lado = math
-                .min(constraints.maxHeight * 0.58, constraints.maxWidth * 0.32)
-                .clamp(120.0, 320.0);
+                .min(constraints.maxHeight * 0.56, constraints.maxWidth * 0.28)
+                .clamp(140.0, 320.0);
             return Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1180),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 40,
+                    vertical: 12,
+                  ),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Flexible(
+                      Expanded(
                         flex: 5,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _caratulaGrande(track, lado),
-                            const SizedBox(height: 20),
-                            _infoPista(
-                              context,
-                              track,
-                              centrado: false,
-                              maxAncho: math.max(260, lado + 40),
-                            ),
-                          ],
+                        child: Align(
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _caratulaGrande(
+                                track,
+                                lado,
+                                sinAnimar: sinAnimar,
+                              ),
+                              const SizedBox(height: 20),
+                              _infoPista(
+                                context,
+                                track,
+                                centrado: false,
+                                sinAnimar: sinAnimar,
+                                maxAncho: math.max(280, lado + 40),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 32),
+                      const SizedBox(width: 48),
                       Expanded(
                         flex: 6,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.28),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.08),
-                              ),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: LyricsView(
-                              key: ValueKey('fs-letra-${track.uri}'),
-                              track: track,
-                              player: widget.player,
-                              letrasService: widget.letrasService,
-                              onClose: () => setState(() => _verLetra = false),
-                            ),
+                        child: _entradaSuaveLetra(
+                          sinAnimar: sinAnimar,
+                          child: LyricsView(
+                            key: ValueKey('fs-letra-${track.uri}'),
+                            track: track,
+                            player: widget.player,
+                            letrasService: widget.letrasService,
+                            inmersivo: true,
+                            onClose: () => setState(() => _verLetra = false),
                           ),
                         ),
                       ),
@@ -368,27 +530,41 @@ class _PantallaCompletaNowPlayingState
               children: [
                 Row(
                   children: [
-                    ArtImage(
-                      url: track.artSmall ?? track.artMedium,
-                      urlGrande: track.artMedium,
-                      size: 56,
-                      radius: 8,
+                    AnimatedSwitcher(
+                      duration: sinAnimar
+                          ? Duration.zero
+                          : const Duration(milliseconds: 280),
+                      child: KeyedSubtree(
+                        key: ValueKey('fs-art-compacta-${track.uri}'),
+                        child: ArtImage(
+                          url: track.artSmall ?? track.artMedium,
+                          urlGrande: track.artMedium,
+                          size: 56,
+                          radius: 8,
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
-                      child: _infoPista(context, track, centrado: false),
+                      child: _infoPista(
+                        context,
+                        track,
+                        centrado: false,
+                        sinAnimar: sinAnimar,
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
                 Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
+                  child: _entradaSuaveLetra(
+                    sinAnimar: sinAnimar,
                     child: LyricsView(
                       key: ValueKey('fs-letra-compacta-${track.uri}'),
                       track: track,
                       player: widget.player,
                       letrasService: widget.letrasService,
+                      inmersivo: true,
                       onClose: () => setState(() => _verLetra = false),
                     ),
                   ),
@@ -403,23 +579,37 @@ class _PantallaCompletaNowPlayingState
             .min(disponibleAlto, constraints.maxWidth * 0.44)
             .clamp(96.0, 400.0);
 
-        return Center(
+        final centradoWidget = Center(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _caratulaGrande(track, lado),
+                _caratulaGrande(track, lado, sinAnimar: sinAnimar),
                 const SizedBox(height: 20),
                 _infoPista(
                   context,
                   track,
                   centrado: true,
+                  sinAnimar: sinAnimar,
                   maxAncho: math.max(360, lado + 160),
                 ),
               ],
             ),
           ),
+        );
+
+        if (sinAnimar) return centradoWidget;
+        return TweenAnimationBuilder<double>(
+          key: const ValueKey('fs-modo-centrado'),
+          tween: Tween(begin: 0.96, end: 1.0),
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          builder: (context, s, child) => Transform.scale(
+            scale: s,
+            child: child,
+          ),
+          child: centradoWidget,
         );
       },
     );

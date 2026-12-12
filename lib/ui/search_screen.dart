@@ -1020,6 +1020,8 @@ class _SearchScreenState extends State<SearchScreen> {
               children: [
                 for (final q in recientes)
                   InputChip(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: const StadiumBorder(),
                     avatar: const Icon(Icons.history, size: 16),
                     label: Text(q),
                     onPressed: () => _seleccionarBusquedaReciente(q),
@@ -1048,6 +1050,8 @@ class _SearchScreenState extends State<SearchScreen> {
             children: [
               for (final cat in _categoriasExplorar)
                 ActionChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: const StadiumBorder(),
                   label: T(cat),
                   onPressed: () => _seleccionarBusquedaReciente(cat),
                 ),
@@ -1121,6 +1125,9 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1159,11 +1166,12 @@ class _SearchScreenState extends State<SearchScreen> {
               for (final filter in SearchFilter.values)
                 if ((filter != SearchFilter.podcasts ||
                         widget.onAbrirPodcast != null) &&
-                    (filter != SearchFilter.albumes ||
-                        EstiloNeoFy.de(context).esExperimental))
+                    (filter != SearchFilter.albumes || experimental))
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: experimental ? const StadiumBorder() : null,
                       label: T(filter.label),
                       selected: _filter == filter,
                       onSelected: (selected) {
@@ -1185,7 +1193,24 @@ class _SearchScreenState extends State<SearchScreen> {
               style: TextStyle(color: theme.colorScheme.error),
             ),
           ),
-        Expanded(child: _cuerpoResultados(theme)),
+        Expanded(
+          child: !experimental || sinAnimar
+              ? _cuerpoResultados(theme)
+              : TweenAnimationBuilder<double>(
+                  key: ValueKey('search-${_filter.name}-${_query.isEmpty}'),
+                  tween: Tween(begin: 0.0, end: 1.0),
+                  duration: const Duration(milliseconds: 190),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, t, child) => Opacity(
+                    opacity: t,
+                    child: Transform.translate(
+                      offset: Offset(0, (1 - t) * 6),
+                      child: child,
+                    ),
+                  ),
+                  child: _cuerpoResultados(theme),
+                ),
+        ),
       ],
     );
   }

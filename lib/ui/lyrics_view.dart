@@ -25,6 +25,7 @@ class LyricsView extends StatefulWidget {
     this.fuenteVoz,
     this.cliente,
     this.letrasService,
+    this.inmersivo = false,
   });
 
   final Track track;
@@ -33,6 +34,7 @@ class LyricsView extends StatefulWidget {
   final FuenteDeteccionVoz? fuenteVoz;
   final http.Client? cliente;
   final LetrasService? letrasService;
+  final bool inmersivo;
 
   @override
   State<LyricsView> createState() => _LyricsViewState();
@@ -339,17 +341,73 @@ class _LyricsViewState extends State<LyricsView>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.primaryContainer, colors.surface, colors.surface],
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+    final inmersivo = widget.inmersivo;
+
+    final botonSincronizacion = FutureBuilder<ResultadoLetra?>(
+      future: _request,
+      builder: (context, snapshot) {
+        if (snapshot.data?.lineas.isNotEmpty != true) {
+          return const SizedBox.shrink();
+        }
+        return IconButton(
+          tooltip: 'Ajustar sincronización',
+          isSelected: _ajustando,
+          color: inmersivo
+              ? (_ajustando ? colors.primary : Colors.white70)
+              : null,
+          icon: const Icon(Icons.sync_alt_rounded),
+          onPressed: _guardando
+              ? null
+              : () {
+                  if (_ajustando) {
+                    _previsualizarDesfase(_desfaseGuardado);
+                  }
+                  setState(() => _ajustando = !_ajustando);
+                },
+        );
+      },
+    );
+
+    final cuerpo = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (inmersivo)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+            child: Row(
+              children: [
+                Text(
+                  'LRCLIB',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: Colors.white38,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const Spacer(),
+                if (!_follow)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: Colors.white.withValues(alpha: 0.12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: () {
+                      setState(() => _follow = true);
+                      _centerLine();
+                    },
+                    child: const T('Seguir letra'),
+                  ),
+                botonSincronizacion,
+              ],
+            ),
+          )
+        else ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 12, 8, 10),
             child: Row(
@@ -378,27 +436,7 @@ class _LyricsViewState extends State<LyricsView>
                     },
                     child: const T('Seguir letra'),
                   ),
-                FutureBuilder<ResultadoLetra?>(
-                  future: _request,
-                  builder: (context, snapshot) {
-                    if (snapshot.data?.lineas.isNotEmpty != true) {
-                      return const SizedBox.shrink();
-                    }
-                    return IconButton(
-                      tooltip: 'Ajustar sincronización',
-                      isSelected: _ajustando,
-                      icon: const Icon(Icons.sync_alt_rounded),
-                      onPressed: _guardando
-                          ? null
-                          : () {
-                              if (_ajustando) {
-                                _previsualizarDesfase(_desfaseGuardado);
-                              }
-                              setState(() => _ajustando = !_ajustando);
-                            },
-                    );
-                  },
-                ),
+                botonSincronizacion,
                 IconButton(
                   onPressed: widget.onClose,
                   tooltip: 'Cerrar letra',
@@ -407,57 +445,126 @@ class _LyricsViewState extends State<LyricsView>
               ],
             ),
           ),
-          if (_ajustando) _panelDeSincronizacion(),
-          const Divider(height: 1),
-          Expanded(
-            child: FutureBuilder<ResultadoLetra?>(
-              future: _request,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const T('No se pudo conectar con LRCLIB.'),
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => _request = _load(forzar: true)),
-                          child: const T('Reintentar'),
-                        ),
-                      ],
+        ],
+        if (_ajustando)
+          inmersivo
+              ? Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(top: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.34),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.10),
                     ),
-                  );
-                }
-                final lyrics = snapshot.data;
-                if (lyrics == null) {
-                  return const Center(
-                    child: T('No hay letra disponible en LRCLIB.'),
-                  );
-                }
-                if (lyrics.instrumental) {
-                  return const Center(child: T('Pista instrumental'));
-                }
-                return lyrics.lineas.isEmpty
-                    ? SingleChildScrollView(
-                        padding: const EdgeInsets.all(28),
-                        child: Text(
-                          lyrics.textoPlano,
-                          style: theme.textTheme.titleLarge,
-                        ),
-                      )
-                    : _synced(lyrics);
-              },
-            ),
+                  ),
+                  child: _panelDeSincronizacion(),
+                )
+              : _panelDeSincronizacion(),
+        if (!inmersivo) const Divider(height: 1),
+        Expanded(
+          child: FutureBuilder<ResultadoLetra?>(
+            future: _request,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return Center(
+                  child: CircularProgressIndicator(
+                    color: inmersivo ? Colors.white70 : null,
+                  ),
+                );
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      T(
+                        'No se pudo conectar con LRCLIB.',
+                        style: inmersivo
+                            ? const TextStyle(color: Colors.white70)
+                            : null,
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _request = _load(forzar: true)),
+                        child: const T('Reintentar'),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final lyrics = snapshot.data;
+              if (lyrics == null) {
+                return Center(
+                  child: T(
+                    'No hay letra disponible en LRCLIB.',
+                    style: inmersivo
+                        ? const TextStyle(color: Colors.white70)
+                        : null,
+                  ),
+                );
+              }
+              if (lyrics.instrumental) {
+                return Center(
+                  child: T(
+                    'Pista instrumental',
+                    style: inmersivo
+                        ? const TextStyle(color: Colors.white70)
+                        : null,
+                  ),
+                );
+              }
+              if (lyrics.lineas.isEmpty) {
+                final textoPlano = SingleChildScrollView(
+                  padding: EdgeInsets.all(inmersivo ? 16 : 28),
+                  child: Text(
+                    lyrics.textoPlano,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: inmersivo ? Colors.white.withValues(alpha: 0.9) : null,
+                      height: inmersivo ? 1.5 : null,
+                    ),
+                  ),
+                );
+                if (!inmersivo) return textoPlano;
+                return ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (bounds) => const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: [0.0, 0.06, 0.9, 1.0],
+                    colors: [
+                      Colors.transparent,
+                      Colors.white,
+                      Colors.white,
+                      Colors.transparent,
+                    ],
+                  ).createShader(bounds),
+                  child: textoPlano,
+                );
+              }
+              return _synced(lyrics);
+            },
           ),
+        ),
+        if (!inmersivo)
           const Padding(
             padding: EdgeInsets.fromLTRB(18, 8, 18, 12),
             child: Text('LRCLIB'),
           ),
-        ],
+      ],
+    );
+
+    if (inmersivo) return cuerpo;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [colors.primaryContainer, colors.surface, colors.surface],
+        ),
       ),
+      child: cuerpo,
     );
   }
 
@@ -604,13 +711,15 @@ class _LyricsViewState extends State<LyricsView>
 
   Widget _synced(ResultadoLetra lyrics) {
     final theme = Theme.of(context);
+    final inmersivo = widget.inmersivo;
     final lineStyle = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w600,
+      fontWeight: FontWeight.w700,
+      height: inmersivo ? 1.32 : null,
     );
     return ValueListenableBuilder<int>(
       valueListenable: _indice,
       builder: (context, index, _) {
-        return NotificationListener<UserScrollNotification>(
+        final lista = NotificationListener<UserScrollNotification>(
           onNotification: (notification) {
             if (_follow && notification.direction != ScrollDirection.idle) {
               setState(() => _follow = false);
@@ -618,14 +727,16 @@ class _LyricsViewState extends State<LyricsView>
             return false;
           },
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 38, 18, 180),
+            padding: inmersivo
+                ? const EdgeInsets.fromLTRB(0, 36, 8, 160)
+                : const EdgeInsets.fromLTRB(18, 38, 18, 180),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final (i, line) in lyrics.lineas.indexed)
                   Padding(
                     key: index == i ? _activeLine : ValueKey(i),
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: EdgeInsets.only(bottom: inmersivo ? 6 : 8),
                     child: TextButton(
                       onPressed: () {
                         _controladorVoz.reiniciar();
@@ -634,19 +745,24 @@ class _LyricsViewState extends State<LyricsView>
                       },
                       style: TextButton.styleFrom(
                         backgroundColor: index == i
-                            ? theme.colorScheme.primaryContainer.withValues(
-                                alpha: .52,
-                              )
+                            ? (inmersivo
+                                  ? Colors.white.withValues(alpha: 0.12)
+                                  : theme.colorScheme.primaryContainer
+                                        .withValues(alpha: .52))
                             : null,
                         foregroundColor: index == i
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurfaceVariant,
+                            ? (inmersivo
+                                  ? Colors.white
+                                  : theme.colorScheme.primary)
+                            : (inmersivo
+                                  ? Colors.white.withValues(alpha: 0.50)
+                                  : theme.colorScheme.onSurfaceVariant),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 14,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: inmersivo ? 14 : 12,
+                          vertical: inmersivo ? 12 : 14,
                         ),
                         alignment: Alignment.centerLeft,
                       ),
@@ -654,7 +770,17 @@ class _LyricsViewState extends State<LyricsView>
                         children: [
                           SizedBox(
                             width: 48,
-                            child: Text(formatMs(_posicionParaLinea(line))),
+                            child: Text(
+                              formatMs(_posicionParaLinea(line)),
+                              style: inmersivo
+                                  ? TextStyle(
+                                      color: index == i
+                                          ? Colors.white70
+                                          : Colors.white38,
+                                      fontSize: 12,
+                                    )
+                                  : null,
+                            ),
                           ),
                           Expanded(
                             child: i == index && line.texto.isNotEmpty
@@ -671,6 +797,22 @@ class _LyricsViewState extends State<LyricsView>
               ],
             ),
           ),
+        );
+        if (!inmersivo) return lista;
+        return ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: [0.0, 0.08, 0.88, 1.0],
+            colors: [
+              Colors.transparent,
+              Colors.white,
+              Colors.white,
+              Colors.transparent,
+            ],
+          ).createShader(bounds),
+          child: lista,
         );
       },
     );

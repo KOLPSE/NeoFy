@@ -8,6 +8,7 @@ import '../core/liked_store.dart';
 import '../core/metadata_sidecar.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
+import '../core/settings.dart' show modoRendimiento;
 import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
@@ -362,13 +363,22 @@ class _ArtistScreenState extends State<ArtistScreen> {
               if (experimental && (_albumes.isNotEmpty || _singles.isNotEmpty)) ...[
                 _cabeceraDiscografiaExperimental(context),
                 SliverToBoxAdapter(
-                  child: TiraDeAlbumes(
-                    albumes: discografia,
-                    onAbrir: _abrirDisco,
-                    onPlayAlbum: (a) => unawaited(widget.player.playContext(a.uri)),
-                    onAbrirArtista: widget.onAbrirArtista,
-                    subtituloDe: (a) =>
-                        a.esSingle ? a.lineaSecundaria : (a.anio ?? a.lineaSecundaria),
+                  child: AnimatedSwitcher(
+                    duration: (modoRendimiento.value ||
+                            MediaQuery.disableAnimationsOf(context))
+                        ? Duration.zero
+                        : const Duration(milliseconds: 200),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: TiraDeAlbumes(
+                      key: ValueKey('discografia-$_filtroDiscografia'),
+                      albumes: discografia,
+                      onAbrir: _abrirDisco,
+                      onPlayAlbum: (a) => unawaited(widget.player.playContext(a.uri)),
+                      onAbrirArtista: widget.onAbrirArtista,
+                      subtituloDe: (a) =>
+                          a.esSingle ? a.lineaSecundaria : (a.anio ?? a.lineaSecundaria),
+                    ),
                   ),
                 ),
               ] else ...[
@@ -1029,19 +1039,28 @@ class _ChipDiscografia extends StatelessWidget {
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
-    return Material(
-      color: activo ? colores.primary : colores.surfaceContainerHigh,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          child: T(
-            etiqueta,
-            style: tema.textTheme.labelMedium?.copyWith(
-              color: activo ? colores.onPrimary : colores.onSurface,
-              fontWeight: FontWeight.w600,
+    return SizedBox(
+      height: 32,
+      child: Material(
+        color: activo ? colores.primary : colores.surfaceContainerHigh,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: T(
+                etiqueta,
+                maxLines: 1,
+                softWrap: false,
+                style: tema.textTheme.labelMedium?.copyWith(
+                  color: activo ? colores.onPrimary : colores.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ),
         ),

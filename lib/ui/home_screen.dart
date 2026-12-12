@@ -1,11 +1,8 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
-import '../core/art_cache.dart';
 import '../core/home_store.dart';
 import '../core/liked_store.dart';
 import '../core/models.dart';
@@ -151,7 +148,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _colorAmbiental.value = item.colorFallback;
     if (url == null || _cacheColores.containsKey(url)) return;
     unawaited(() async {
-      final extraido = await _extraerColorCaratula(url);
+      final extraido = await extraerColorCaratula(url);
       if (extraido == null) return;
       if (_cacheColores.length >= 64) {
         _cacheColores.remove(_cacheColores.keys.first);
@@ -225,7 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
             titulo: pl.name,
             artUrl: pl.art,
             artUrlGrande: pl.art,
-            colorFallback: _colorFallbackParaSemilla(id),
+            colorFallback: colorFallbackParaSemilla(id),
             onTap: widget.onAbrirPlaylist != null
                 ? () => widget.onAbrirPlaylist!(pl)
                 : () => unawaited(widget.player.playContext(pl.uri)),
@@ -257,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> {
             titulo: alb.name,
             artUrl: alb.art,
             artUrlGrande: alb.art,
-            colorFallback: _colorFallbackParaSemilla(id),
+            colorFallback: colorFallbackParaSemilla(id),
             onTap: widget.onAbrirAlbum != null
                 ? () => widget.onAbrirAlbum!(alb)
                 : () => unawaited(widget.player.playContext(alb.uri)),
@@ -293,7 +290,7 @@ class _HomeScreenState extends State<HomeScreen> {
             artUrl: t.artSmall,
             artUrlGrande: t.artMedium,
             trackUri: t.uri,
-            colorFallback: _colorFallbackParaSemilla(t.artMedium ?? t.artSmall ?? t.uri),
+            colorFallback: colorFallbackParaSemilla(t.artMedium ?? t.artSmall ?? t.uri),
             onTap: () => unawaited(widget.player.playLista([t.uri])),
             onPlay: () => unawaited(widget.player.playLista([t.uri])),
             opcionesContextuales: (ctx) => accionesContextualesDePista(
@@ -514,6 +511,199 @@ class _HomeScreenState extends State<HomeScreen> {
           _ => null,
         };
         final gridExpandida = construirSeccionExpandida();
+        final sinAnimar =
+            modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+
+        Widget cuerpoInicio() {
+          if (gridExpandida != null && tituloSeccion != null) {
+            return Padding(
+              key: ValueKey('home-grid-$_seccionExpandida'),
+              padding: const EdgeInsets.only(top: 12),
+              child: gridExpandida,
+            );
+          }
+          if (_filtro == 'podcasts') {
+            return Column(
+              key: const ValueKey('home-filtro-podcasts'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (episodiosRecientes.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: _CabeceraSeccionHome(
+                      titulo: 'Episodios recientes',
+                      paddingHorizontal: padLateral,
+                      onMostrarTodo: widget.onAbrirPodcasts,
+                    ),
+                  ),
+                  TiraDeCanciones(
+                    tracks: episodiosRecientes,
+                    likes: widget.likes,
+                    estiloHome: estiloTira,
+                    onPlay: (i) => widget.player.playLista(
+                      [for (final e in episodiosRecientes) e.uri],
+                      desde: i,
+                    ),
+                    onQueue: _anadirACola,
+                  ),
+                ] else
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      padLateral,
+                      16,
+                      padLateral,
+                      24,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        T(
+                          'Aún no has reproducido pódcasts recientemente.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colores.onSurfaceVariant,
+                          ),
+                        ),
+                        if (widget.onAbrirPodcasts != null) ...[
+                          const SizedBox(height: 12),
+                          FilledButton.tonalIcon(
+                            onPressed: widget.onAbrirPodcasts,
+                            icon: const Icon(Icons.podcasts_outlined),
+                            label: const T('Explorar pódcasts'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          }
+
+          return Column(
+            key: ValueKey('home-filtro-$_filtro'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (accesosExp.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    padLateral,
+                    8,
+                    padLateral,
+                    24,
+                  ),
+                  child: _GridAccesosRapidosExperimental(
+                    items: accesosExp,
+                    onHoverItem: _alEntrarAcceso,
+                    onExitItem: _alSalirAcceso,
+                  ),
+                ),
+              if (recientes.isNotEmpty)
+                _EstanteriaHome(
+                  titulo: 'Vuelve a escuchar',
+                  paddingHorizontal: padLateral,
+                  onMostrarTodo: recientes.length > 5
+                      ? () => _abrirSeccion('recientes')
+                      : null,
+                  contenido: TiraDeCanciones(
+                    tracks: recientes,
+                    likes: widget.likes,
+                    estiloHome: estiloTira,
+                    onPlay: (i) => widget.player.playLista(
+                      [for (final t in recientes) t.uri],
+                      desde: i,
+                    ),
+                    onQueue: _anadirACola,
+                    onIrAlbum: widget.onAbrirAlbumDePista,
+                    onIrArtista: widget.onAbrirArtista,
+                  ),
+                ),
+              if (paraTi.isNotEmpty)
+                _EstanteriaHome(
+                  titulo: 'Hecho para ti',
+                  paddingHorizontal: padLateral,
+                  onMostrarTodo: paraTi.length > 5
+                      ? () => _abrirSeccion('paraTi')
+                      : null,
+                  contenido: TiraDeCanciones(
+                    tracks: paraTi,
+                    likes: widget.likes,
+                    estiloHome: estiloTira,
+                    onPlay: (i) => widget.player.playLista(
+                      [for (final t in paraTi) t.uri],
+                      desde: i,
+                    ),
+                    onQueue: _anadirACola,
+                    onIrAlbum: widget.onAbrirAlbumDePista,
+                    onIrArtista: widget.onAbrirArtista,
+                  ),
+                ),
+              if (home.artistas.isNotEmpty)
+                _EstanteriaHome(
+                  titulo: 'Tus artistas',
+                  paddingHorizontal: padLateral,
+                  onMostrarTodo: home.artistas.length > 5
+                      ? () => _abrirSeccion('artistas')
+                      : null,
+                  contenido: TiraDeArtistas(
+                    artistas: home.artistas,
+                    estiloHome: estiloTira,
+                    onAbrir: widget.onAbrirArtista,
+                    onPlayArtist: (a) =>
+                        unawaited(widget.player.playContext(a.uri)),
+                  ),
+                ),
+              if (home.novedades.isNotEmpty)
+                _EstanteriaHome(
+                  titulo: 'Novedades',
+                  paddingHorizontal: padLateral,
+                  onMostrarTodo: home.novedades.length > 5
+                      ? () => _abrirSeccion('novedades')
+                      : null,
+                  contenido: TiraDeAlbumes(
+                    albumes: home.novedades,
+                    estiloHome: estiloTira,
+                    onAbrir:
+                        widget.onAbrirAlbum ??
+                        (a) => widget.player.playContext(a.uri),
+                    onPlayAlbum: (a) => widget.player.playContext(a.uri),
+                    onAbrirArtista: widget.onAbrirArtista,
+                  ),
+                ),
+              if (masEscuchadas.isNotEmpty)
+                _EstanteriaHome(
+                  titulo: 'Lo que más escuchas',
+                  paddingHorizontal: padLateral,
+                  onMostrarTodo: masEscuchadas.length > 5
+                      ? () => _abrirSeccion('masEscuchadas')
+                      : null,
+                  contenido: TiraDeCanciones(
+                    tracks: masEscuchadas,
+                    likes: widget.likes,
+                    estiloHome: estiloTira,
+                    subtituloDe: (i, t) => '#${i + 1} · ${t.artists}',
+                    onPlay: (i) => widget.player.playLista(
+                      [for (final t in masEscuchadas) t.uri],
+                      desde: i,
+                    ),
+                    onQueue: _anadirACola,
+                    onIrAlbum: widget.onAbrirAlbumDePista,
+                    onIrArtista: widget.onAbrirArtista,
+                  ),
+                ),
+              if (!home.cargando && home.vacio)
+                Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: T(
+                    'Todavía no hay historial que enseñar. Pon algo de música y '
+                    'vuelve por aquí.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
 
         return Stack(
           clipBehavior: Clip.hardEdge,
@@ -546,7 +736,7 @@ class _HomeScreenState extends State<HomeScreen> {
             CustomScrollView(
               controller: _scroll,
               slivers: [
-                if (gridExpandida != null && tituloSeccion != null) ...[
+                if (gridExpandida != null && tituloSeccion != null)
                   SliverPersistentHeader(
                     key: ValueKey('cabecera-expandida-$_seccionExpandida'),
                     pinned: true,
@@ -563,12 +753,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         }
                       },
                     ),
-                  ),
-                  SliverPadding(
-                    padding: const EdgeInsets.only(top: 12),
-                    sliver: SliverToBoxAdapter(child: gridExpandida),
-                  ),
-                ] else ...[
+                  )
+                else
                   SliverPersistentHeader(
                     key: const ValueKey('cabecera-chips'),
                     pinned: true,
@@ -590,197 +776,20 @@ class _HomeScreenState extends State<HomeScreen> {
                       onActualizar: () => unawaited(home.cargar(forzar: true)),
                     ),
                   ),
-                  if (_filtro == 'podcasts') ...[
-                    if (episodiosRecientes.isNotEmpty) ...[
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: _CabeceraSeccionHome(
-                            titulo: 'Episodios recientes',
-                            paddingHorizontal: padLateral,
-                            onMostrarTodo: widget.onAbrirPodcasts,
+                SliverToBoxAdapter(
+                  child: sinAnimar
+                      ? cuerpoInicio()
+                      : AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (actual, anteriores) => Stack(
+                            alignment: Alignment.topCenter,
+                            children: [...anteriores, ?actual],
                           ),
+                          child: cuerpoInicio(),
                         ),
-                      ),
-                      SliverToBoxAdapter(
-                        child: TiraDeCanciones(
-                          tracks: episodiosRecientes,
-                          likes: widget.likes,
-                          estiloHome: estiloTira,
-                          onPlay: (i) => widget.player.playLista(
-                            [for (final e in episodiosRecientes) e.uri],
-                            desde: i,
-                          ),
-                          onQueue: _anadirACola,
-                        ),
-                      ),
-                    ] else
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            padLateral,
-                            16,
-                            padLateral,
-                            24,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              T(
-                                'Aún no has reproducido pódcasts recientemente.',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: colores.onSurfaceVariant,
-                                ),
-                              ),
-                              if (widget.onAbrirPodcasts != null) ...[
-                                const SizedBox(height: 12),
-                                FilledButton.tonalIcon(
-                                  onPressed: widget.onAbrirPodcasts,
-                                  icon: const Icon(Icons.podcasts_outlined),
-                                  label: const T('Explorar pódcasts'),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                  ] else ...[
-                    if (accesosExp.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            padLateral,
-                            8,
-                            padLateral,
-                            24,
-                          ),
-                          child: _GridAccesosRapidosExperimental(
-                            items: accesosExp,
-                            onHoverItem: _alEntrarAcceso,
-                            onExitItem: _alSalirAcceso,
-                          ),
-                        ),
-                      ),
-                    if (recientes.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _EstanteriaHome(
-                          titulo: 'Vuelve a escuchar',
-                          paddingHorizontal: padLateral,
-                          onMostrarTodo: recientes.length > 5
-                              ? () => _abrirSeccion('recientes')
-                              : null,
-                          contenido: TiraDeCanciones(
-                            tracks: recientes,
-                            likes: widget.likes,
-                            estiloHome: estiloTira,
-                            onPlay: (i) => widget.player.playLista(
-                              [for (final t in recientes) t.uri],
-                              desde: i,
-                            ),
-                            onQueue: _anadirACola,
-                            onIrAlbum: widget.onAbrirAlbumDePista,
-                            onIrArtista: widget.onAbrirArtista,
-                          ),
-                        ),
-                      ),
-                    if (paraTi.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _EstanteriaHome(
-                          titulo: 'Hecho para ti',
-                          paddingHorizontal: padLateral,
-                          onMostrarTodo: paraTi.length > 5
-                              ? () => _abrirSeccion('paraTi')
-                              : null,
-                          contenido: TiraDeCanciones(
-                            tracks: paraTi,
-                            likes: widget.likes,
-                            estiloHome: estiloTira,
-                            onPlay: (i) => widget.player.playLista(
-                              [for (final t in paraTi) t.uri],
-                              desde: i,
-                            ),
-                            onQueue: _anadirACola,
-                            onIrAlbum: widget.onAbrirAlbumDePista,
-                            onIrArtista: widget.onAbrirArtista,
-                          ),
-                        ),
-                      ),
-                    if (home.artistas.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _EstanteriaHome(
-                          titulo: 'Tus artistas',
-                          paddingHorizontal: padLateral,
-                          onMostrarTodo: home.artistas.length > 5
-                              ? () => _abrirSeccion('artistas')
-                              : null,
-                          contenido: TiraDeArtistas(
-                            artistas: home.artistas,
-                            estiloHome: estiloTira,
-                            onAbrir: widget.onAbrirArtista,
-                            onPlayArtist: (a) =>
-                                unawaited(widget.player.playContext(a.uri)),
-                          ),
-                        ),
-                      ),
-                    if (home.novedades.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _EstanteriaHome(
-                          titulo: 'Novedades',
-                          paddingHorizontal: padLateral,
-                          onMostrarTodo: home.novedades.length > 5
-                              ? () => _abrirSeccion('novedades')
-                              : null,
-                          contenido: TiraDeAlbumes(
-                            albumes: home.novedades,
-                            estiloHome: estiloTira,
-                            onAbrir:
-                                widget.onAbrirAlbum ??
-                                (a) => widget.player.playContext(a.uri),
-                            onPlayAlbum: (a) =>
-                                widget.player.playContext(a.uri),
-                            onAbrirArtista: widget.onAbrirArtista,
-                          ),
-                        ),
-                      ),
-                    if (masEscuchadas.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: _EstanteriaHome(
-                          titulo: 'Lo que más escuchas',
-                          paddingHorizontal: padLateral,
-                          onMostrarTodo: masEscuchadas.length > 5
-                              ? () => _abrirSeccion('masEscuchadas')
-                              : null,
-                          contenido: TiraDeCanciones(
-                            tracks: masEscuchadas,
-                            likes: widget.likes,
-                            estiloHome: estiloTira,
-                            subtituloDe: (i, t) => '#${i + 1} · ${t.artists}',
-                            onPlay: (i) => widget.player.playLista(
-                              [for (final t in masEscuchadas) t.uri],
-                              desde: i,
-                            ),
-                            onQueue: _anadirACola,
-                            onIrAlbum: widget.onAbrirAlbumDePista,
-                            onIrArtista: widget.onAbrirArtista,
-                          ),
-                        ),
-                      ),
-                    if (!home.cargando && home.vacio)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: T(
-                            'Todavía no hay historial que enseñar. Pon algo de música y '
-                            'vuelve por aquí.',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colores.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ],
+                ),
                 const SliverToBoxAdapter(child: SizedBox(height: 28)),
               ],
             ),
@@ -1099,79 +1108,6 @@ double _ladoPortadaExperimental(double anchoPanel) {
   return (154 + t * (176 - 154)).roundToDouble();
 }
 
-Color _colorFallbackParaSemilla(String semilla) {
-  final tono = (semilla.hashCode.abs() % 360).toDouble();
-  return HSLColor.fromAHSL(1, tono, 0.44, 0.36).toColor();
-}
-
-Color _normalizarAmbiental(Color color) {
-  final hsl = HSLColor.fromColor(color);
-  return hsl
-      .withLightness(hsl.lightness.clamp(0.18, 0.44))
-      .withSaturation(hsl.saturation.clamp(0.0, 0.72))
-      .toColor();
-}
-
-Future<Color?> _extraerColorCaratula(String url) async {
-  if (modoRendimiento.value) return null;
-  final fichero = ArtCache.ficheroSiEstaEnDisco(url);
-  if (fichero == null) return null;
-  try {
-    final bytes = await fichero.readAsBytes();
-    if (bytes.isEmpty || modoRendimiento.value) return null;
-    final codec = await ui.instantiateImageCodec(
-      bytes,
-      targetWidth: 8,
-      targetHeight: 8,
-    );
-    try {
-      final frame = await codec.getNextFrame();
-      final imagen = frame.image;
-      try {
-        final data = await imagen.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        );
-        if (data == null) return null;
-        final rgba = data.buffer.asUint8List();
-        var rSum = 0.0;
-        var gSum = 0.0;
-        var bSum = 0.0;
-        var pesoTotal = 0.0;
-        for (var i = 0; i + 3 < rgba.length; i += 4) {
-          final a = rgba[i + 3];
-          if (a < 128) continue;
-          final r = rgba[i].toDouble();
-          final g = rgba[i + 1].toDouble();
-          final b = rgba[i + 2].toDouble();
-          final maxC = math.max(r, math.max(g, b));
-          final minC = math.min(r, math.min(g, b));
-          final sat = maxC == 0 ? 0.0 : (maxC - minC) / maxC;
-          final lum = (r + g + b) / (3 * 255);
-          final peso =
-              (0.25 + sat * 1.5) * (lum > 0.08 && lum < 0.92 ? 1.0 : 0.25);
-          rSum += r * peso;
-          gSum += g * peso;
-          bSum += b * peso;
-          pesoTotal += peso;
-        }
-        if (pesoTotal <= 0) return null;
-        return Color.fromARGB(
-          255,
-          (rSum / pesoTotal).round().clamp(0, 255),
-          (gSum / pesoTotal).round().clamp(0, 255),
-          (bSum / pesoTotal).round().clamp(0, 255),
-        );
-      } finally {
-        imagen.dispose();
-      }
-    } finally {
-      codec.dispose();
-    }
-  } catch (_) {
-    return null;
-  }
-}
-
 class _FondoAmbientalInicio extends StatelessWidget {
   const _FondoAmbientalInicio({
     required this.fondoBase,
@@ -1193,7 +1129,7 @@ class _FondoAmbientalInicio extends StatelessWidget {
           valueListenable: colorHover,
           builder: (context, hover, _) {
             final acento = (!rendimiento && hover != null)
-                ? _normalizarAmbiental(hover)
+                ? normalizarColorAmbiental(hover)
                 : _baseAmbiental;
             final superior = Color.lerp(fondoBase, acento, 0.45)!;
             final medio = Color.lerp(
@@ -1265,11 +1201,14 @@ class _CabeceraChipsInicioDelegate extends SliverPersistentHeaderDelegate {
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: paddingHorizontal),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           _ChipInicio(
                             etiqueta: 'Todo',
@@ -2178,23 +2117,32 @@ class _ChipInicioState extends State<_ChipInicio> {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
     if (!widget.estiloWeb) {
-      return Material(
-        color: widget.seleccionado
-            ? colores.primary
-            : colores.surfaceContainerHigh,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            child: T(
-              widget.etiqueta,
-              style: tema.textTheme.labelMedium?.copyWith(
-                color: widget.seleccionado
-                    ? colores.onPrimary
-                    : colores.onSurface,
-                fontWeight: FontWeight.w600,
+      return SizedBox(
+        height: 32,
+        child: Material(
+          color: widget.seleccionado
+              ? colores.primary
+              : colores.surfaceContainerHigh,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: T(
+                  widget.etiqueta,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: tema.textTheme.labelMedium?.copyWith(
+                    color: widget.seleccionado
+                        ? colores.onPrimary
+                        : colores.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
           ),
@@ -2215,7 +2163,8 @@ class _ChipInicioState extends State<_ChipInicio> {
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedContainer(
         duration: sinAnimar ? Duration.zero : const Duration(milliseconds: 150),
-        constraints: const BoxConstraints(minHeight: 32),
+        height: 32,
+        constraints: const BoxConstraints(minHeight: 32, maxHeight: 32),
         decoration: ShapeDecoration(
           color: fondo,
           shape: const StadiumBorder(),
@@ -2230,10 +2179,14 @@ class _ChipInicioState extends State<_ChipInicio> {
             highlightColor: Colors.transparent,
             splashColor: Colors.transparent,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
                 child: T(
                   widget.etiqueta,
+                  maxLines: 1,
+                  softWrap: false,
                   style: TextStyle(
                     fontSize: 14,
                     height: 1.2,

@@ -1022,31 +1022,56 @@ class _AppShellState extends State<AppShell> {
               );
             },
           ),
-                if (estilo.esExperimental && _pantallaCompleta)
-                  Positioned.fill(
-                    child: PantallaCompletaNowPlaying(
-                      player: widget.player,
-                      likes: widget.likes,
-                      home: widget.home,
-                      letrasService: _letras,
-                      contextoTitulo: contextoActual.titulo,
-                      onAbrirContexto: contextoActual.onTap == null
-                          ? null
-                          : () {
-                              _alternarPantallaCompleta(false);
-                              contextoActual.onTap!();
-                            },
-                      onAbrirArtista: (a) {
-                        _alternarPantallaCompleta(false);
-                        _abrirArtista(a);
-                      },
-                      onAbrirAlbumDePista: (t) {
-                        _alternarPantallaCompleta(false);
-                        unawaited(_abrirAlbumDePista(t));
-                      },
-                      onCerrar: () => _alternarPantallaCompleta(false),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: !(estilo.esExperimental && _pantallaCompleta),
+                    child: AnimatedSwitcher(
+                      duration: (modoRendimiento.value ||
+                              MediaQuery.disableAnimationsOf(context))
+                          ? Duration.zero
+                          : const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.03),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      ),
+                      child: estilo.esExperimental && _pantallaCompleta
+                          ? PantallaCompletaNowPlaying(
+                              key: const ValueKey('pantalla-completa-activa'),
+                              player: widget.player,
+                              likes: widget.likes,
+                              home: widget.home,
+                              letrasService: _letras,
+                              contextoTitulo: contextoActual.titulo,
+                              onAbrirContexto: contextoActual.onTap == null
+                                  ? null
+                                  : () {
+                                      _alternarPantallaCompleta(false);
+                                      contextoActual.onTap!();
+                                    },
+                              onAbrirArtista: (a) {
+                                _alternarPantallaCompleta(false);
+                                _abrirArtista(a);
+                              },
+                              onAbrirAlbumDePista: (t) {
+                                _alternarPantallaCompleta(false);
+                                unawaited(_abrirAlbumDePista(t));
+                              },
+                              onCerrar: () => _alternarPantallaCompleta(false),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('pantalla-completa-inactiva'),
+                            ),
                     ),
                   ),
+                ),
               ],
             );
           },
@@ -4868,19 +4893,28 @@ class _ChipFiltroBiblioteca extends StatelessWidget {
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
-    return Material(
-      color: activo ? colores.secondaryContainer : colores.surfaceContainerHigh,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: T(
-            etiqueta,
-            style: tema.textTheme.labelSmall?.copyWith(
-              color: activo ? colores.onSecondaryContainer : colores.onSurface,
-              fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
+    return SizedBox(
+      height: 28,
+      child: Material(
+        color: activo ? colores.secondaryContainer : colores.surfaceContainerHigh,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: T(
+                etiqueta,
+                maxLines: 1,
+                softWrap: false,
+                style: tema.textTheme.labelSmall?.copyWith(
+                  color: activo ? colores.onSecondaryContainer : colores.onSurface,
+                  fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
             ),
           ),
         ),

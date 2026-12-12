@@ -1784,10 +1784,17 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Popular 8'), findsNothing);
 
-      // Discografía con chips Lanzamientos populares, Álbumes y Singles y EPs
+      // Discografía con chips Lanzamientos populares, Álbumes y Singles y EPs (altura 32 px sin estirar)
       await t.drag(find.byType(CustomScrollView).last, const Offset(0, -340));
       await t.pumpAndSettle();
       expect(find.text('Discografía'), findsOneWidget);
+      final chipSinglesMaterial = find
+          .ancestor(
+            of: find.text('Singles y EPs'),
+            matching: find.byType(Material),
+          )
+          .first;
+      expect(t.getSize(chipSinglesMaterial).height, 32.0);
       expect(find.text('LP Uno'), findsOneWidget);
       expect(find.text('Sencillo Dos'), findsOneWidget);
 
@@ -2446,6 +2453,26 @@ void main() {
       final yChipsInicial = t.getTopLeft(find.text('Todo')).dy;
       expect(yChipsInicial, lessThan(52));
 
+      // Altura exacta de 32 px y centrado vertical en la cabecera de 52 px (sin estirarse)
+      for (final etiqueta in const ['Todo', 'Música', 'Pódcasts']) {
+        final textFinder = find.text(etiqueta);
+        final chipBox = find
+            .ancestor(
+              of: textFinder,
+              matching: find.byType(AnimatedContainer),
+            )
+            .first;
+        final size = t.getSize(chipBox);
+        final esperadoAncho = t.getSize(textFinder).width + 24.0;
+        expect(size.height, 32.0, reason: 'El chip $etiqueta debe medir 32 px de alto');
+        expect(
+          (size.width - esperadoAncho).abs(),
+          lessThanOrEqualTo(1.5),
+          reason: 'El chip $etiqueta no debe estirarse a lo ancho',
+        );
+        expect((t.getTopLeft(chipBox).dy - 10.0).abs(), lessThanOrEqualTo(0.5));
+      }
+
       // Enriquecimiento con contextos reales cargados
       expect(find.text('Canciones que te gustan'), findsOneWidget);
       expect(find.text('Lista Rica'), findsOneWidget);
@@ -2746,6 +2773,177 @@ void main() {
       await t.pump(const Duration(milliseconds: 200));
       playerDisposed = true;
       player.dispose();
+    },
+  );
+
+  testWidgets(
+    'Pantalla completa anima el cambio de pista, respeta modoRendimiento y ubica letras en dos columnas equilibradas',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 760));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      addTearDown(() => modoRendimiento.value = false);
+
+      final config = _ConfigFalsa();
+      final auth = _AuthConPermiso(config);
+      final api = _ApiFalsa(auth);
+      const pista1 = Track(
+        id: 'trk_fs1',
+        uri: 'spotify:track:trk_fs1',
+        name: 'Pista Uno',
+        artists: 'Artista Uno',
+        album: 'Álbum Uno',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 200000,
+        isLocal: false,
+      );
+      const pista2 = Track(
+        id: 'trk_fs2',
+        uri: 'spotify:track:trk_fs2',
+        name: 'Pista Dos',
+        artists: 'Artista Dos',
+        album: 'Álbum Dos',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 215000,
+        isLocal: false,
+      );
+      const pista3 = Track(
+        id: 'trk_fs3',
+        uri: 'spotify:track:trk_fs3',
+        name: 'Pista Tres',
+        artists: 'Artista Tres',
+        album: 'Álbum Tres',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 185000,
+        isLocal: false,
+      );
+
+      Playback estadoCon(Track t) => Playback(
+            track: t,
+            isPlaying: false,
+            progressMs: 15000,
+            deviceId: 'dev1',
+            deviceName: 'NeoFy',
+            volumePercent: 60,
+            shuffle: false,
+            repeat: 'off',
+            contextUri: 'spotify:playlist:pl1',
+          );
+
+      final player = PlayerController(api, config)
+        ..premiumChecked = true
+        ..isPremium = true
+        ..ourDeviceId = 'dev1'
+        ..state = estadoCon(pista1);
+      player.progressMs.value = 15000;
+      player.currentUri.value = pista1.uri;
+
+      final temas = TemaStore(config);
+      final likes = LikedStore(api: api, auth: auth, directorio: Directory.systemTemp);
+      final home = _HomeFalso(api: api, auth: auth);
+      final letras = _LetrasFalsas(
+        ResultadoLetra(
+          LineaDeLetra.leer({
+            'syncedLyrics': '[00:05.00] Verso inicial\n[00:10.00] Segundo verso',
+          }, 215000),
+          'Verso inicial\nSegundo verso',
+        ),
+      );
+
+      addTearDown(() {
+        temas.dispose();
+        player.dispose();
+        likes.dispose();
+        home.dispose();
+        letras.dispose();
+      });
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: PantallaCompletaNowPlaying(
+            player: player,
+            likes: likes,
+            home: home,
+            letrasService: letras,
+            contextoTitulo: 'Lista Inmersiva',
+            onCerrar: _noop,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Pista Uno'), findsOneWidget);
+
+      final fondoFinder = find.descendant(
+        of: find.byType(PantallaCompletaNowPlaying),
+        matching: find.byType(AnimatedContainer),
+      );
+      final gradAntes =
+          (t.widget<AnimatedContainer>(fondoFinder.first).decoration
+                  as BoxDecoration)
+              .gradient
+              as LinearGradient;
+
+      // Cambiar de pista debe cruzar suavemente título/carátula y cambiar el fondo ambiental
+      player.state = estadoCon(pista2);
+      player.currentUri.value = pista2.uri;
+      player.notificar();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 120));
+      expect(find.text('Pista Uno'), findsOneWidget);
+      expect(find.text('Pista Dos'), findsOneWidget);
+
+      await t.pumpAndSettle();
+      expect(find.text('Pista Uno'), findsNothing);
+      expect(find.text('Pista Dos'), findsOneWidget);
+
+      final gradDespues =
+          (t.widget<AnimatedContainer>(fondoFinder.first).decoration
+                  as BoxDecoration)
+              .gradient
+              as LinearGradient;
+      expect(gradDespues.colors.first, isNot(equals(gradAntes.colors.first)));
+
+      // Abrir letras coloca portada+info en columna izquierda y letras limpias en derecha sin duplicar X
+      await t.tap(find.byTooltip('Mostrar letra'));
+      await t.pumpAndSettle();
+
+      final lyricsFinder = find.byType(LyricsView);
+      expect(lyricsFinder, findsOneWidget);
+      expect(t.widget<LyricsView>(lyricsFinder).inmersivo, isTrue);
+      expect(find.byTooltip('Cerrar letra'), findsNothing);
+
+      final tituloLeft = t.getCenter(find.text('Pista Dos')).dx;
+      final lyricsLeft = t.getTopLeft(lyricsFinder).dx;
+      final lyricsCenter = t.getCenter(lyricsFinder).dx;
+      expect(tituloLeft, lessThan(640.0));
+      expect(lyricsLeft, greaterThan(560.0));
+      expect(lyricsCenter, greaterThan(640.0));
+
+      final btnSalir = find.byTooltip('Salir de pantalla completa');
+      expect(t.getTopRight(btnSalir).dx, greaterThan(1220.0));
+      expect(
+        (t.getCenter(find.byType(BotonPlayExpresivo)).dx - 640.0).abs(),
+        lessThanOrEqualTo(4.0),
+      );
+
+      // En modoRendimiento, el cambio de pista ocurre sin animaciones ni degradado extra
+      modoRendimiento.value = true;
+      await t.pumpAndSettle();
+      player.state = estadoCon(pista3);
+      player.currentUri.value = pista3.uri;
+      player.notificar();
+      await t.pump();
+      expect(find.text('Pista Dos'), findsNothing);
+      expect(find.text('Pista Tres'), findsOneWidget);
+      expect(t.widget<AnimatedContainer>(fondoFinder.first).duration, Duration.zero);
+      expect(t.takeException(), isNull);
+
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump(const Duration(milliseconds: 200));
     },
   );
 }
