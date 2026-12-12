@@ -91,6 +91,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   final ValueNotifier<String?> currentUri = ValueNotifier(null);
+  final List<String> _colaManual = [];
+  List<String> get colaManual => List.unmodifiable(_colaManual);
 
   bool _windowVisible = true;
   Timer? _pollTimer;
@@ -325,6 +327,9 @@ class PlayerController extends ChangeNotifier {
       state = next;
       if (aceptarProgreso) _fijarPosicion(next.progressMs);
       currentUri.value = next.track?.uri;
+      if (next.track?.uri case final u? when u.isNotEmpty) {
+        _colaManual.remove(u);
+      }
       lastError = null;
       _actualizarTickTimer();
       if (!_mismoEstadoVisible(anterior, next) || errorAntes != null) {
@@ -1157,8 +1162,14 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> addToQueue(String uri) {
-    return _withDevice(() => api.addToQueue(uri));
+  Future<void> addToQueue(String uri) async {
+    await _withDevice(() => api.addToQueue(uri));
+    if (uri.isEmpty) return;
+    _colaManual.add(uri);
+    if (_colaManual.length > 100) {
+      _colaManual.removeRange(0, _colaManual.length - 100);
+    }
+    notifyListeners();
   }
 
   @override

@@ -25,6 +25,8 @@ class PlaylistScreen extends StatefulWidget {
     required this.likes,
     required this.followed,
     this.onCambioSeguimiento,
+    this.onAbrirArtista,
+    this.onAbrirAlbumDePista,
   });
 
   final SpotifyApi api;
@@ -34,6 +36,8 @@ class PlaylistScreen extends StatefulWidget {
   final LikedStore likes;
   final FollowedPlaylistsStore followed;
   final void Function(Playlist, bool)? onCambioSeguimiento;
+  final void Function(Artist)? onAbrirArtista;
+  final void Function(Track)? onAbrirAlbumDePista;
 
   @override
   State<PlaylistScreen> createState() => _PlaylistScreenState();
@@ -41,7 +45,11 @@ class PlaylistScreen extends StatefulWidget {
 
 class _PlaylistScreenState extends State<PlaylistScreen> {
   final _scroll = ScrollController();
+  final _filtro = TextEditingController();
   final List<Track> _tracks = [];
+
+  OrdenPistas _orden = OrdenPistas.defecto;
+  bool _ascendente = true;
 
   bool _loading = false;
   bool _hasMore = true;
@@ -65,7 +73,27 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   @override
   void dispose() {
     _scroll.dispose();
+    _filtro.dispose();
     super.dispose();
+  }
+
+  void _cambiarOrden(OrdenPistas col) {
+    setState(() {
+      if (col == OrdenPistas.defecto) {
+        _orden = OrdenPistas.defecto;
+        _ascendente = true;
+      } else if (_orden == col) {
+        if (_ascendente) {
+          _ascendente = false;
+        } else {
+          _orden = OrdenPistas.defecto;
+          _ascendente = true;
+        }
+      } else {
+        _orden = col;
+        _ascendente = true;
+      }
+    });
   }
 
   Future<void> _loadMore() async {
@@ -148,10 +176,73 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }());
   }
 
+  Widget _construirTile(
+    int i,
+    List<Track> visibles,
+    String? currentUri,
+    bool sonando,
+    bool nocturno,
+  ) {
+    final t = visibles[i];
+    return TrackTile(
+      track: t,
+      likes: widget.likes,
+      mostrarAlbum: nocturno,
+      leadingNumber: i + 1,
+      isCurrent: currentUri != null && currentUri == t.uri,
+      isPlaying: sonando,
+      actions: TrackActions(
+        onPlay: () {
+          if (_orden == OrdenPistas.defecto) {
+            final idxReal = _tracks.indexOf(t);
+            unawaited(
+              widget.player.playContext(
+                widget.playlist.uri,
+                offset: idxReal >= 0 ? idxReal : null,
+                offsetUri: t.uri,
+              ),
+            );
+          } else {
+            unawaited(
+              widget.player.playLista(
+                [for (final p in visibles) p.uri],
+                desde: i,
+              ),
+            );
+          }
+        },
+        onPause: () => unawaited(widget.player.togglePlay()),
+        onQueue: () async {
+          await widget.player.addToQueue(t.uri);
+          _toast('Añadida a la cola');
+        },
+        onRemove: () => _remove(t),
+        onIrAlbum: widget.onAbrirAlbumDePista != null && t.album.isNotEmpty
+            ? () => widget.onAbrirAlbumDePista!(t)
+            : null,
+        onIrArtista: widget.onAbrirArtista != null &&
+                t.listaDeArtistas.isNotEmpty
+            ? () => widget.onAbrirArtista!(t.listaDeArtistas.first.comoArtista)
+            : null,
+        onArtistaTap: widget.onAbrirArtista,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
+    final estilo = EstiloNeoFy.de(context);
+    final nocturno = estilo.usaInterfazNocturna;
+    final experimental = estilo.esExperimental;
+    final visibles = experimental
+        ? filtrarYOrdenarPistas(
+            _tracks,
+            consulta: _filtro.text,
+            columna: _orden,
+            ascendente: _ascendente,
+          )
+        : _tracks;
     final seguir = PlaylistFollowButton(
       followed: widget.followed,
       playlist: widget.playlist,
@@ -160,6 +251,130 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           widget.playlist.ownerId == widget.player.currentUserId,
       onCambio: widget.onCambioSeguimiento,
     );
+
+    if (experimental) {
+      final mostrarSpinner = _loading && _filtro.text.trim().isEmpty;
+      return ListenableBuilder(
+        listenable: Listenable.merge([widget.player.currentUri, widget.player]),
+        builder: (context, _) {
+          final currentUri = widget.player.currentUri.value;
+          final sonando = widget.player.state.isPlaying;
+          return CustomScrollView(
+            controller: _scroll,
+            slivers: [
+              SliverToBoxAdapter(
+                child: CabeceraColeccion(
+                  portada: widget.playlist.art,
+                  etiquetaTipo: 'Playlist',
+                  titulo: Text(widget.playlist.name),
+                  detalle: T(
+                    '${widget.playlist.owner} · ${widget.playlist.trackCount} canciones',
+                  ),
+                  mostrarBarraAcciones: false,
+                ),
+              ),
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: SliverCabeceraFijaDelegate(
+                  alto: BarraAccionesColeccionSticky.altura,
+                  builder: (context, _, _) => BarraAccionesColeccionSticky(
+                    scroll: _scroll,
+                    tituloCompacto: widget.playlist.name,
+                    onPlay: () => unawaited(
+                      widget.player.playContext(widget.playlist.uri),
+                    ),
+                    onShuffle: () => unawaited(
+                      widget.player.ciclarModoAleatorio(likes: widget.likes),
+                    ),
+                    acciones: [seguir],
+                  ),
+                ),
+              ),
+              if (_tracks.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: BarraFiltroYOrdenPistas(
+                    controlador: _filtro,
+                    total: _tracks.length,
+                    visibles: visibles.length,
+                    orden: _orden,
+                    onCambiarConsulta: (_) => setState(() {}),
+                    onRestablecerOrden: () =>
+                        _cambiarOrden(OrdenPistas.defecto),
+                  ),
+                ),
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: SliverCabeceraFijaDelegate(
+                  alto: altoEncabezadoPistas(context),
+                  builder: (context, _, _) => EncabezadoPistas(
+                    orden: _orden,
+                    ascendente: _ascendente,
+                    onCambiarOrden: _cambiarOrden,
+                  ),
+                ),
+              ),
+              if (_error != null && _tracks.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else if (_tracks.isNotEmpty && visibles.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: T(
+                        'Sin coincidencias para «${_filtro.text.trim()}».',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                SliverList.builder(
+                  addAutomaticKeepAlives: false,
+                  itemCount: visibles.length + (mostrarSpinner ? 1 : 0),
+                  itemBuilder: (context, i) {
+                    if (i >= visibles.length) {
+                      return const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Center(
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      );
+                    }
+                    return _construirTile(
+                      i,
+                      visibles,
+                      currentUri,
+                      sonando,
+                      true,
+                    );
+                  },
+                ),
+            ],
+          );
+        },
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -239,47 +454,42 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     ),
                   ),
                 )
-              : ValueListenableBuilder<String?>(
-                  valueListenable: widget.player.currentUri,
-                  builder: (context, currentUri, _) => ListView.builder(
-                    addAutomaticKeepAlives: false,
-                    controller: _scroll,
-                    itemCount: _tracks.length + (_loading ? 1 : 0),
-                    itemBuilder: (context, i) {
-                      if (i >= _tracks.length) {
-                        return const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Center(
-                            child: SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+              : ListenableBuilder(
+                  listenable: Listenable.merge([
+                    widget.player.currentUri,
+                    widget.player,
+                  ]),
+                  builder: (context, _) {
+                    final currentUri = widget.player.currentUri.value;
+                    final sonando = widget.player.state.isPlaying;
+                    return ListView.builder(
+                      addAutomaticKeepAlives: false,
+                      controller: _scroll,
+                      itemCount: _tracks.length + (_loading ? 1 : 0),
+                      itemBuilder: (context, i) {
+                        if (i >= _tracks.length) {
+                          return const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Center(
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              ),
                             ),
-                          ),
+                          );
+                        }
+                        return _construirTile(
+                          i,
+                          _tracks,
+                          currentUri,
+                          sonando,
+                          nocturno,
                         );
-                      }
-                      final t = _tracks[i];
-                      return TrackTile(
-                        track: t,
-                        likes: widget.likes,
-                        mostrarAlbum: nocturno,
-                        leadingNumber: i + 1,
-                        isCurrent: currentUri != null && currentUri == t.uri,
-                        actions: TrackActions(
-                          onPlay: () => widget.player.playContext(
-                            widget.playlist.uri,
-                            offset: i,
-                            offsetUri: t.uri,
-                          ),
-                          onQueue: () async {
-                            await widget.player.addToQueue(t.uri);
-                            _toast('Añadida a la cola');
-                          },
-                          onRemove: () => _remove(t),
-                        ),
-                      );
-                    },
-                  ),
+                      },
+                    );
+                  },
                 ),
         ),
       ],

@@ -6,8 +6,10 @@ import '../core/home_store.dart';
 import '../core/liked_store.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
+import '../core/settings.dart' show modoRendimiento;
 import '../core/temas.dart';
 import 'art_image.dart';
+import 'menu_contextual.dart';
 import 'movimiento.dart';
 import 'tira_horizontal.dart';
 import 'texto_traducido.dart';
@@ -21,6 +23,9 @@ class HomeScreen extends StatefulWidget {
     required this.likes,
     required this.onReauth,
     required this.onAbrirArtista,
+    this.onAbrirAlbum,
+    this.onAbrirAlbumDePista,
+    this.onAbrirPodcasts,
   });
 
   final HomeStore home;
@@ -29,12 +34,17 @@ class HomeScreen extends StatefulWidget {
   final Future<void> Function() onReauth;
 
   final void Function(Artist) onAbrirArtista;
+  final void Function(Album)? onAbrirAlbum;
+  final void Function(Track)? onAbrirAlbumDePista;
+  final VoidCallback? onAbrirPodcasts;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  String _filtro = 'todo';
+
   @override
   void initState() {
     super.initState();
@@ -52,7 +62,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
+    final estilo = EstiloNeoFy.de(context);
+    final nocturno = estilo.usaInterfazNocturna;
+    final experimental = estilo.esExperimental;
 
     if (!widget.home.puedeLeer) return _avisoPermisos(theme);
 
@@ -60,14 +72,19 @@ class _HomeScreenState extends State<HomeScreen> {
       animation: widget.home,
       builder: (context, _) {
         final home = widget.home;
-        final destacada = nocturno && home.recientes.isNotEmpty
+        final accesosExp = experimental
+            ? home.recientes.take(8).toList()
+            : const <Track>[];
+        final destacada = !experimental && nocturno && home.recientes.isNotEmpty
             ? home.recientes.first
             : null;
         final accesos = destacada == null
             ? const <Track>[]
             : home.recientes.skip(1).take(4).toList();
-        final cantidadAccesos = destacada == null ? 0 : 1 + accesos.length;
-        final recientes = destacada == null
+        final cantidadAccesos = experimental
+            ? accesosExp.length
+            : (destacada == null ? 0 : 1 + accesos.length);
+        final recientes = cantidadAccesos == 0
             ? home.recientes
             : home.recientes.skip(cantidadAccesos).toList();
         Future<void> reproducirReciente(int indice) => widget.player.playLista([
@@ -92,6 +109,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         }
+
+        final episodiosRecientes = [
+          for (final t in home.recientes)
+            if (t.isEpisode) t,
+        ];
 
         return ListView(
           padding: const EdgeInsets.only(bottom: 24),
@@ -120,6 +142,88 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+            if (experimental)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _ChipInicio(
+                      etiqueta: 'Todo',
+                      seleccionado: _filtro == 'todo',
+                      onTap: () => setState(() => _filtro = 'todo'),
+                    ),
+                    _ChipInicio(
+                      etiqueta: 'Música',
+                      seleccionado: _filtro == 'musica',
+                      onTap: () => setState(() => _filtro = 'musica'),
+                    ),
+                    _ChipInicio(
+                      etiqueta: 'Pódcasts',
+                      seleccionado: _filtro == 'podcasts',
+                      onTap: () => setState(() => _filtro = 'podcasts'),
+                    ),
+                  ],
+                ),
+              ),
+            if (experimental && _filtro == 'podcasts') ...[
+              if (episodiosRecientes.isNotEmpty) ...[
+                const _Titulo('Episodios recientes'),
+                TiraDeCanciones(
+                  tracks: episodiosRecientes,
+                  likes: widget.likes,
+                  onPlay: (i) => widget.player.playLista([
+                    for (final e in episodiosRecientes) e.uri,
+                  ], desde: i),
+                ),
+              ] else
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      T(
+                        'Aún no has reproducido pódcasts recientemente.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (widget.onAbrirPodcasts != null) ...[
+                        const SizedBox(height: 12),
+                        FilledButton.tonalIcon(
+                          onPressed: widget.onAbrirPodcasts,
+                          icon: const Icon(Icons.podcasts_outlined),
+                          label: const T('Explorar pódcasts'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ] else ...[
+            if (experimental && accesosExp.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: _GridAccesosRapidosExperimental(
+                  pistas: accesosExp,
+                  likes: widget.likes,
+                  onPlay: reproducirReciente,
+                  onQueue: (t) async {
+                    await widget.player.addToQueue(t.uri);
+                    if (!context.mounted) return;
+                    final msg = await traducirTexto(context, 'Añadida a la cola');
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(msg),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  onIrAlbum: widget.onAbrirAlbumDePista,
+                  onIrArtista: widget.onAbrirArtista,
+                ),
+              ),
             if (destacada != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
@@ -161,7 +265,19 @@ class _HomeScreenState extends State<HomeScreen> {
               _Titulo('Vuelve a escuchar'),
               TiraDeCanciones(
                 tracks: recientes,
+                likes: widget.likes,
                 onPlay: (i) => reproducirReciente(i + cantidadAccesos),
+                onQueue: (t) async {
+                  await widget.player.addToQueue(t.uri);
+                  if (!context.mounted) return;
+                  final msg = await traducirTexto(context, 'Añadida a la cola');
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+                  );
+                },
+                onIrAlbum: widget.onAbrirAlbumDePista,
+                onIrArtista: widget.onAbrirArtista,
               ),
             ],
             if (home.paraTi.isNotEmpty) ...[
@@ -176,10 +292,22 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               TiraDeCanciones(
                 tracks: home.paraTi,
+                likes: widget.likes,
                 onPlay: (i) => widget.player.playLista(
                   [for (final t in home.paraTi) t.uri],
                   desde: i,
                 ),
+                onQueue: (t) async {
+                  await widget.player.addToQueue(t.uri);
+                  if (!context.mounted) return;
+                  final msg = await traducirTexto(context, 'Añadida a la cola');
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+                  );
+                },
+                onIrAlbum: widget.onAbrirAlbumDePista,
+                onIrArtista: widget.onAbrirArtista,
               ),
             ],
             if (home.artistas.isNotEmpty) ...[
@@ -187,6 +315,7 @@ class _HomeScreenState extends State<HomeScreen> {
               TiraDeArtistas(
                 artistas: home.artistas,
                 onAbrir: widget.onAbrirArtista,
+                onPlayArtist: (a) => unawaited(widget.player.playContext(a.uri)),
               ),
             ],
             if (home.novedades.isNotEmpty) ...[
@@ -201,7 +330,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               TiraDeAlbumes(
                 albumes: home.novedades,
-                onAbrir: (a) => widget.player.playContext(a.uri),
+                onAbrir: widget.onAbrirAlbum ??
+                    (a) => widget.player.playContext(a.uri),
+                onPlayAlbum: (a) => widget.player.playContext(a.uri),
+                onAbrirArtista: widget.onAbrirArtista,
               ),
             ],
             if (home.masEscuchadas.isNotEmpty) ...[
@@ -214,39 +346,65 @@ class _HomeScreenState extends State<HomeScreen> {
                       ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
               ),
-              ValueListenableBuilder<String?>(
-                valueListenable: widget.player.currentUri,
-                builder: (context, currentUri, _) => Column(
-                  children: [
-                    for (var i = 0; i < home.masEscuchadas.length; i++)
-                      TrackTile(
-                        track: home.masEscuchadas[i],
-                        likes: widget.likes,
-                        leadingNumber: i + 1,
-                        isCurrent: currentUri == home.masEscuchadas[i].uri,
-                        actions: TrackActions(
-                          onPlay: () => widget.player.playLista(
-                            [for (final t in home.masEscuchadas) t.uri],
-                            desde: i,
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  widget.player.currentUri,
+                  widget.player,
+                ]),
+                builder: (context, _) {
+                  final currentUri = widget.player.currentUri.value;
+                  final sonando = widget.player.state.isPlaying;
+                  return Column(
+                    children: [
+                      for (var i = 0; i < home.masEscuchadas.length; i++)
+                        TrackTile(
+                          track: home.masEscuchadas[i],
+                          likes: widget.likes,
+                          leadingNumber: i + 1,
+                          isCurrent: currentUri == home.masEscuchadas[i].uri,
+                          isPlaying: sonando,
+                          actions: TrackActions(
+                            onPlay: () => widget.player.playLista(
+                              [for (final t in home.masEscuchadas) t.uri],
+                              desde: i,
+                            ),
+                            onPause: () =>
+                                unawaited(widget.player.togglePlay()),
+                            onQueue: () async {
+                              await widget.player
+                                  .addToQueue(home.masEscuchadas[i].uri);
+                              if (!context.mounted) return;
+                              final t = await traducirTexto(
+                                  context, 'Añadida a la cola');
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(t),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                            onIrAlbum: widget.onAbrirAlbumDePista != null &&
+                                    home.masEscuchadas[i].album.isNotEmpty
+                                ? () => widget.onAbrirAlbumDePista!(
+                                      home.masEscuchadas[i],
+                                    )
+                                : null,
+                            onIrArtista:
+                                home.masEscuchadas[i].listaDeArtistas.isNotEmpty
+                                    ? () => widget.onAbrirArtista(
+                                          home.masEscuchadas[i]
+                                              .listaDeArtistas
+                                              .first
+                                              .comoArtista,
+                                        )
+                                    : null,
+                            onArtistaTap: widget.onAbrirArtista,
                           ),
-                          onQueue: () async {
-                            await widget.player
-                                .addToQueue(home.masEscuchadas[i].uri);
-                            if (!context.mounted) return;
-                            final t = await traducirTexto(
-                                context, 'Añadida a la cola');
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(t),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          },
                         ),
-                      ),
-                  ],
-                ),
+                    ],
+                  );
+                },
               ),
             ],
             if (!home.cargando && home.vacio)
@@ -260,6 +418,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
               ),
+            ],
           ],
         );
       },
@@ -487,13 +646,25 @@ double _altoDeTarjeta(
 }
 
 class TiraDeCanciones extends StatelessWidget {
-  const TiraDeCanciones({super.key, required this.tracks, required this.onPlay});
+  const TiraDeCanciones({
+    super.key,
+    required this.tracks,
+    required this.onPlay,
+    this.likes,
+    this.onQueue,
+    this.onIrAlbum,
+    this.onIrArtista,
+  });
 
   static const double _ladoTarjeta = 128;
 
   final List<Track> tracks;
 
   final void Function(int indice) onPlay;
+  final LikedStore? likes;
+  final Future<void> Function(Track)? onQueue;
+  final void Function(Track)? onIrAlbum;
+  final void Function(Artist)? onIrArtista;
 
   @override
   Widget build(BuildContext context) {
@@ -505,37 +676,48 @@ class TiraDeCanciones extends StatelessWidget {
       itemCount: tracks.length,
       itemBuilder: (context, i) {
         final t = tracks[i];
-        return Pulsable(
-          child: InkWell(
-          onTap: () => onPlay(i),
-          borderRadius: BorderRadius.circular(EstiloNeoFy.de(context).radio),
-          child: Padding(
-            padding: const EdgeInsets.all(_margenTarjeta),
-            child: SizedBox(
-              width: _ladoTarjeta,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ArtImage(
-                    url: t.artSmall,
-                    urlGrande: t.artMedium,
-                    size: _ladoTarjeta,
-                  ),
-                  const SizedBox(height: _huecoTarjeta),
-                  Text(t.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: estilo.copyWith(fontWeight: FontWeight.w600)),
-                  Text(t.artists,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: estilo.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant)),
-                ],
+        return RegionContextual(
+          opciones: () => accionesContextualesDePista(
+            context,
+            pista: t,
+            likes: likes,
+            actions: TrackActions(
+              onPlay: () => onPlay(i),
+              onQueue: onQueue != null ? () => unawaited(onQueue!(t)) : null,
+              onIrAlbum: onIrAlbum != null && t.album.isNotEmpty
+                  ? () => onIrAlbum!(t)
+                  : null,
+              onIrArtista: onIrArtista != null && t.listaDeArtistas.isNotEmpty
+                  ? () => onIrArtista!(t.listaDeArtistas.first.comoArtista)
+                  : null,
+            ),
+          ),
+          child: _TarjetaConPlayFlotante(
+            ancho: _ladoTarjeta,
+            radio: EstiloNeoFy.de(context).radio,
+            onTap: () => onPlay(i),
+            onPlay: () => onPlay(i),
+            imagen: ArtImage(
+              url: t.artSmall,
+              urlGrande: t.artMedium,
+              size: _ladoTarjeta,
+            ),
+            textos: [
+              Text(
+                t.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(fontWeight: FontWeight.w600),
               ),
-            ),
-            ),
+              Text(
+                t.artists,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
         );
       },
@@ -549,6 +731,7 @@ class TiraDeArtistas extends StatelessWidget {
     required this.artistas,
     required this.onAbrir,
     this.subtituloDe,
+    this.onPlayArtist,
   });
 
   static const double _lado = 108;
@@ -557,6 +740,7 @@ class TiraDeArtistas extends StatelessWidget {
 
   final void Function(Artist) onAbrir;
   final String? Function(Artist)? subtituloDe;
+  final void Function(Artist)? onPlayArtist;
 
   @override
   Widget build(BuildContext context) {
@@ -569,37 +753,39 @@ class TiraDeArtistas extends StatelessWidget {
       itemCount: artistas.length,
       itemBuilder: (context, i) {
         final a = artistas[i];
-        return Pulsable(
-          child: InkWell(
-          onTap: () => onAbrir(a),
-          borderRadius: BorderRadius.circular(_lado),
-          child: Padding(
-            padding: const EdgeInsets.all(_margenTarjeta),
-            child: SizedBox(
-              width: _lado,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ArtImage(url: a.art, size: _lado, radius: _lado / 2),
-                  const SizedBox(height: _huecoTarjeta),
-                  Text(a.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: estilo),
-                  if (subtituloDe != null)
-                    Text(
-                      subtituloDe!(a) ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: estilo.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                ],
+        return RegionContextual(
+          opciones: () => accionesContextualesDeArtista(
+            context,
+            artist: a,
+            onPlay: onPlayArtist != null ? () => onPlayArtist!(a) : null,
+            onAbrir: () => onAbrir(a),
+          ),
+          child: _TarjetaConPlayFlotante(
+            ancho: _lado,
+            radio: _lado,
+            onTap: () => onAbrir(a),
+            onPlay: onPlayArtist != null ? () => onPlayArtist!(a) : null,
+            centrada: true,
+            imagen: ArtImage(url: a.art, size: _lado, radius: _lado / 2),
+            textos: [
+              Text(
+                a.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: estilo,
               ),
-            ),
-            ),
+              if (subtituloDe != null)
+                Text(
+                  subtituloDe!(a) ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: estilo.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
           ),
         );
       },
@@ -613,6 +799,8 @@ class TiraDeAlbumes extends StatelessWidget {
     required this.albumes,
     required this.onAbrir,
     this.subtituloDe,
+    this.onPlayAlbum,
+    this.onAbrirArtista,
   });
 
   static const double _ladoTarjeta = 128;
@@ -620,6 +808,8 @@ class TiraDeAlbumes extends StatelessWidget {
   final List<Album> albumes;
   final void Function(Album) onAbrir;
   final String Function(Album)? subtituloDe;
+  final void Function(Album)? onPlayAlbum;
+  final void Function(Artist)? onAbrirArtista;
 
   @override
   Widget build(BuildContext context) {
@@ -631,33 +821,38 @@ class TiraDeAlbumes extends StatelessWidget {
       itemCount: albumes.length,
       itemBuilder: (context, i) {
         final a = albumes[i];
-        return Pulsable(
-          child: InkWell(
-          onTap: () => onAbrir(a),
-          borderRadius: BorderRadius.circular(EstiloNeoFy.de(context).radio),
-          child: Padding(
-            padding: const EdgeInsets.all(_margenTarjeta),
-            child: SizedBox(
-              width: _ladoTarjeta,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ArtImage(url: a.art, size: _ladoTarjeta),
-                  const SizedBox(height: _huecoTarjeta),
-                  Text(a.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: estilo.copyWith(fontWeight: FontWeight.w600)),
-                  Text(subtituloDe?.call(a) ?? a.artists,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: estilo.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant)),
-                ],
+        return RegionContextual(
+          opciones: () => accionesContextualesDeAlbum(
+            context,
+            album: a,
+            onPlay: onPlayAlbum != null ? () => onPlayAlbum!(a) : null,
+            onAbrir: () => onAbrir(a),
+            onAbrirArtista: onAbrirArtista != null && a.listaDeArtistas.isNotEmpty
+                ? () => onAbrirArtista!(a.listaDeArtistas.first.comoArtista)
+                : null,
+          ),
+          child: _TarjetaConPlayFlotante(
+            ancho: _ladoTarjeta,
+            radio: EstiloNeoFy.de(context).radio,
+            onTap: () => onAbrir(a),
+            onPlay: onPlayAlbum != null ? () => onPlayAlbum!(a) : null,
+            imagen: ArtImage(url: a.art, size: _ladoTarjeta),
+            textos: [
+              Text(
+                a.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(fontWeight: FontWeight.w600),
               ),
-            ),
-            ),
+              Text(
+                subtituloDe?.call(a) ?? a.artists,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
         );
       },
@@ -670,12 +865,14 @@ class TiraDePlaylists extends StatelessWidget {
     super.key,
     required this.playlists,
     required this.onAbrir,
+    this.onPlayPlaylist,
   });
 
   static const double _ladoTarjeta = 128;
 
   final List<Playlist> playlists;
   final void Function(Playlist) onAbrir;
+  final void Function(Playlist)? onPlayPlaylist;
 
   @override
   Widget build(BuildContext context) {
@@ -687,38 +884,339 @@ class TiraDePlaylists extends StatelessWidget {
       itemCount: playlists.length,
       itemBuilder: (context, i) {
         final pl = playlists[i];
-        return Pulsable(
-          child: InkWell(
+        return RegionContextual(
+          opciones: () => accionesContextualesDePlaylist(
+            context,
+            playlist: pl,
+            onPlay: onPlayPlaylist != null ? () => onPlayPlaylist!(pl) : null,
+            onAbrir: () => onAbrir(pl),
+          ),
+          child: _TarjetaConPlayFlotante(
+            ancho: _ladoTarjeta,
+            radio: EstiloNeoFy.de(context).radio,
             onTap: () => onAbrir(pl),
-            borderRadius: BorderRadius.circular(EstiloNeoFy.de(context).radio),
-            child: Padding(
-              padding: const EdgeInsets.all(_margenTarjeta),
-              child: SizedBox(
-                width: _ladoTarjeta,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ArtImage(url: pl.art, size: _ladoTarjeta),
-                    const SizedBox(height: _huecoTarjeta),
-                    Text(pl.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: estilo.copyWith(fontWeight: FontWeight.w600)),
-                    T(
-                      pl.owner.isEmpty ? 'Lista de reproducción' : pl.owner,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: estilo.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                  ],
+            onPlay: onPlayPlaylist != null ? () => onPlayPlaylist!(pl) : null,
+            imagen: ArtImage(url: pl.art, size: _ladoTarjeta),
+            textos: [
+              Text(
+                pl.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(fontWeight: FontWeight.w600),
+              ),
+              T(
+                pl.owner.isEmpty ? 'Lista de reproducción' : pl.owner,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: estilo.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-            ),
+            ],
           ),
         );
       },
+    );
+  }
+}
+
+class _ChipInicio extends StatelessWidget {
+  const _ChipInicio({
+    required this.etiqueta,
+    required this.seleccionado,
+    required this.onTap,
+  });
+
+  final String etiqueta;
+  final bool seleccionado;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Material(
+      color: seleccionado ? colores.primary : colores.surfaceContainerHigh,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: T(
+            etiqueta,
+            style: tema.textTheme.labelMedium?.copyWith(
+              color: seleccionado ? colores.onPrimary : colores.onSurface,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GridAccesosRapidosExperimental extends StatelessWidget {
+  const _GridAccesosRapidosExperimental({
+    required this.pistas,
+    required this.likes,
+    required this.onPlay,
+    required this.onQueue,
+    this.onIrAlbum,
+    this.onIrArtista,
+  });
+
+  final List<Track> pistas;
+  final LikedStore likes;
+  final ValueChanged<int> onPlay;
+  final Future<void> Function(Track) onQueue;
+  final void Function(Track)? onIrAlbum;
+  final void Function(Artist)? onIrArtista;
+
+  @override
+  Widget build(BuildContext context) {
+    const hueco = 8.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columnas = constraints.maxWidth >= 820 ? 4 : 2;
+        final ancho =
+            (constraints.maxWidth - hueco * (columnas - 1)) / columnas;
+        return Wrap(
+          spacing: hueco,
+          runSpacing: hueco,
+          children: [
+            for (final (i, pista) in pistas.indexed)
+              _TarjetaAccesoRapido(
+                ancho: ancho,
+                pista: pista,
+                likes: likes,
+                onPlay: () => onPlay(i),
+                onQueue: () => unawaited(onQueue(pista)),
+                onIrAlbum: onIrAlbum != null && pista.album.isNotEmpty
+                    ? () => onIrAlbum!(pista)
+                    : null,
+                onIrArtista: onIrArtista != null &&
+                        pista.listaDeArtistas.isNotEmpty
+                    ? () => onIrArtista!(
+                          pista.listaDeArtistas.first.comoArtista,
+                        )
+                    : null,
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TarjetaAccesoRapido extends StatefulWidget {
+  const _TarjetaAccesoRapido({
+    required this.ancho,
+    required this.pista,
+    required this.likes,
+    required this.onPlay,
+    required this.onQueue,
+    this.onIrAlbum,
+    this.onIrArtista,
+  });
+
+  final double ancho;
+  final Track pista;
+  final LikedStore likes;
+  final VoidCallback onPlay;
+  final VoidCallback onQueue;
+  final VoidCallback? onIrAlbum;
+  final VoidCallback? onIrArtista;
+
+  @override
+  State<_TarjetaAccesoRapido> createState() => _TarjetaAccesoRapidoState();
+}
+
+class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+    return RegionContextual(
+      opciones: () => accionesContextualesDePista(
+        context,
+        pista: widget.pista,
+        likes: widget.likes,
+        actions: TrackActions(
+          onPlay: widget.onPlay,
+          onQueue: widget.onQueue,
+          onIrAlbum: widget.onIrAlbum,
+          onIrArtista: widget.onIrArtista,
+        ),
+      ),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: SizedBox(
+          width: widget.ancho,
+          height: 52,
+          child: Material(
+            color: _hovered
+                ? colores.surfaceContainerHighest
+                : colores.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(6),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.onPlay,
+              borderRadius: BorderRadius.circular(6),
+              child: Row(
+                children: [
+                  ArtImage(
+                    url: widget.pista.artSmall,
+                    urlGrande: widget.pista.artMedium,
+                    size: 52,
+                    radius: 0,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.pista.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
+                      ),
+                    ),
+                  ),
+                  AnimatedOpacity(
+                    opacity: _hovered ? 1 : 0,
+                    duration: sinAnimar
+                        ? Duration.zero
+                        : const Duration(milliseconds: 120),
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colores.primary,
+                          shape: BoxShape.circle,
+                        ),
+                        child: SizedBox.square(
+                          dimension: 32,
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            size: 20,
+                            color: colores.onPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TarjetaConPlayFlotante extends StatefulWidget {
+  const _TarjetaConPlayFlotante({
+    required this.ancho,
+    required this.radio,
+    required this.imagen,
+    required this.textos,
+    required this.onTap,
+    this.onPlay,
+    this.centrada = false,
+  });
+
+  final double ancho;
+  final double radio;
+  final Widget imagen;
+  final List<Widget> textos;
+  final VoidCallback onTap;
+  final VoidCallback? onPlay;
+  final bool centrada;
+
+  @override
+  State<_TarjetaConPlayFlotante> createState() =>
+      _TarjetaConPlayFlotanteState();
+}
+
+class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final mostrarBoton = experimental && _hovered && widget.onPlay != null;
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Pulsable(
+        child: InkWell(
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(widget.radio),
+          child: Padding(
+            padding: const EdgeInsets.all(_margenTarjeta),
+            child: SizedBox(
+              width: widget.ancho,
+              child: Column(
+                crossAxisAlignment: widget.centrada
+                    ? CrossAxisAlignment.center
+                    : CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    children: [
+                      widget.imagen,
+                      if (experimental && widget.onPlay != null)
+                        Positioned(
+                          right: 6,
+                          bottom: 6,
+                          child: AnimatedOpacity(
+                            opacity: mostrarBoton ? 1 : 0,
+                            duration: sinAnimar
+                                ? Duration.zero
+                                : const Duration(milliseconds: 140),
+                            child: IgnorePointer(
+                              ignoring: !mostrarBoton,
+                              child: Material(
+                                color: colores.primary,
+                                shape: const CircleBorder(),
+                                elevation: modoRendimiento.value ? 0 : 4,
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  onTap: widget.onPlay,
+                                  customBorder: const CircleBorder(),
+                                  child: SizedBox.square(
+                                    dimension: 36,
+                                    child: Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 22,
+                                      color: colores.onPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: _huecoTarjeta),
+                  ...widget.textos,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

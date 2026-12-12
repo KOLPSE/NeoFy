@@ -1,10 +1,13 @@
 ## Features
 
-- Alineado NeoFy Preview **1.7.3.100** sobre la base de NeoFy **1.7.3** en el repositorio unificado `git.neogex.xyz/apps/neofy` (rama `PREVIEW`).
-- Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect: AutoMix analiza el ritmo de las pistas para ajustar el solapamiento y usa Crossfade como respaldo cuando el ritmo no coincide.
+- Añadido el tema seleccionable **NeoFy Experimental** en **Ajustes -> Apariencia e idioma -> Temas** (aislado de `NeoFy Nocturno` y `NeoFy Claro`) con el bloque de 15 mejoras de interfaz y experiencia 1:1.
+- **Biblioteca y navegación superior:** Biblioteca unificada con filtros (`Playlists`, `Artistas`, `Álbumes`), búsqueda instantánea, ordenación, vistas (`Lista`, `Compacta`, `Cuadrícula`), elementos fijados, botón `+ Crear` en cabecera, Play al pasar el ratón y botón `Explorar` junto al buscador.
+- **Reproducción, cola y atajos:** selector de dispositivos Connect, botón de panel Reproducción actual, indicadores de estado activo, título clicable al álbum, tiempo restante (`-m:ss`), rueda de volumen, cola separada por contexto, atajos completos (`Ctrl+/`) y vista de pantalla completa (`F11` / `Esc`).
+- **Listas, inicio, búsqueda, artista e interacciones:** filas interactivas con Play o ecualizador en el índice, filtro y orden local en listas, cabeceras colapsables unificadas (incluido Álbum), Inicio con filtros y cuadrícula `2x4`, Búsqueda con resultado principal/álbumes/historial, perfil de Artista ampliable (5 a 10 populares y filtros de discografía), menús contextuales con clic derecho y arrastrar/soltar nativo.
+- Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect.
 
 ## Fixes
 
-- Actualizada la receta de empaquetado Linux (`PKGBUILD`) para apuntar al repositorio unificado `apps/neofy` sin dependencias de YouTube Music.
-- Incorporada la limpieza de la caché de Cargo en el flujo de recuperación de CI en Windows.
-- Las preferencias de transición se aplican en caliente al motor de Spotify Connect y la pista precargada se actualiza al cambiar la cola.
+- Respeta el **Modo rendimiento** limitando animaciones, degradados y efectos de Pantalla Completa para conservar el consumo reducido de memoria.
+- Mantiene intactos los temas estables `NeoFy Nocturno` y `NeoFy Claro` mientras no se seleccione **NeoFy Experimental**.
+- Incorporadas pruebas dedicadas (`experimental_ui_test.dart`) para cubrir atajos, interacciones y vistas experimentales.

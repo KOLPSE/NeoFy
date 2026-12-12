@@ -355,9 +355,13 @@ void main() {
       expect(ids, isNot(contains(kIdTemaDelSistema)));
     });
 
-    test('solo incluye NeoFy Nocturno y NeoFy Claro', () {
+    test('solo incluye NeoFy Nocturno, NeoFy Claro y NeoFy Experimental', () {
       final ids = temasIncluidos.map((t) => t.id).toSet();
-      expect(ids, {temaNeoFyNocturno.id, temaNeoFyClaro.id});
+      expect(ids, {
+        temaNeoFyNocturno.id,
+        temaNeoFyClaro.id,
+        temaNeoFyExperimental.id,
+      });
     });
 
     test('NeoFy Claro comparte la interfaz de NeoFy Nocturno en modo claro',
@@ -456,6 +460,19 @@ void main() {
       await t.tap(find.text('Oscuro'));
       await t.pumpAndSettle();
       expect(temas.idSeleccionado, kIdTemaNocturno);
+
+      expect(find.text('NeoFy Experimental'), findsOneWidget);
+      await t.tap(find.text('NeoFy Experimental'));
+      await t.pumpAndSettle();
+      expect(temas.idSeleccionado, kIdTemaExperimental);
+      expect(
+        temas.themeDataOscuro.extension<EstiloNeoFy>()!.esExperimental,
+        isTrue,
+      );
+      expect(
+        temas.themeDataOscuro.extension<EstiloNeoFy>()!.usaInterfazNocturna,
+        isTrue,
+      );
     });
 
     test('solo el movimiento expresivo rebasa; el sobrio no', () {

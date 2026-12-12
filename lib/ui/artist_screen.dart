@@ -13,6 +13,7 @@ import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
 import 'home_screen.dart';
+import 'menu_contextual.dart';
 import 'movimiento.dart';
 import 'tira_horizontal.dart';
 import 'texto_traducido.dart';
@@ -31,6 +32,7 @@ class ArtistScreen extends StatefulWidget {
     required this.artist,
     this.sidecar,
     this.onAbrirAlbum,
+    this.onAbrirAlbumDePista,
     this.onAbrirPlaylist,
     this.onAbrirArtista,
   });
@@ -42,6 +44,7 @@ class ArtistScreen extends StatefulWidget {
   final Artist artist;
   final MetadataSidecar? sidecar;
   final void Function(Album album)? onAbrirAlbum;
+  final void Function(Track pista)? onAbrirAlbumDePista;
   final void Function(Playlist playlist)? onAbrirPlaylist;
   final void Function(Artist artista)? onAbrirArtista;
 
@@ -62,7 +65,10 @@ class _ArtistScreenState extends State<ArtistScreen> {
   var _pendienteDeSidecar = false;
   VoidCallback? _cancelarEsperaSidecar;
   List<Track>? _tracksFuente;
+  bool _tracksExpandidoCache = false;
   List<Track> _popularesCache = const [];
+  bool _verMasPopulares = false;
+  String _filtroDiscografia = 'populares';
 
   @override
   void initState() {
@@ -260,13 +266,26 @@ class _ArtistScreenState extends State<ArtistScreen> {
   }
 
   List<Track> get _populares {
-    if (!identical(_tracksFuente, _tracks)) {
+    final experimental = mounted && EstiloNeoFy.de(context).esExperimental;
+    final expandido = experimental && _verMasPopulares;
+    if (!identical(_tracksFuente, _tracks) ||
+        _tracksExpandidoCache != expandido) {
       _tracksFuente = _tracks;
-      _popularesCache = _tracks.length <= kPopularesDelPerfil
+      _tracksExpandidoCache = expandido;
+      final limite = expandido ? 10 : kPopularesDelPerfil;
+      _popularesCache = _tracks.length <= limite
           ? _tracks
-          : List.unmodifiable(_tracks.sublist(0, kPopularesDelPerfil));
+          : List.unmodifiable(_tracks.sublist(0, limite));
     }
     return _popularesCache;
+  }
+
+  List<Album> _discografiaVisible() {
+    if (_filtroDiscografia == 'albumes') return _albumes;
+    if (_filtroDiscografia == 'singles') return _singles;
+    final combinados = [..._albumes, ..._singles];
+    combinados.sort((a, b) => (b.releaseDate ?? '').compareTo(a.releaseDate ?? ''));
+    return combinados;
   }
 
   List<String> get _urisPopulares => [for (final t in _populares) t.uri];
@@ -313,19 +332,24 @@ class _ArtistScreenState extends State<ArtistScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     return LayoutBuilder(
       builder: (context, c) {
-        final dosColumnas = c.maxWidth >= 620;
+        final dosColumnas = !experimental && c.maxWidth >= 620;
+        final discografia = experimental ? _discografiaVisible() : const <Album>[];
         return CustomScrollView(
           slivers: [
             SliverToBoxAdapter(
-                child: _cabecera(context, dosColumnas: dosColumnas)),
-            if (_error != null && !dosColumnas)
+              child: experimental
+                  ? _cabeceraHeroExperimental(context, c.maxWidth)
+                  : _cabecera(context, dosColumnas: dosColumnas),
+            ),
+            if (_error != null && (experimental || !dosColumnas))
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: _errorDeCarga(context),
               )
-            else if (_cargando && !dosColumnas)
+            else if (_cargando && (experimental || !dosColumnas))
               const SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(20, 8, 20, 0),
@@ -333,27 +357,41 @@ class _ArtistScreenState extends State<ArtistScreen> {
                 ),
               )
             else if (!_cargando && _error == null) ...[
-              if (!dosColumnas && _populares.isNotEmpty)
-                ..._sliverPopulares(),
-              if (_albumes.isNotEmpty) ...[
-                _titulo('Álbumes'),
+              if ((experimental || !dosColumnas) && _populares.isNotEmpty)
+                ..._sliverPopulares(experimental: experimental),
+              if (experimental && (_albumes.isNotEmpty || _singles.isNotEmpty)) ...[
+                _cabeceraDiscografiaExperimental(context),
                 SliverToBoxAdapter(
                   child: TiraDeAlbumes(
-                    albumes: _albumes,
+                    albumes: discografia,
                     onAbrir: _abrirDisco,
-                    subtituloDe: (a) => a.anio ?? a.lineaSecundaria,
+                    onPlayAlbum: (a) => unawaited(widget.player.playContext(a.uri)),
+                    onAbrirArtista: widget.onAbrirArtista,
+                    subtituloDe: (a) =>
+                        a.esSingle ? a.lineaSecundaria : (a.anio ?? a.lineaSecundaria),
                   ),
                 ),
-              ],
-              if (_singles.isNotEmpty) ...[
-                _titulo('Singles y EPs'),
-                SliverToBoxAdapter(
-                  child: TiraDeAlbumes(
-                    albumes: _singles,
-                    onAbrir: _abrirDisco,
-                    subtituloDe: (a) => a.lineaSecundaria,
+              ] else ...[
+                if (_albumes.isNotEmpty) ...[
+                  _titulo('Álbumes'),
+                  SliverToBoxAdapter(
+                    child: TiraDeAlbumes(
+                      albumes: _albumes,
+                      onAbrir: _abrirDisco,
+                      subtituloDe: (a) => a.anio ?? a.lineaSecundaria,
+                    ),
                   ),
-                ),
+                ],
+                if (_singles.isNotEmpty) ...[
+                  _titulo('Singles y EPs'),
+                  SliverToBoxAdapter(
+                    child: TiraDeAlbumes(
+                      albumes: _singles,
+                      onAbrir: _abrirDisco,
+                      subtituloDe: (a) => a.lineaSecundaria,
+                    ),
+                  ),
+                ],
               ],
               if (_apareceEn.isNotEmpty) ...[
                 _titulo('Destacado en'),
@@ -413,37 +451,281 @@ class _ArtistScreenState extends State<ArtistScreen> {
     );
   }
 
-  List<Widget> _sliverPopulares() {
+  List<Widget> _sliverPopulares({bool experimental = false}) {
     return [
-      _titulo('Canciones más escuchadas'),
+      _titulo(experimental ? 'Populares' : 'Canciones más escuchadas'),
       SliverPadding(
-        padding: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.only(bottom: 4),
         sliver: SliverList.builder(
           itemCount: _populares.length,
           itemBuilder: (context, i) => _tilePopular(i),
         ),
       ),
+      if (experimental && _tracks.length > kPopularesDelPerfil)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 2, kPaddingPerfil, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() {
+                  _verMasPopulares = !_verMasPopulares;
+                  _tracksFuente = null;
+                }),
+                child: T(_verMasPopulares ? 'Mostrar menos' : 'Ver más'),
+              ),
+            ),
+          ),
+        ),
     ];
+  }
+
+  Widget _cabeceraDiscografiaExperimental(BuildContext context) {
+    final tema = Theme.of(context);
+    final tieneAmbos = _albumes.isNotEmpty && _singles.isNotEmpty;
+    if (!tieneAmbos && _filtroDiscografia == 'populares') {
+      _filtroDiscografia = _albumes.isNotEmpty ? 'albumes' : 'singles';
+    }
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 20, kPaddingPerfil, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            T(
+              'Discografía',
+              style: tema.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (tieneAmbos)
+                  _ChipDiscografia(
+                    etiqueta: 'Lanzamientos populares',
+                    activo: _filtroDiscografia == 'populares',
+                    onTap: () => setState(() => _filtroDiscografia = 'populares'),
+                  ),
+                if (_albumes.isNotEmpty)
+                  _ChipDiscografia(
+                    etiqueta: 'Álbumes',
+                    activo: _filtroDiscografia == 'albumes',
+                    onTap: () => setState(() => _filtroDiscografia = 'albumes'),
+                  ),
+                if (_singles.isNotEmpty)
+                  _ChipDiscografia(
+                    etiqueta: 'Singles y EPs',
+                    activo: _filtroDiscografia == 'singles',
+                    onTap: () => setState(() => _filtroDiscografia = 'singles'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _cabeceraHeroExperimental(BuildContext context, double anchoMax) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final art = _artista.artGrande ?? _artista.art ?? widget.artist.art;
+    final generos = _artista.genres.take(3).join(' · ');
+    final bio = _artista.biografia?.trim();
+    final altoHero = anchoMax >= 700 ? 250.0 : 210.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: altoHero,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (art != null)
+                ArtImage(
+                  url: art,
+                  urlGrande: art,
+                  size: altoHero,
+                  ancho: anchoMax,
+                  radius: 0,
+                )
+              else
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Color.lerp(colores.surfaceContainerHigh, colores.primary, 0.25)!,
+                        colores.surface,
+                      ],
+                    ),
+                  ),
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.55, 1.0],
+                    colors: [
+                      Colors.black.withValues(alpha: art != null ? 0.22 : 0.0),
+                      colores.surface.withValues(alpha: 0.65),
+                      colores.surface,
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: kPaddingPerfil,
+                right: kPaddingPerfil,
+                bottom: 16,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    T(
+                      'Artista',
+                      style: tema.textTheme.labelMedium?.copyWith(
+                        color: colores.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _artista.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: (anchoMax >= 700
+                              ? tema.textTheme.displaySmall
+                              : tema.textTheme.headlineLarge)
+                          ?.copyWith(
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.8,
+                      ),
+                    ),
+                    if (_artista.followers > 0 || generos.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          if (_artista.followers > 0)
+                            T(
+                              '${formatearCuenta(_artista.followers)} seguidores',
+                              style: tema.textTheme.bodyMedium?.copyWith(
+                                color: colores.onSurfaceVariant,
+                              ),
+                            ),
+                          if (_artista.followers > 0 && generos.isNotEmpty)
+                            Text(
+                              ' · ',
+                              style: tema.textTheme.bodyMedium?.copyWith(
+                                color: colores.onSurfaceVariant,
+                              ),
+                            ),
+                          if (generos.isNotEmpty)
+                            Flexible(
+                              child: Text(
+                                generos,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: tema.textTheme.bodySmall?.copyWith(
+                                  color: colores.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 6, kPaddingPerfil, 10),
+          child: Row(
+            children: [
+              Tooltip(
+                message: 'Reproducir',
+                child: Material(
+                  color: colores.primary,
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: _reproducir,
+                    customBorder: const CircleBorder(),
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: Icon(
+                        Icons.play_arrow_rounded,
+                        size: 28,
+                        color: colores.onPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              IconButton(
+                tooltip: 'Aleatorio',
+                onPressed: _aleatorio,
+                icon: const Icon(Icons.shuffle_rounded),
+              ),
+              const SizedBox(width: 8),
+              ArtistFavoriteButton(
+                favoritos: widget.favoritos,
+                artista: _artista,
+              ),
+            ],
+          ),
+        ),
+        if (bio != null && bio.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 0, kPaddingPerfil, 8),
+            child: BiografiaTraducida(texto: bio),
+          ),
+      ],
+    );
   }
 
   Widget _tilePopular(int i) {
     final t = _populares[i];
-    return ValueListenableBuilder<String?>(
-      valueListenable: widget.player.currentUri,
-      builder: (context, currentUri, _) => TrackTile(
-        track: t,
-        likes: widget.likes,
-        leadingNumber: i + 1,
-        contentPadding: const EdgeInsets.symmetric(horizontal: kPaddingPerfil),
-        isCurrent: currentUri != null && currentUri == t.uri,
-        actions: TrackActions(
-          onPlay: () => widget.player.playLista(_urisPopulares, desde: i),
-          onQueue: () async {
-            await widget.player.addToQueue(t.uri);
-            _toast('Añadida a la cola');
-          },
-        ),
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.player.currentUri, widget.player]),
+      builder: (context, _) {
+        final currentUri = widget.player.currentUri.value;
+        final sonando = widget.player.state.isPlaying;
+        return TrackTile(
+          track: t,
+          likes: widget.likes,
+          leadingNumber: i + 1,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: kPaddingPerfil),
+          isCurrent: currentUri != null && currentUri == t.uri,
+          isPlaying: sonando,
+          actions: TrackActions(
+            onPlay: () => widget.player.playLista(_urisPopulares, desde: i),
+            onPause: () => unawaited(widget.player.togglePlay()),
+            onQueue: () async {
+              await widget.player.addToQueue(t.uri);
+              _toast('Añadida a la cola');
+            },
+            onIrAlbum: widget.onAbrirAlbumDePista != null && t.album.isNotEmpty
+                ? () => widget.onAbrirAlbumDePista!(t)
+                : null,
+            onIrArtista: widget.onAbrirArtista != null &&
+                    t.listaDeArtistas.isNotEmpty
+                ? () => widget.onAbrirArtista!(
+                      t.listaDeArtistas.first.comoArtista,
+                    )
+                : null,
+            onArtistaTap: widget.onAbrirArtista,
+          ),
+        );
+      },
     );
   }
 
@@ -659,7 +941,13 @@ class _TiraApaisada extends StatelessWidget {
       itemCount: albumes.length,
       itemBuilder: (context, i) {
         final a = albumes[i];
-        return Pulsable(
+        return RegionContextual(
+          opciones: () => accionesContextualesDeAlbum(
+            context,
+            album: a,
+            onAbrir: () => onAbrir(a),
+          ),
+          child: Pulsable(
           child: Padding(
             padding: const EdgeInsets.all(4),
             child: SizedBox(
@@ -697,6 +985,7 @@ class _TiraApaisada extends StatelessWidget {
               ),
             ),
           ),
+        ),
         );
       },
     );
@@ -723,4 +1012,40 @@ List<Playlist> playlistsDelArtista(List<Playlist> listas, String nombre) {
     out.add(pl);
   }
   return out;
+}
+
+class _ChipDiscografia extends StatelessWidget {
+  const _ChipDiscografia({
+    required this.etiqueta,
+    required this.activo,
+    required this.onTap,
+  });
+
+  final String etiqueta;
+  final bool activo;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Material(
+      color: activo ? colores.primary : colores.surfaceContainerHigh,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: T(
+            etiqueta,
+            style: tema.textTheme.labelMedium?.copyWith(
+              color: activo ? colores.onPrimary : colores.onSurface,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

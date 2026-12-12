@@ -688,8 +688,12 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
 
   bool get navegacionEnPildora => navegacion == EstiloDeNavegacion.pildora;
 
+  bool get esExperimental => idDelTema == kIdTemaExperimental;
+
   bool get usaInterfazNocturna =>
-      idDelTema == kIdTemaNocturno || idDelTema == kIdTemaClaro;
+      idDelTema == kIdTemaNocturno ||
+      idDelTema == kIdTemaClaro ||
+      idDelTema == kIdTemaExperimental;
 
   double radioDeCaratula(double lado) =>
       radioCaratula < lado * 0.28 ? radioCaratula : lado * 0.28;

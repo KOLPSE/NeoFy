@@ -58,6 +58,7 @@ class RightSidebar extends StatefulWidget {
     required this.onAbrirLetraCompleta,
     required this.onAbrirArtista,
     required this.onAbrirAlbum,
+    this.onAbrirAlbumDePista,
     this.onAbrirContexto,
     this.home,
     this.anchoCompacto = 312,
@@ -86,6 +87,7 @@ class RightSidebar extends StatefulWidget {
   final VoidCallback onAbrirLetraCompleta;
   final void Function(Artist artista) onAbrirArtista;
   final void Function(Album album) onAbrirAlbum;
+  final void Function(Track pista)? onAbrirAlbumDePista;
   final VoidCallback? onAbrirContexto;
 
   @override
@@ -607,6 +609,10 @@ class _RightSidebarState extends State<RightSidebar> {
                       likes: widget.likes,
                       home: widget.home,
                       onClose: widget.onCerrarCola,
+                      playlists: widget.playlists,
+                      contextoTitulo: widget.contextoTitulo,
+                      onAbrirArtista: widget.onAbrirArtista,
+                      onAbrirAlbumDePista: widget.onAbrirAlbumDePista,
                     ),
                   ),
                 ],

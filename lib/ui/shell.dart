@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../core/app_config.dart';
 import '../core/artistas_favoritos_store.dart';
@@ -26,6 +29,7 @@ import '../core/updater.dart';
 import '../core/spotify_api.dart';
 import 'album_screen.dart';
 import 'art_image.dart';
+import 'atajos.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
 import 'movimiento.dart';
@@ -35,6 +39,8 @@ import 'liked_screen.dart';
 import 'lyrics_view.dart';
 import 'now_playing_bar.dart';
 import 'idioma_dialog.dart';
+import 'menu_contextual.dart';
+import 'pantalla_completa.dart';
 import 'settings_dialog.dart';
 import 'temas_dialog.dart';
 import 'transiciones_ajustes.dart';
@@ -147,6 +153,7 @@ class _AppShellState extends State<AppShell> {
   final _adelante = <_Ruta>[];
   bool _colaAbierta = false;
   bool _letraAbierta = false;
+  bool _pantallaCompleta = false;
   bool _sidebarDerechoExpandido = false;
   bool _sidebarDerechoAbiertoEnEstrecho = false;
   double? _anchoIzqDrag;
@@ -171,6 +178,13 @@ class _AppShellState extends State<AppShell> {
 
   final Set<String> _carpetasPlegadas = {};
 
+  final List<Album> _albumesBiblioteca = [];
+  bool _cargandoAlbumes = false;
+  bool _albumesCargados = false;
+  String _filtroBiblioteca = 'todos';
+  bool _busquedaBibliotecaAbierta = false;
+  final TextEditingController _busquedaBiblioteca = TextEditingController();
+
   int _offset = 0;
   late Listenable _escuchaSidebar;
 
@@ -181,6 +195,7 @@ class _AppShellState extends State<AppShell> {
       widget.carpetas,
       widget.favoritos,
       widget.settings,
+      widget.likes,
     ]);
     _scroll.addListener(_onScroll);
     unawaited(_loadMore());
@@ -192,23 +207,72 @@ class _AppShellState extends State<AppShell> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (EstiloNeoFy.de(context).esExperimental &&
+        widget.auth.hasScope(kScopeLibraryRead) &&
+        !_albumesCargados &&
+        !_cargandoAlbumes) {
+      unawaited(_cargarAlbumesBiblioteca());
+    }
+  }
+
+  Future<void> _cargarAlbumesBiblioteca() async {
+    if (_cargandoAlbumes) return;
+    _cargandoAlbumes = true;
+    if (mounted) setState(() {});
+    try {
+      final pagina = await widget.api.myAlbums(limit: 50);
+      if (!mounted) return;
+      setState(() {
+        _albumesBiblioteca
+          ..clear()
+          ..addAll(pagina.items);
+        _albumesCargados = true;
+      });
+    } catch (_) {
+      // Silencio intencionado si el token o mock aún no expone álbumes.
+    } finally {
+      _cargandoAlbumes = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _cambiarFiltroBiblioteca(String filtro) {
+    setState(() {
+      _filtroBiblioteca = _filtroBiblioteca == filtro ? 'todos' : filtro;
+    });
+    if (_filtroBiblioteca == 'albumes' && !_albumesCargados) {
+      unawaited(_cargarAlbumesBiblioteca());
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant AppShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.carpetas != widget.carpetas ||
         oldWidget.favoritos != widget.favoritos ||
-        oldWidget.settings != widget.settings) {
+        oldWidget.settings != widget.settings ||
+        oldWidget.likes != widget.likes) {
       _escuchaSidebar = Listenable.merge([
         widget.carpetas,
         widget.favoritos,
         widget.settings,
+        widget.likes,
       ]);
     }
   }
 
   @override
   void dispose() {
+    if (_pantallaCompleta &&
+        !kIsWeb &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(windowManager.setFullScreen(false).catchError((_) {}));
+    }
     _scroll.dispose();
     _busqueda.dispose();
+    _busquedaBiblioteca.dispose();
     _focoBusqueda.dispose();
     _focoCuenta.dispose();
     _letras.dispose();
@@ -233,6 +297,7 @@ class _AppShellState extends State<AppShell> {
     _artistaOrigenAlbum = ruta.albumOrigin;
     _podcast = ruta.podcast;
     _letraAbierta = false;
+    _pantallaCompleta = false;
     _sidebarDerechoExpandido = false;
   }
 
@@ -475,12 +540,83 @@ class _AppShellState extends State<AppShell> {
     return _scaffold(context);
   }
 
+  void _enfocarBusqueda() {
+    if (_pantallaCompleta) _alternarPantallaCompleta(false);
+    if (_view != _View.search && _view != _View.podcasts) {
+      _navegar(_View.search);
+    }
+    if (_letraAbierta) _cerrarLetra();
+    _focoBusqueda.requestFocus();
+    if (_busqueda.text.isNotEmpty) {
+      _busqueda.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _busqueda.text.length,
+      );
+    }
+  }
+
+  void _saltarRelativo(int deltaMs) {
+    final track = widget.player.state.track;
+    final duracion = track?.durationMs ?? 0;
+    if (track == null || duracion <= 0) return;
+    final destino = (widget.player.progressMs.value + deltaMs).clamp(0, duracion);
+    unawaited(widget.player.seek(destino));
+  }
+
+  void _ajustarVolumen(int delta) {
+    if (!widget.player.isPremium) return;
+    final nuevo = (widget.player.volumeShown + delta).clamp(0, 100);
+    widget.player.previsualizarVolumen(nuevo);
+    unawaited(widget.player.setVolume(nuevo));
+  }
+
+  void _alternarMeGustaActual() {
+    final track = widget.player.state.track;
+    if (track == null || track.isEpisode || track.uri.isEmpty) return;
+    unawaited(
+      widget.likes.toggle(track.uri, pista: track).catchError((_) {}),
+    );
+  }
+
   Widget _scaffold(BuildContext context) {
     final estilo = EstiloNeoFy.de(context);
     final hayCristal = estilo.hayCristal;
     final nocturno = estilo.usaInterfazNocturna;
     final colores = Theme.of(context).colorScheme;
-    return Listener(
+    return AtajosDeEscritorio(
+      activo: estilo.esExperimental,
+      acciones: AccionesAtajos(
+        onPlayPause: () => unawaited(widget.player.togglePlay()),
+        onNext: () => unawaited(widget.player.next()),
+        onPrevious: () => unawaited(widget.player.previous()),
+        onSeekDeltaMs: _saltarRelativo,
+        onVolumeDelta: _ajustarVolumen,
+        onMute: () => unawaited(widget.player.alternarMute()),
+        onShuffle: () => unawaited(
+          widget.player.ciclarModoAleatorio(
+            likes: widget.likes,
+            home: widget.home,
+          ),
+        ),
+        onRepeat: () => unawaited(widget.player.cycleRepeat()),
+        onBack: () {
+          if (_historial.isNotEmpty) _recorrer(_historial, _adelante);
+        },
+        onForward: () {
+          if (_adelante.isNotEmpty) _recorrer(_adelante, _historial);
+        },
+        onFocusSearch: _enfocarBusqueda,
+        onNewPlaylist: () => unawaited(_crearPlaylist()),
+        onToggleLike: _alternarMeGustaActual,
+        onShowShortcuts: () => unawaited(mostrarDialogoAtajos(context)),
+        onToggleFullscreen: () => _alternarPantallaCompleta(),
+        onEscape: () {
+          if (!_pantallaCompleta) return false;
+          _alternarPantallaCompleta(false);
+          return true;
+        },
+      ),
+      child: Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
         if ((event.buttons & kBackMouseButton) != 0) {
@@ -490,22 +626,36 @@ class _AppShellState extends State<AppShell> {
         }
       },
       child: Scaffold(
-        body: Column(
-          children: [
-            if (nocturno) _barraSuperior(context),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: widget.settings,
-                builder: (context, _) => LayoutBuilder(
+        body: AnimatedBuilder(
+          animation: widget.settings,
+          builder: (context, _) {
+            final trackActual = widget.player.state.track;
+            final contextoActual = _contextoActual(
+              widget.player.state.contextUri,
+              trackActual,
+            );
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
                   builder: (context, constraints) {
-                  final enColumna = constraints.maxWidth >= 980;
-                  final enModoCola = _colaAbierta;
-                  final expandido = _sidebarDerechoExpandido;
-                  final plegado = expandido
-                      ? true
-                      : enColumna
-                      ? (widget.settings.sidebarDerechoPlegado && !enModoCola)
-                      : (!enModoCola && !_sidebarDerechoAbiertoEnEstrecho);
+              final enColumna = constraints.maxWidth >= 980;
+              final enModoCola = _colaAbierta;
+              final expandido = _sidebarDerechoExpandido;
+              final plegado = expandido
+                  ? true
+                  : enColumna
+                  ? (widget.settings.sidebarDerechoPlegado && !enModoCola)
+                  : (!enModoCola && !_sidebarDerechoAbiertoEnEstrecho);
+              final panelDerechoAbierto =
+                  !enModoCola && (expandido || !plegado);
+
+              return Column(
+                children: [
+                  if (nocturno) _barraSuperior(context),
+                  Expanded(
+                    child: Builder(
+                      builder: (context) {
                   final flotandoEnEstrecho = !enColumna && !plegado && !expandido;
 
                   final izqPlegado = widget.settings.sidebarPlegado;
@@ -566,11 +716,15 @@ class _AppShellState extends State<AppShell> {
                           hayCristal,
                           AnimatedBuilder(
                             animation: _escuchaSidebar,
-                            builder: (context, _) => _SelectorDeReproductor<String?>(
+                            builder: (context, _) =>
+                                _SelectorDeReproductor<(String?, bool)>(
                               player: widget.player,
-                              selector: (p) => p.state.contextUri,
-                              builder: (context, playingContextUri) =>
-                                  _Sidebar(
+                              selector: (p) =>
+                                  (p.state.contextUri, p.state.isPlaying),
+                              builder: (context, estadoRepro) {
+                                final (playingContextUri, isPlaying) =
+                                    estadoRepro;
+                                return _Sidebar(
                                     playlists: _playlists,
                                     carpetas: widget.carpetas.carpetas,
                                     carpetasPlegadas: _carpetasPlegadas,
@@ -592,7 +746,33 @@ class _AppShellState extends State<AppShell> {
                                     artistaSeleccionado: _view == _View.artist
                                         ? _artista
                                         : null,
+                                    albumesBiblioteca: _albumesBiblioteca,
+                                    cargandoAlbumes: _cargandoAlbumes,
+                                    albumSeleccionado: _view == _View.album
+                                        ? _album
+                                        : null,
+                                    filtroBiblioteca: _filtroBiblioteca,
+                                    busquedaBibliotecaAbierta:
+                                        _busquedaBibliotecaAbierta,
+                                    busquedaBibliotecaCtrl: _busquedaBiblioteca,
+                                    onCambiarFiltroBiblioteca:
+                                        _cambiarFiltroBiblioteca,
+                                    onLimpiarFiltroBiblioteca: () => setState(
+                                      () => _filtroBiblioteca = 'todos',
+                                    ),
+                                    onToggleBusquedaBiblioteca: () => setState(
+                                      () {
+                                        _busquedaBibliotecaAbierta =
+                                            !_busquedaBibliotecaAbierta;
+                                        if (!_busquedaBibliotecaAbierta) {
+                                          _busquedaBiblioteca.clear();
+                                        }
+                                      },
+                                    ),
+                                    onSelectAlbum: _abrirAlbum,
+                                    likes: widget.likes,
                                     playingContextUri: playingContextUri,
+                                    isPlaying: isPlaying,
                                     player: widget.player,
                                     plegado: izqPlegado,
                                     anchoExpandidoPersonalizado: anchoIzqEfectivo,
@@ -632,7 +812,14 @@ class _AppShellState extends State<AppShell> {
                                     onSalirParaActualizar:
                                         widget.onSalirParaActualizar,
                                     onReiniciarAudio: widget.onReiniciarAudio,
-                                  ),
+                                    onSoltarPistaEnPlaylist:
+                                        _soltarPistaEnPlaylist,
+                                    onSoltarPistaEnMeGusta:
+                                        _soltarPistaEnMeGusta,
+                                    onMoverPlaylistACarpeta:
+                                        _moverPlaylistACarpeta,
+                                  );
+                              },
                             ),
                           ),
                         ),
@@ -802,31 +989,100 @@ class _AppShellState extends State<AppShell> {
                         ),
                     ],
                   );
-                  },
-                ),
-              ),
-            ),
-            if (!hayCristal && !nocturno) const Divider(height: 1),
-            _panelInferior(
-              hayCristal,
-              NowPlayingBar(
-                player: widget.player,
-                librespot: widget.librespot,
-                likes: widget.likes,
-                home: widget.home,
-                onAbrirArtista: _abrirArtista,
-                colaAbierta: _colaAbierta,
-                letraAbierta: _letraAbierta,
-                onCola: nocturno ? _alternarCola : null,
-                onLetra: nocturno
-                    ? () => setState(() => _letraAbierta = !_letraAbierta)
-                    : null,
-              ),
-            ),
-          ],
+                      },
+                    ),
+                  ),
+                  if (!hayCristal && !nocturno) const Divider(height: 1),
+                  _panelInferior(
+                    hayCristal,
+                    NowPlayingBar(
+                      player: widget.player,
+                      librespot: widget.librespot,
+                      likes: widget.likes,
+                      home: widget.home,
+                      onAbrirArtista: _abrirArtista,
+                      onAbrirAlbumDePista: (t) => unawaited(_abrirAlbumDePista(t)),
+                      colaAbierta: _colaAbierta,
+                      letraAbierta: _letraAbierta,
+                      panelDerechoAbierto: panelDerechoAbierto,
+                      pantallaCompletaAbierta: _pantallaCompleta,
+                      onCola: nocturno ? _alternarCola : null,
+                      onLetra: nocturno
+                          ? () => setState(() => _letraAbierta = !_letraAbierta)
+                          : null,
+                      onPanelDerecho: nocturno
+                          ? () => _alternarPanelDerecho(enColumna)
+                          : null,
+                      onPantallaCompleta:
+                          nocturno ? () => _alternarPantallaCompleta() : null,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+                if (estilo.esExperimental && _pantallaCompleta)
+                  Positioned.fill(
+                    child: PantallaCompletaNowPlaying(
+                      player: widget.player,
+                      likes: widget.likes,
+                      home: widget.home,
+                      letrasService: _letras,
+                      contextoTitulo: contextoActual.titulo,
+                      onAbrirContexto: contextoActual.onTap == null
+                          ? null
+                          : () {
+                              _alternarPantallaCompleta(false);
+                              contextoActual.onTap!();
+                            },
+                      onAbrirArtista: (a) {
+                        _alternarPantallaCompleta(false);
+                        _abrirArtista(a);
+                      },
+                      onAbrirAlbumDePista: (t) {
+                        _alternarPantallaCompleta(false);
+                        unawaited(_abrirAlbumDePista(t));
+                      },
+                      onCerrar: () => _alternarPantallaCompleta(false),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
+      ),
     );
+  }
+
+  void _alternarPanelDerecho(bool enColumna) {
+    if (_colaAbierta) {
+      setState(() {
+        _colaAbierta = false;
+        _sidebarDerechoExpandido = false;
+        if (!enColumna) _sidebarDerechoAbiertoEnEstrecho = true;
+      });
+      if (enColumna && widget.settings.sidebarDerechoPlegado) {
+        unawaited(widget.settings.setSidebarDerechoPlegado(false));
+      }
+      return;
+    }
+    if (_sidebarDerechoExpandido) {
+      setState(() => _sidebarDerechoExpandido = false);
+      return;
+    }
+    if (enColumna) {
+      unawaited(
+        widget.settings.setSidebarDerechoPlegado(
+          !widget.settings.sidebarDerechoPlegado,
+        ),
+      );
+    } else {
+      setState(
+        () => _sidebarDerechoAbiertoEnEstrecho =
+            !_sidebarDerechoAbiertoEnEstrecho,
+      );
+    }
   }
 
   Duration _duracionPanel(BuildContext context) =>
@@ -842,6 +1098,74 @@ class _AppShellState extends State<AppShell> {
   });
 
   void _cerrarLetra() => setState(() => _letraAbierta = false);
+
+  void _alternarPantallaCompleta([bool? forzar]) {
+    if (!EstiloNeoFy.de(context).esExperimental && (forzar ?? true)) return;
+    final nuevo = forzar ?? !_pantallaCompleta;
+    if (nuevo == _pantallaCompleta) return;
+    setState(() => _pantallaCompleta = nuevo);
+    if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(windowManager.setFullScreen(nuevo).catchError((_) {}));
+    }
+  }
+
+  Future<void> _soltarPistaEnPlaylist(Track pista, Playlist playlist) async {
+    if (pista.uri.isEmpty) return;
+    try {
+      await widget.api.addToPlaylist(playlist.id, [pista.uri]);
+      if (!mounted) return;
+      setState(() {
+        final idx = _playlists.indexWhere((p) => p.id == playlist.id);
+        if (idx >= 0) {
+          final pl = _playlists[idx];
+          _playlists[idx] = Playlist(
+            id: pl.id,
+            uri: pl.uri,
+            name: pl.name,
+            owner: pl.owner,
+            ownerId: pl.ownerId,
+            art: pl.art,
+            trackCount: pl.trackCount + 1,
+          );
+          if (_selected?.id == pl.id) {
+            _selected = _playlists[idx];
+          }
+        }
+      });
+      _avisar('Añadida «${pista.name}» a «${playlist.name}»');
+    } catch (e) {
+      _avisar('No se pudo añadir: $e');
+    }
+  }
+
+  Future<void> _soltarPistaEnMeGusta(Track pista) async {
+    if (pista.uri.isEmpty || pista.isEpisode) return;
+    try {
+      if (widget.likes.isSaved(pista.uri) == true) {
+        _avisar('«${pista.name}» ya está en Canciones que te gustan');
+        return;
+      }
+      await widget.likes.toggle(pista.uri, pista: pista);
+      if (mounted) {
+        _avisar('Añadida «${pista.name}» a Canciones que te gustan');
+      }
+    } catch (e) {
+      _avisar('No se pudo guardar: $e');
+    }
+  }
+
+  Future<void> _moverPlaylistACarpeta(Playlist pl, Carpeta? carpeta) async {
+    await widget.carpetas.moverPlaylist(pl.id, carpeta?.id);
+    if (!mounted) return;
+    if (carpeta != null && _carpetasPlegadas.contains(carpeta.id)) {
+      setState(() => _carpetasPlegadas.remove(carpeta.id));
+    }
+    _avisar(
+      carpeta == null
+          ? '«${pl.name}» sacada de la carpeta'
+          : '«${pl.name}» movida a «${carpeta.nombre}»',
+    );
+  }
 
   ({String titulo, VoidCallback? onTap}) _contextoActual(
     String? playingContextUri,
@@ -974,6 +1298,10 @@ class _AppShellState extends State<AppShell> {
             setState(() => _sidebarDerechoExpandido = false);
             _abrirAlbum(a);
           },
+          onAbrirAlbumDePista: (p) {
+            setState(() => _sidebarDerechoExpandido = false);
+            _abrirAlbumDePista(p);
+          },
         );
       },
     );
@@ -1049,13 +1377,46 @@ class _AppShellState extends State<AppShell> {
                         hintText: 'Buscar música y pódcasts',
                         isDense: true,
                         prefixIcon: const Icon(Icons.search),
-                        suffixIcon: value.text.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: 'Borrar búsqueda',
-                                onPressed: _busqueda.clear,
-                                icon: const Icon(Icons.clear),
-                              ),
+                        suffixIcon: EstiloNeoFy.de(context).esExperimental
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (value.text.isNotEmpty)
+                                    IconButton(
+                                      tooltip: 'Borrar búsqueda',
+                                      onPressed: _busqueda.clear,
+                                      icon: const Icon(Icons.clear),
+                                    ),
+                                  Container(
+                                    width: 1,
+                                    height: 18,
+                                    color: colores.outlineVariant,
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Explorar',
+                                    isSelected: _view == _View.search &&
+                                        value.text.isEmpty &&
+                                        !_letraAbierta,
+                                    onPressed: () {
+                                      _busqueda.clear();
+                                      if (_letraAbierta) _cerrarLetra();
+                                      _navegar(_View.search);
+                                    },
+                                    icon: const Icon(Icons.explore_outlined),
+                                    selectedIcon: Icon(
+                                      Icons.explore,
+                                      color: colores.primary,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : (value.text.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Borrar búsqueda',
+                                    onPressed: _busqueda.clear,
+                                    icon: const Icon(Icons.clear),
+                                  )),
                         filled: true,
                         fillColor: colores.surfaceContainerHigh,
                         border: OutlineInputBorder(
@@ -1171,6 +1532,19 @@ class _AppShellState extends State<AppShell> {
               onPressed: () => _navegar(_View.settings),
               child: const T('Ajustes'),
             ),
+            if (EstiloNeoFy.de(context).esExperimental)
+              MenuItemButton(
+                style: estiloOpcion,
+                leadingIcon: const Icon(Icons.keyboard_outlined, size: 19),
+                trailingIcon: Text(
+                  'Ctrl+/',
+                  style: tema.textTheme.labelSmall?.copyWith(
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+                onPressed: () => unawaited(mostrarDialogoAtajos(context)),
+                child: const T('Atajos de teclado'),
+              ),
             const Divider(height: 10, indent: 10, endIndent: 10),
             MenuItemButton(
               style: estiloOpcion,
@@ -1308,6 +1682,9 @@ class _AppShellState extends State<AppShell> {
           likes: widget.likes,
           onReauth: widget.onReauth,
           onAbrirArtista: _abrirArtista,
+          onAbrirAlbum: _abrirAlbum,
+          onAbrirAlbumDePista: _abrirAlbumDePista,
+          onAbrirPodcasts: () => _navegar(_View.podcasts),
         );
       case _View.search:
       case _View.podcasts:
@@ -1321,6 +1698,7 @@ class _AppShellState extends State<AppShell> {
           favoritos: widget.favoritos,
           sidecar: widget.sidecar,
           localeEfectivo: widget.settings.localeEfectivo,
+          settings: widget.settings,
           autofocus: !nocturno,
           busquedaGlobal: nocturno ? _busqueda : null,
           filtroInicial: _view == _View.podcasts ? SearchFilter.podcasts : null,
@@ -1328,13 +1706,24 @@ class _AppShellState extends State<AppShell> {
               _navegar(_View.podcast, podcast: podcast),
           onAbrirPlaylist: (pl) => _navegar(_View.playlist, playlist: pl),
           onAbrirArtista: _abrirArtista,
+          onAbrirAlbum: _abrirAlbum,
+          onAbrirAlbumDePista: _abrirAlbumDePista,
           onCambioSeguimiento: _alCambiarSeguimiento,
         );
       case _View.queue:
+        final ctx = _contextoActual(
+          widget.player.contextUri,
+          widget.player.state.track,
+        );
         return QueueScreen(
           api: widget.api,
           player: widget.player,
           likes: widget.likes,
+          home: widget.home,
+          playlists: _playlists,
+          contextoTitulo: ctx.titulo,
+          onAbrirArtista: _abrirArtista,
+          onAbrirAlbumDePista: _abrirAlbumDePista,
         );
       case _View.podcast:
         final podcast = _podcast;
@@ -1353,6 +1742,8 @@ class _AppShellState extends State<AppShell> {
           playlists: _playlists,
           likes: widget.likes,
           onReauth: widget.onReauth,
+          onAbrirArtista: _abrirArtista,
+          onAbrirAlbumDePista: _abrirAlbumDePista,
         );
       case _View.playlist:
         final pl = _selected;
@@ -1366,6 +1757,8 @@ class _AppShellState extends State<AppShell> {
           likes: widget.likes,
           followed: widget.followed,
           onCambioSeguimiento: _alCambiarSeguimiento,
+          onAbrirArtista: _abrirArtista,
+          onAbrirAlbumDePista: _abrirAlbumDePista,
         );
       case _View.artist:
         final a = _artista;
@@ -1379,6 +1772,7 @@ class _AppShellState extends State<AppShell> {
           artist: a,
           sidecar: widget.sidecar,
           onAbrirAlbum: (a) => _abrirAlbum(a, desdeArtista: _artista),
+          onAbrirAlbumDePista: _abrirAlbumDePista,
           onAbrirPlaylist: (pl) => _navegar(_View.playlist, playlist: pl),
           onAbrirArtista: _abrirArtista,
         );
@@ -1454,6 +1848,40 @@ class _AppShellState extends State<AppShell> {
 
   void _abrirAlbum(Album a, {Artist? desdeArtista}) {
     _navegar(_View.album, album: a, albumOrigin: desdeArtista);
+  }
+
+  Future<void> _abrirAlbumDePista(Track track) async {
+    if (!track.uri.startsWith('spotify:track:')) return;
+    final ctxActual = widget.player.state.contextUri;
+    if (ctxActual != null && ctxActual.startsWith('spotify:album:')) {
+      _abrirAlbum(
+        Album(
+          id: idDeSpotify(ctxActual),
+          uri: ctxActual,
+          name: track.album.isNotEmpty ? track.album : 'Álbum',
+          artists: track.artists,
+          listaDeArtistas: track.listaDeArtistas,
+          art: track.artMedium ?? track.artSmall,
+        ),
+      );
+      return;
+    }
+    try {
+      final ctx = await widget.api.contextoDePista(track.uri);
+      if (!mounted || ctx == null) return;
+      _abrirAlbum(
+        Album(
+          id: idDeSpotify(ctx.album),
+          uri: ctx.album,
+          name: track.album.isNotEmpty ? track.album : 'Álbum',
+          artists: track.artists,
+          listaDeArtistas: track.listaDeArtistas,
+          art: track.artMedium ?? track.artSmall,
+        ),
+      );
+    } catch (e) {
+      _avisar('No se pudo abrir el álbum: $e');
+    }
   }
 }
 
@@ -1821,7 +2249,19 @@ class _Sidebar extends StatelessWidget {
     required this.onReintentarArtistas,
     required this.artistasExpanded,
     required this.artistaSeleccionado,
+    required this.albumesBiblioteca,
+    required this.cargandoAlbumes,
+    required this.albumSeleccionado,
+    required this.filtroBiblioteca,
+    required this.busquedaBibliotecaAbierta,
+    required this.busquedaBibliotecaCtrl,
+    required this.onCambiarFiltroBiblioteca,
+    required this.onLimpiarFiltroBiblioteca,
+    required this.onToggleBusquedaBiblioteca,
+    required this.onSelectAlbum,
+    required this.likes,
     required this.playingContextUri,
+    required this.isPlaying,
     required this.player,
     required this.plegado,
     required this.anchoExpandidoPersonalizado,
@@ -1845,6 +2285,9 @@ class _Sidebar extends StatelessWidget {
     required this.updater,
     required this.onSalirParaActualizar,
     required this.onReiniciarAudio,
+    this.onSoltarPistaEnPlaylist,
+    this.onSoltarPistaEnMeGusta,
+    this.onMoverPlaylistACarpeta,
   });
 
   static const double anchoExpandido = 244;
@@ -1867,7 +2310,19 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onReintentarArtistas;
   final bool artistasExpanded;
   final Artist? artistaSeleccionado;
+  final List<Album> albumesBiblioteca;
+  final bool cargandoAlbumes;
+  final Album? albumSeleccionado;
+  final String filtroBiblioteca;
+  final bool busquedaBibliotecaAbierta;
+  final TextEditingController busquedaBibliotecaCtrl;
+  final ValueChanged<String> onCambiarFiltroBiblioteca;
+  final VoidCallback onLimpiarFiltroBiblioteca;
+  final VoidCallback onToggleBusquedaBiblioteca;
+  final void Function(Album) onSelectAlbum;
+  final LikedStore likes;
   final String? playingContextUri;
+  final bool isPlaying;
   final PlayerController player;
   final bool plegado;
   final double anchoExpandidoPersonalizado;
@@ -1891,6 +2346,11 @@ class _Sidebar extends StatelessWidget {
   final Updater updater;
   final Future<void> Function() onSalirParaActualizar;
   final Future<void> Function() onReiniciarAudio;
+  final Future<void> Function(Track pista, Playlist playlist)?
+  onSoltarPistaEnPlaylist;
+  final Future<void> Function(Track pista)? onSoltarPistaEnMeGusta;
+  final Future<void> Function(Playlist playlist, Carpeta? carpeta)?
+  onMoverPlaylistACarpeta;
 
 
   Playlist? get _playing {
@@ -1917,58 +2377,144 @@ class _Sidebar extends StatelessWidget {
   Widget _cabeceraBiblioteca(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
-    return SizedBox(
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final contenido = SizedBox(
       height: 60,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14),
         child: LayoutBuilder(
-          builder: (context, espacio) => Row(
-            children: [
-              Semantics(
-                expanded: !plegado,
-                child: IconButton.filledTonal(
-                  tooltip: plegado
-                      ? 'Expandir barra lateral'
-                      : 'Contraer barra lateral',
-                  onPressed: onTogglePlegado,
-                  icon: Icon(
-                    plegado
-                        ? Icons.last_page_rounded
-                        : Icons.first_page_rounded,
-                    size: 22,
-                  ),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size.square(44),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: EdgeInsets.zero,
-                    backgroundColor: colores.surfaceContainerHigh,
-                    foregroundColor: colores.onSurface,
-                    shape: RoundedRectangleBorder(
-                      side: BorderSide(color: colores.outlineVariant),
-                      borderRadius: BorderRadius.circular(10),
+          builder: (context, espacio) {
+            final opacidadTexto = ((espacio.maxWidth - 44) / 80).clamp(0.0, 1.0);
+            final mostrarCrear = experimental && espacio.maxWidth >= 170;
+            final mostrarTextoCrear = espacio.maxWidth >= 205;
+            return Row(
+              children: [
+                Semantics(
+                  expanded: !plegado,
+                  child: IconButton.filledTonal(
+                    tooltip: plegado
+                        ? 'Expandir barra lateral'
+                        : 'Contraer barra lateral',
+                    onPressed: onTogglePlegado,
+                    icon: Icon(
+                      plegado
+                          ? Icons.last_page_rounded
+                          : Icons.first_page_rounded,
+                      size: 22,
                     ),
-                  ),
-                ),
-              ),
-              if (espacio.maxWidth > 44) ...[
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 12),
-                    child: Opacity(
-                      opacity: ((espacio.maxWidth - 44) / 80).clamp(0.0, 1.0),
-                      child: T(
-                        'Biblioteca',
-                        maxLines: 1,
-                        overflow: TextOverflow.clip,
-                        style: tema.textTheme.titleMedium,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(44),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: EdgeInsets.zero,
+                      backgroundColor: colores.surfaceContainerHigh,
+                      foregroundColor: colores.onSurface,
+                      shape: RoundedRectangleBorder(
+                        side: BorderSide(color: colores.outlineVariant),
+                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
                   ),
                 ),
+                if (espacio.maxWidth > 44) ...[
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 12),
+                      child: Opacity(
+                        opacity: opacidadTexto,
+                        child: T(
+                          'Biblioteca',
+                          maxLines: 1,
+                          overflow: TextOverflow.clip,
+                          style: tema.textTheme.titleMedium,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (mostrarCrear)
+                  Opacity(
+                    opacity: ((espacio.maxWidth - 170) / 36).clamp(0.0, 1.0),
+                    child: Tooltip(
+                      message: 'Crear playlist o carpeta',
+                      child: PopupMenuButton<String>(
+                        tooltip: '',
+                        padding: EdgeInsets.zero,
+                        onSelected: (opcion) {
+                          if (opcion == 'playlist') {
+                            unawaited(onCreatePlaylist());
+                          } else if (opcion == 'carpeta') {
+                            unawaited(onCreateCarpeta());
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          const PopupMenuItem(
+                            value: 'playlist',
+                            child: Row(
+                              children: [
+                                Icon(Icons.playlist_add, size: 18),
+                                SizedBox(width: 10),
+                                T('Nueva playlist'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'carpeta',
+                            child: Row(
+                              children: [
+                                Icon(Icons.create_new_folder_outlined, size: 18),
+                                SizedBox(width: 10),
+                                T('Nueva carpeta'),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: Container(
+                          height: 32,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: mostrarTextoCrear ? 10 : 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colores.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: colores.outlineVariant.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add, size: 18, color: colores.onSurface),
+                              if (mostrarTextoCrear) ...[
+                                const SizedBox(width: 4),
+                                T(
+                                  'Crear',
+                                  style: tema.textTheme.labelMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
-            ],
-          ),
+            );
+          },
         ),
+      ),
+    );
+    if (!experimental) return contenido;
+    return DragTarget<Playlist>(
+      onWillAcceptWithDetails: (d) =>
+          carpetas.any((c) => c.playlistIds.contains(d.data.id)),
+      onAcceptWithDetails: (d) =>
+          unawaited(onMoverPlaylistACarpeta?.call(d.data, null)),
+      builder: (context, candidatos, _) => _envolverDropVisual(
+        context: context,
+        activo: candidatos.isNotEmpty,
+        child: contenido,
       ),
     );
   }
@@ -2010,7 +2556,9 @@ class _Sidebar extends StatelessWidget {
 
   Widget _contenidoExpandido(BuildContext context) {
     final theme = Theme.of(context);
-    final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
+    final estilo = EstiloNeoFy.de(context);
+    final nocturno = estilo.usaInterfazNocturna;
+    final experimental = estilo.esExperimental;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2060,47 +2608,45 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
           ),
-        if (!nocturno) ...[
+        if (!experimental) ...[
+          if (!nocturno) ...[
+            _NavTile(
+              icon: Icons.home,
+              label: 'Inicio',
+              selected: view == _View.home,
+              onTap: () => onSelectView(_View.home),
+            ),
+            _NavTile(
+              icon: Icons.search,
+              label: 'Buscar',
+              selected: view == _View.search,
+              onTap: () => onSelectView(_View.search),
+            ),
+          ],
           _NavTile(
-            icon: Icons.home,
-            label: 'Inicio',
-            selected: view == _View.home,
-            onTap: () => onSelectView(_View.home),
+            icon: Icons.favorite,
+            label: 'Canciones que te gustan',
+            selected: view == _View.liked,
+            onTap: () => onSelectView(_View.liked),
           ),
-          _NavTile(
-            icon: Icons.search,
-            label: 'Buscar',
-            selected: view == _View.search,
-            onTap: () => onSelectView(_View.search),
-          ),
-        ],
-        _NavTile(
-          icon: Icons.favorite,
-          label: 'Canciones que te gustan',
-          selected: view == _View.liked,
-          onTap: () => onSelectView(_View.liked),
-        ),
-        if (nocturno)
-          _NavTile(
-            icon: Icons.podcasts_outlined,
-            label: 'Pódcasts',
-            selected: view == _View.podcasts || view == _View.podcast,
-            onTap: () => onSelectView(_View.podcasts),
-          ),
-        if (!nocturno)
-          _NavTile(
-            icon: Icons.queue_music,
-            label: 'Cola',
-            selected: view == _View.queue,
-            onTap: () => onSelectView(_View.queue),
-          ),
-        const SizedBox(height: 8),
-        // Un único hijo flexible en todo el Column. Antes había dos
-        // hermanos flex (artistas y playlists) y el reparto los partía a
-        // medias: el de artistas, al ser `loose`, devolvía la mitad que no
-        // usaba y ese sobrante no lo recuperaba nadie. Ese era el hueco que
-        // dejaba Ajustes y Salir colgando a media altura.
-        Expanded(child: _zonaDeListas(context)),
+          if (nocturno)
+            _NavTile(
+              icon: Icons.podcasts_outlined,
+              label: 'Pódcasts',
+              selected: view == _View.podcasts || view == _View.podcast,
+              onTap: () => onSelectView(_View.podcasts),
+            ),
+          if (!nocturno)
+            _NavTile(
+              icon: Icons.queue_music,
+              label: 'Cola',
+              selected: view == _View.queue,
+              onTap: () => onSelectView(_View.queue),
+            ),
+          const SizedBox(height: 8),
+          Expanded(child: _zonaDeListas(context)),
+        ] else
+          Expanded(child: _zonaBibliotecaUnificada(context)),
         if (!nocturno) ...[
           const SizedBox(height: 4),
           Divider(
@@ -2127,6 +2673,844 @@ class _Sidebar extends StatelessWidget {
         const SizedBox(height: 8),
       ],
     );
+  }
+
+  void _reproducirLiked() {
+    final uid = player.currentUserId;
+    if (playingContextUri?.contains(':collection') == true) {
+      unawaited(player.togglePlay());
+    } else if (uid != null && uid.isNotEmpty) {
+      unawaited(player.playContext(SpotifyApi.likedContextUri(uid)));
+    } else if (likes.biblioteca.isNotEmpty) {
+      unawaited(
+        player.playLista([for (final t in likes.biblioteca.take(100)) t.uri]),
+      );
+    } else {
+      onSelectView(_View.liked);
+    }
+  }
+
+  Widget _zonaBibliotecaUnificada(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final orden = settings.bibliotecaOrden;
+    final vista = settings.bibliotecaVista;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (filtroBiblioteca != 'todos')
+                Tooltip(
+                  message: 'Mostrar todo',
+                  child: InkWell(
+                    onTap: onLimpiarFiltroBiblioteca,
+                    customBorder: const CircleBorder(),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colores.surfaceContainerHigh,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox.square(
+                        dimension: 26,
+                        child: Icon(Icons.close, size: 14),
+                      ),
+                    ),
+                  ),
+                ),
+              _ChipFiltroBiblioteca(
+                etiqueta: 'Playlists',
+                activo: filtroBiblioteca == 'playlists',
+                onTap: () => onCambiarFiltroBiblioteca('playlists'),
+              ),
+              _ChipFiltroBiblioteca(
+                etiqueta: 'Artistas',
+                activo: filtroBiblioteca == 'artistas',
+                onTap: () => onCambiarFiltroBiblioteca('artistas'),
+              ),
+              _ChipFiltroBiblioteca(
+                etiqueta: 'Álbumes',
+                activo: filtroBiblioteca == 'albumes',
+                onTap: () => onCambiarFiltroBiblioteca('albumes'),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+          child: Row(
+            children: [
+              if (busquedaBibliotecaAbierta)
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: TextField(
+                      controller: busquedaBibliotecaCtrl,
+                      autofocus: true,
+                      style: tema.textTheme.bodySmall,
+                      decoration: InputDecoration(
+                        hintText: 'Buscar en Tu Biblioteca',
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                        prefixIcon: const Icon(Icons.search, size: 16),
+                        suffixIcon: IconButton(
+                          tooltip: 'Cerrar búsqueda de biblioteca',
+                          iconSize: 15,
+                          padding: EdgeInsets.zero,
+                          onPressed: onToggleBusquedaBiblioteca,
+                          icon: const Icon(Icons.close),
+                        ),
+                        filled: true,
+                        fillColor: colores.surfaceContainerHigh,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else ...[
+                IconButton(
+                  tooltip: 'Buscar en Tu Biblioteca',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                  onPressed: onToggleBusquedaBiblioteca,
+                  icon: const Icon(Icons.search),
+                ),
+                const Spacer(),
+              ],
+              const SizedBox(width: 6),
+              PopupMenuButton<String>(
+                tooltip: 'Orden y vista',
+                padding: EdgeInsets.zero,
+                onSelected: (v) {
+                  if (v.startsWith('orden:')) {
+                    unawaited(settings.setBibliotecaOrden(v.substring(6)));
+                  } else if (v.startsWith('vista:')) {
+                    unawaited(settings.setBibliotecaVista(v.substring(6)));
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    enabled: false,
+                    height: 26,
+                    child: T(
+                      'Ordenar por',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  _itemMenuBib('orden:recientes', 'Recientes', orden == 'recientes'),
+                  _itemMenuBib('orden:alfabetico', 'Alfabético', orden == 'alfabetico'),
+                  _itemMenuBib('orden:creador', 'Creador', orden == 'creador'),
+                  const PopupMenuDivider(height: 8),
+                  const PopupMenuItem(
+                    enabled: false,
+                    height: 26,
+                    child: T(
+                      'Ver como',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  _itemMenuBib('vista:lista', 'Lista', vista == 'lista'),
+                  _itemMenuBib('vista:compacta', 'Compacta', vista == 'compacta'),
+                  _itemMenuBib('vista:cuadricula', 'Cuadrícula', vista == 'cuadricula'),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!busquedaBibliotecaAbierta) ...[
+                        T(
+                          switch (orden) {
+                            'alfabetico' => 'Alfabético',
+                            'creador' => 'Creador',
+                            _ => 'Recientes',
+                          },
+                          style: tema.textTheme.labelSmall?.copyWith(
+                            color: colores.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Icon(Icons.sort, size: 17, color: colores.onSurfaceVariant),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: busquedaBibliotecaCtrl,
+            builder: (context, valor, _) {
+              final q = valor.text.trim().toLowerCase();
+              final entradas = _construirEntradasBiblioteca(
+                q: q,
+                orden: orden,
+                vista: vista,
+              );
+              if (entradas.isEmpty) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: T(
+                      filtroBiblioteca == 'albumes' && cargandoAlbumes
+                          ? 'Cargando álbumes…'
+                          : q.isNotEmpty
+                          ? 'Sin resultados en Tu Biblioteca.'
+                          : 'No hay elementos en esta sección.',
+                      textAlign: TextAlign.center,
+                      style: tema.textTheme.bodySmall?.copyWith(
+                        color: colores.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (vista == 'cuadricula') {
+                return LayoutBuilder(
+                  builder: (context, c) => GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: c.maxWidth >= 300 ? 3 : 2,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 0.76,
+                    ),
+                    itemCount: entradas.length,
+                    itemBuilder: (context, i) => _tarjetaCuadriculaBib(
+                      context,
+                      entradas[i],
+                    ),
+                  ),
+                );
+              }
+              return ListView.builder(
+                key: const PageStorageKey('biblioteca-unificada'),
+                controller: scroll,
+                addAutomaticKeepAlives: false,
+                itemCount: entradas.length + (loading ? 1 : 0),
+                itemBuilder: (context, i) {
+                  if (i >= entradas.length) {
+                    return const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    );
+                  }
+                  final e = entradas[i];
+                  if (vista == 'compacta') {
+                    return _filaCompactaBib(context, e);
+                  }
+                  return _filaListaBib(context, e);
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  PopupMenuItem<String> _itemMenuBib(String valor, String etiqueta, bool activo) {
+    return PopupMenuItem<String>(
+      value: valor,
+      height: 36,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 20,
+            child: activo ? const Icon(Icons.check, size: 16) : null,
+          ),
+          T(etiqueta),
+        ],
+      ),
+    );
+  }
+
+  List<_EntradaBib> _construirEntradasBiblioteca({
+    required String q,
+    required String orden,
+    required String vista,
+  }) {
+    final incluirPlaylists =
+        filtroBiblioteca == 'todos' || filtroBiblioteca == 'playlists';
+    final incluirArtistas =
+        filtroBiblioteca == 'todos' || filtroBiblioteca == 'artistas';
+    final incluirAlbumes =
+        filtroBiblioteca == 'todos' || filtroBiblioteca == 'albumes';
+
+    bool coincide(String texto, [String extra = '']) =>
+        q.isEmpty ||
+        texto.toLowerCase().contains(q) ||
+        extra.toLowerCase().contains(q);
+
+    final fijadas = <_EntradaBib>[];
+    final normales = <_EntradaBib>[];
+    final porId = {for (final pl in playlists) pl.id: pl};
+    final enCarpeta = <String>{for (final c in carpetas) ...c.playlistIds};
+    final usarCarpetas =
+        incluirPlaylists &&
+        filtroBiblioteca == 'todos' &&
+        orden == 'recientes' &&
+        q.isEmpty &&
+        vista != 'cuadricula';
+
+    if (incluirPlaylists && coincide('Canciones que te gustan', 'playlist')) {
+      const entrada = _BibLiked();
+      if (settings.estaFijadoEnBiblioteca('neofy:liked')) {
+        fijadas.add(entrada);
+      } else {
+        normales.add(entrada);
+      }
+    }
+
+    if (incluirPlaylists) {
+      if (usarCarpetas) {
+        for (final c in carpetas) {
+          var cargadas = 0;
+          for (final id in c.playlistIds) {
+            if (porId.containsKey(id)) cargadas++;
+          }
+          normales.add(_BibCarpeta(c, cargadas: cargadas));
+          if (!carpetasPlegadas.contains(c.id)) {
+            for (final id in c.playlistIds) {
+              final pl = porId[id];
+              if (pl == null) continue;
+              final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
+              if (pin) {
+                fijadas.add(_BibPlaylist(pl, fijada: true));
+              } else {
+                normales.add(_BibPlaylist(pl, indentada: true));
+              }
+            }
+          }
+        }
+        for (final pl in playlists) {
+          if (enCarpeta.contains(pl.id)) continue;
+          final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
+          final entry = _BibPlaylist(pl, fijada: pin);
+          (pin ? fijadas : normales).add(entry);
+        }
+      } else {
+        for (final pl in playlists) {
+          if (!coincide(pl.name, pl.owner)) continue;
+          final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
+          final entry = _BibPlaylist(pl, fijada: pin);
+          (pin ? fijadas : normales).add(entry);
+        }
+      }
+    }
+
+    if (incluirArtistas) {
+      for (final a in artistasFavoritos) {
+        if (!coincide(a.name, 'artista')) continue;
+        final pin = settings.estaFijadoEnBiblioteca('artist:${a.id}');
+        final entry = _BibArtista(a, fijada: pin);
+        (pin ? fijadas : normales).add(entry);
+      }
+    }
+
+    if (incluirAlbumes) {
+      for (final al in albumesBiblioteca) {
+        if (!coincide(al.name, al.artists)) continue;
+        final pin = settings.estaFijadoEnBiblioteca('album:${al.id}');
+        final entry = _BibAlbum(al, fijada: pin);
+        (pin ? fijadas : normales).add(entry);
+      }
+    }
+
+    if (orden == 'alfabetico') {
+      normales.sort((a, b) => a.titulo.toLowerCase().compareTo(b.titulo.toLowerCase()));
+    } else if (orden == 'creador') {
+      normales.sort((a, b) {
+        final cmp = a.creador.toLowerCase().compareTo(b.creador.toLowerCase());
+        if (cmp != 0) return cmp;
+        return a.titulo.toLowerCase().compareTo(b.titulo.toLowerCase());
+      });
+    }
+
+    return [...fijadas, ...normales];
+  }
+
+  Widget _envolverDropVisual({
+    required BuildContext context,
+    required bool activo,
+    required Widget child,
+  }) {
+    if (!activo) return child;
+    final estilo = EstiloNeoFy.de(context);
+    final colores = Theme.of(context).colorScheme;
+    return Material(
+      color: colores.primary.withValues(alpha: 0.14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(estilo.radio),
+        side: BorderSide(color: colores.primary, width: 1.5),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
+
+  Widget _pillArrastre(
+    BuildContext context, {
+    required IconData icono,
+    required String titulo,
+  }) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colores.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: colores.outlineVariant.withValues(alpha: 0.7),
+          ),
+          boxShadow: modoRendimiento.value
+              ? null
+              : const [
+                  BoxShadow(
+                    color: Color(0x55000000),
+                    blurRadius: 12,
+                    offset: Offset(0, 4),
+                  ),
+                ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icono, size: 16, color: colores.primary),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 200),
+                child: Text(
+                  titulo,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tema.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colores.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _conDragYDropPlaylist(
+    BuildContext context, {
+    required Playlist playlist,
+    required Widget child,
+  }) {
+    if (!EstiloNeoFy.de(context).esExperimental) return child;
+    final conDropPista = DragTarget<Track>(
+      onWillAcceptWithDetails: (d) => d.data.uri.isNotEmpty,
+      onAcceptWithDetails: (d) =>
+          unawaited(onSoltarPistaEnPlaylist?.call(d.data, playlist)),
+      builder: (context, candidatos, _) => _envolverDropVisual(
+        context: context,
+        activo: candidatos.isNotEmpty,
+        child: child,
+      ),
+    );
+    return Draggable<Playlist>(
+      data: playlist,
+      maxSimultaneousDrags: 1,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: _pillArrastre(
+        context,
+        icono: Icons.queue_music_rounded,
+        titulo: playlist.name,
+      ),
+      childWhenDragging: modoRendimiento.value
+          ? conDropPista
+          : Opacity(opacity: 0.45, child: conDropPista),
+      child: conDropPista,
+    );
+  }
+
+  Widget _conDropDePistaEnMeGusta(
+    BuildContext context, {
+    required Widget child,
+  }) {
+    if (!EstiloNeoFy.de(context).esExperimental) return child;
+    return DragTarget<Track>(
+      onWillAcceptWithDetails: (d) =>
+          !d.data.isEpisode && d.data.uri.isNotEmpty,
+      onAcceptWithDetails: (d) =>
+          unawaited(onSoltarPistaEnMeGusta?.call(d.data)),
+      builder: (context, candidatos, _) => _envolverDropVisual(
+        context: context,
+        activo: candidatos.isNotEmpty,
+        child: child,
+      ),
+    );
+  }
+
+  Widget _conDropDePlaylistEnCarpeta(
+    BuildContext context, {
+    required Carpeta carpeta,
+    required Widget child,
+  }) {
+    if (!EstiloNeoFy.de(context).esExperimental) return child;
+    return DragTarget<Playlist>(
+      onWillAcceptWithDetails: (d) => !carpeta.playlistIds.contains(d.data.id),
+      onAcceptWithDetails: (d) =>
+          unawaited(onMoverPlaylistACarpeta?.call(d.data, carpeta)),
+      builder: (context, candidatos, _) => _envolverDropVisual(
+        context: context,
+        activo: candidatos.isNotEmpty,
+        child: child,
+      ),
+    );
+  }
+
+  Widget _filaListaBib(BuildContext context, _EntradaBib entrada) {
+    return switch (entrada) {
+      _BibLiked() => _conDropDePistaEnMeGusta(
+          context,
+          child: _LikedLibraryTile(
+            likes: likes,
+            selected: view == _View.liked,
+            playing: playingContextUri?.contains(':collection') == true,
+            isPlaying: isPlaying,
+            fijada: settings.estaFijadoEnBiblioteca('neofy:liked'),
+            onToggleFijar: () =>
+                unawaited(settings.toggleFijadoBiblioteca('neofy:liked')),
+            onTap: () => onSelectView(_View.liked),
+            onPlay: _reproducirLiked,
+          ),
+        ),
+      _BibCarpeta(:final carpeta, :final cargadas) =>
+        _conDropDePlaylistEnCarpeta(
+          context,
+          carpeta: carpeta,
+          child: _CarpetaTile(
+            carpeta: carpeta,
+            cargadas: cargadas,
+            plegada: carpetasPlegadas.contains(carpeta.id),
+            onTap: () => onToggleCarpeta(carpeta.id),
+            onRenombrar: () => onRenombrarCarpeta(carpeta),
+            onBorrar: () => onBorrarCarpeta(carpeta),
+          ),
+        ),
+      _BibPlaylist(:final playlist, :final indentada, :final fijada) =>
+        _conDragYDropPlaylist(
+          context,
+          playlist: playlist,
+          child: _PlaylistTile(
+            playlist: playlist,
+            selected: view == _View.playlist && selected?.id == playlist.id,
+            playing: playlist.uri == playingContextUri,
+            isPlaying: isPlaying,
+            hayCarpetas: carpetas.isNotEmpty,
+            indentada: indentada,
+            fijada: fijada,
+            onToggleFijar: () => unawaited(
+              settings.toggleFijadoBiblioteca('playlist:${playlist.id}'),
+            ),
+            onTap: () => onSelectPlaylist(playlist),
+            onPlay: () {
+              if (playlist.uri == playingContextUri) {
+                unawaited(player.togglePlay());
+              } else {
+                unawaited(player.playContext(playlist.uri));
+              }
+            },
+            onDelete: () => onDeletePlaylist(playlist),
+            onMover: () => onMoverPlaylist(playlist),
+          ),
+        ),
+      _BibArtista(:final artista, :final fijada) => _ArtistaBibliotecaTile(
+          artista: artista,
+          selected: view == _View.artist && artistaSeleccionado?.id == artista.id,
+          fijado: fijada,
+          onTap: () => onSelectArtista(artista),
+          onToggleFijar: () => unawaited(
+            settings.toggleFijadoBiblioteca('artist:${artista.id}'),
+          ),
+        ),
+      _BibAlbum(:final album, :final fijada) => _AlbumBibliotecaTile(
+          album: album,
+          selected: view == _View.album && albumSeleccionado?.id == album.id,
+          playing: album.uri.isNotEmpty && album.uri == playingContextUri,
+          isPlaying: isPlaying,
+          fijado: fijada,
+          onTap: () => onSelectAlbum(album),
+          onPlay: album.uri.isNotEmpty
+              ? () {
+                  if (album.uri == playingContextUri) {
+                    unawaited(player.togglePlay());
+                  } else {
+                    unawaited(player.playContext(album.uri));
+                  }
+                }
+              : null,
+          onToggleFijar: () => unawaited(
+            settings.toggleFijadoBiblioteca('album:${album.id}'),
+          ),
+        ),
+    };
+  }
+
+  Widget _filaCompactaBib(BuildContext context, _EntradaBib entrada) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final seleccionado = switch (entrada) {
+      _BibLiked() => view == _View.liked,
+      _BibPlaylist(:final playlist) =>
+        view == _View.playlist && selected?.id == playlist.id,
+      _BibArtista(:final artista) =>
+        view == _View.artist && artistaSeleccionado?.id == artista.id,
+      _BibAlbum(:final album) =>
+        view == _View.album && albumSeleccionado?.id == album.id,
+      _BibCarpeta() => false,
+    };
+    final widgetFila = RegionContextual(
+      opciones: () => _opcionesEntradaBib(context, entrada),
+      child: InkWell(
+        onTap: () => _abrirEntradaBib(entrada),
+        child: Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          color: seleccionado
+              ? colores.secondaryContainer.withValues(alpha: 0.55)
+              : null,
+          child: Row(
+            children: [
+              if (entrada.fijada) ...[
+                Icon(Icons.push_pin, size: 12, color: colores.primary),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  entrada.titulo,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tema.textTheme.bodySmall?.copyWith(
+                    color: seleccionado ? colores.onSecondaryContainer : null,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              T(
+                entrada.tipoCorto,
+                style: tema.textTheme.labelSmall?.copyWith(
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return switch (entrada) {
+      _BibLiked() => _conDropDePistaEnMeGusta(context, child: widgetFila),
+      _BibCarpeta(:final carpeta) =>
+        _conDropDePlaylistEnCarpeta(context, carpeta: carpeta, child: widgetFila),
+      _BibPlaylist(:final playlist) =>
+        _conDragYDropPlaylist(context, playlist: playlist, child: widgetFila),
+      _BibArtista() || _BibAlbum() => widgetFila,
+    };
+  }
+
+  Widget _tarjetaCuadriculaBib(BuildContext context, _EntradaBib entrada) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    Widget caratula;
+    switch (entrada) {
+      case _BibLiked():
+        caratula = DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [colores.primary, colores.tertiary],
+            ),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Center(
+            child: Icon(Icons.favorite_rounded, color: Colors.white, size: 30),
+          ),
+        );
+      case _BibCarpeta():
+        caratula = DecoratedBox(
+          decoration: BoxDecoration(
+            color: colores.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Center(
+            child: Icon(Icons.folder, color: colores.primary, size: 30),
+          ),
+        );
+      case _BibPlaylist(:final playlist):
+        caratula = ArtImage(url: playlist.art, size: 96, radius: 8);
+      case _BibArtista(:final artista):
+        caratula = ArtImage(
+          url: artista.art ?? artista.artGrande,
+          size: 96,
+          radius: 48,
+        );
+      case _BibAlbum(:final album):
+        caratula = ArtImage(url: album.art, size: 96, radius: 8);
+    }
+
+    final widgetTarjeta = RegionContextual(
+      opciones: () => _opcionesEntradaBib(context, entrada),
+      child: InkWell(
+        onTap: () => _abrirEntradaBib(entrada),
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: AspectRatio(aspectRatio: 1, child: caratula)),
+              const SizedBox(height: 6),
+              Text(
+                entrada.titulo,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tema.textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                entrada.subtitulo,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tema.textTheme.labelSmall?.copyWith(
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return switch (entrada) {
+      _BibLiked() => _conDropDePistaEnMeGusta(context, child: widgetTarjeta),
+      _BibCarpeta(:final carpeta) => _conDropDePlaylistEnCarpeta(
+          context,
+          carpeta: carpeta,
+          child: widgetTarjeta,
+        ),
+      _BibPlaylist(:final playlist) =>
+        _conDragYDropPlaylist(context, playlist: playlist, child: widgetTarjeta),
+      _BibArtista() || _BibAlbum() => widgetTarjeta,
+    };
+  }
+
+  void _abrirEntradaBib(_EntradaBib entrada) {
+    switch (entrada) {
+      case _BibLiked():
+        onSelectView(_View.liked);
+      case _BibCarpeta(:final carpeta):
+        onToggleCarpeta(carpeta.id);
+      case _BibPlaylist(:final playlist):
+        onSelectPlaylist(playlist);
+      case _BibArtista(:final artista):
+        onSelectArtista(artista);
+      case _BibAlbum(:final album):
+        onSelectAlbum(album);
+    }
+  }
+
+  List<OpcionEnSitio> _opcionesEntradaBib(
+    BuildContext context,
+    _EntradaBib entrada,
+  ) {
+    return switch (entrada) {
+      _BibLiked() => [
+          OpcionEnSitio(
+            icono: Icons.play_arrow_rounded,
+            texto: 'Reproducir',
+            onTap: _reproducirLiked,
+          ),
+          OpcionEnSitio(
+            icono: settings.estaFijadoEnBiblioteca('neofy:liked')
+                ? Icons.push_pin
+                : Icons.push_pin_outlined,
+            texto: settings.estaFijadoEnBiblioteca('neofy:liked')
+                ? 'Desfijar de Biblioteca'
+                : 'Fijar en Biblioteca',
+            onTap: () =>
+                unawaited(settings.toggleFijadoBiblioteca('neofy:liked')),
+          ),
+        ],
+      _BibCarpeta(:final carpeta) => [
+          OpcionEnSitio(
+            icono: Icons.edit_outlined,
+            texto: 'Renombrar',
+            onTap: () => onRenombrarCarpeta(carpeta),
+          ),
+          OpcionEnSitio(
+            icono: Icons.delete_outline,
+            texto: 'Eliminar carpeta',
+            onTap: () => onBorrarCarpeta(carpeta),
+            destructiva: true,
+          ),
+        ],
+      _BibPlaylist(:final playlist, :final fijada) =>
+        accionesContextualesDePlaylist(
+          context,
+          playlist: playlist,
+          onPlay: () => unawaited(player.playContext(playlist.uri)),
+          onAbrir: () => onSelectPlaylist(playlist),
+          fijada: fijada,
+          onToggleFijar: () => unawaited(
+            settings.toggleFijadoBiblioteca('playlist:${playlist.id}'),
+          ),
+          onMover: carpetas.isNotEmpty ? () => onMoverPlaylist(playlist) : null,
+          onQuitar: () => onDeletePlaylist(playlist),
+        ),
+      _BibArtista(:final artista, :final fijada) =>
+        accionesContextualesDeArtista(
+          context,
+          artist: artista,
+          onAbrir: () => onSelectArtista(artista),
+          fijado: fijada,
+          onToggleFijar: () => unawaited(
+            settings.toggleFijadoBiblioteca('artist:${artista.id}'),
+          ),
+        ),
+      _BibAlbum(:final album, :final fijada) =>
+        accionesContextualesDeAlbum(
+          context,
+          album: album,
+          onPlay: album.uri.isNotEmpty
+              ? () => unawaited(player.playContext(album.uri))
+              : null,
+          onAbrir: () => onSelectAlbum(album),
+          fijado: fijada,
+          onToggleFijar: () => unawaited(
+            settings.toggleFijadoBiblioteca('album:${album.id}'),
+          ),
+        ),
+    };
   }
 
   /// Artistas favoritos y playlists. Los artistas no son flex a propósito:
@@ -2179,6 +3563,7 @@ class _Sidebar extends StatelessWidget {
               onTap: onToggleExpanded,
               onCreatePlaylist: onCreatePlaylist,
               onCreateCarpeta: onCreateCarpeta,
+              mostrarCrear: !EstiloNeoFy.de(context).esExperimental,
             ),
             Expanded(
               child: Plegable(
@@ -2199,8 +3584,16 @@ class _Sidebar extends StatelessWidget {
                         selected: view == _View.playlist &&
                             selected?.id == playing.id,
                         playing: true,
+                        isPlaying: isPlaying,
                         hayCarpetas: carpetas.isNotEmpty,
                         onTap: () => onSelectPlaylist(playing),
+                        onPlay: () {
+                          if (playing.uri == playingContextUri) {
+                            unawaited(player.togglePlay());
+                          } else {
+                            unawaited(player.playContext(playing.uri));
+                          }
+                        },
                         onDelete: () => onDeletePlaylist(playing),
                         onMover: () => onMoverPlaylist(playing),
                       ),
@@ -2272,11 +3665,14 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onSelectView(_View.search),
           ),
         ],
-        _IconoRail(
-          icon: Icons.favorite,
-          label: 'Canciones que te gustan',
-          selected: view == _View.liked,
-          onTap: () => onSelectView(_View.liked),
+        _conDropDePistaEnMeGusta(
+          context,
+          child: _IconoRail(
+            icon: Icons.favorite,
+            label: 'Canciones que te gustan',
+            selected: view == _View.liked,
+            onTap: () => onSelectView(_View.liked),
+          ),
         ),
         if (nocturno)
           _IconoRail(
@@ -2417,9 +3813,17 @@ class _Sidebar extends StatelessWidget {
               playlist: playlist,
               selected: view == _View.playlist && selected?.id == playlist.id,
               playing: playlist.uri == playingContextUri,
+              isPlaying: isPlaying,
               hayCarpetas: carpetas.isNotEmpty,
               indentada: indentada,
               onTap: () => onSelectPlaylist(playlist),
+              onPlay: () {
+                if (playlist.uri == playingContextUri) {
+                  unawaited(player.togglePlay());
+                } else {
+                  unawaited(player.playContext(playlist.uri));
+                }
+              },
               onDelete: () => onDeletePlaylist(playlist),
               onMover: () => onMoverPlaylist(playlist),
             ),
@@ -2705,6 +4109,7 @@ class _SectionHeader extends StatelessWidget {
     required this.onTap,
     required this.onCreatePlaylist,
     required this.onCreateCarpeta,
+    this.mostrarCrear = true,
   });
 
   final String label;
@@ -2712,10 +4117,41 @@ class _SectionHeader extends StatelessWidget {
   final VoidCallback onTap;
   final Future<void> Function() onCreatePlaylist;
   final Future<void> Function() onCreateCarpeta;
+  final bool mostrarCrear;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    Widget cabecera(Widget disparador) => InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: T(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            disparador,
+            GiroConMuelle(
+              abierto: expanded,
+              child: Icon(
+                Icons.expand_less,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mostrarCrear) return cabecera(const SizedBox.shrink());
     return DesplegableEnSitio(
       icono: Icons.add,
       tooltip: 'Nueva playlist o carpeta',
@@ -2733,40 +4169,218 @@ class _SectionHeader extends StatelessWidget {
           onTap: () => unawaited(onCreateCarpeta()),
         ),
       ],
-      constructor: (context, disparador) => InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: T(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+      constructor: (context, disparador) => cabecera(disparador),
+    );
+  }
+}
+
+class _CaratulaConPlayHover extends StatelessWidget {
+  const _CaratulaConPlayHover({
+    required this.child,
+    required this.size,
+    required this.hovered,
+    required this.playing,
+    required this.isPlaying,
+    required this.onPlay,
+  });
+
+  final Widget child;
+  final double size;
+  final bool hovered;
+  final bool playing;
+  final bool isPlaying;
+  final VoidCallback? onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = EstiloNeoFy.de(context).radioDeCaratula(size);
+    final mostrarBoton = hovered && onPlay != null;
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(r),
+      child: SizedBox.square(
+        dimension: size,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            child,
+            if (onPlay != null)
+              AnimatedOpacity(
+                opacity: mostrarBoton ? 1 : 0,
+                duration: sinAnimar
+                    ? Duration.zero
+                    : const Duration(milliseconds: 130),
+                child: IgnorePointer(
+                  ignoring: !mostrarBoton,
+                  child: GestureDetector(
+                    onTap: onPlay,
+                    behavior: HitTestBehavior.opaque,
+                    child: ColoredBox(
+                      color: Colors.black.withValues(alpha: 0.48),
+                      child: Center(
+                        child: Icon(
+                          playing && isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: size * 0.54,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-              disparador,
-              GiroConMuelle(
-                abierto: expanded,
-                child: Icon(
-                  Icons.expand_less,
-                  size: 18,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _PlaylistTile extends StatelessWidget {
+class _LikedLibraryTile extends StatefulWidget {
+  const _LikedLibraryTile({
+    required this.likes,
+    required this.selected,
+    required this.playing,
+    required this.isPlaying,
+    required this.onTap,
+    required this.onPlay,
+    this.fijada = true,
+    this.onToggleFijar,
+  });
+
+  final LikedStore likes;
+  final bool selected;
+  final bool playing;
+  final bool isPlaying;
+  final VoidCallback onTap;
+  final VoidCallback onPlay;
+  final bool fijada;
+  final VoidCallback? onToggleFijar;
+
+  @override
+  State<_LikedLibraryTile> createState() => _LikedLibraryTileState();
+}
+
+class _LikedLibraryTileState extends State<_LikedLibraryTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final count = widget.likes.totalBiblioteca ??
+        (widget.likes.bibliotecaCompleta ? widget.likes.biblioteca.length : null);
+    final subtitulo = count == null
+        ? 'Playlist'
+        : count == 1
+        ? 'Playlist · 1 canción'
+        : 'Playlist · $count canciones';
+
+    return RegionContextual(
+      opciones: () => [
+        OpcionEnSitio(
+          icono: Icons.play_arrow_rounded,
+          texto: 'Reproducir',
+          onTap: widget.onPlay,
+        ),
+        if (widget.onToggleFijar != null)
+          OpcionEnSitio(
+            icono: widget.fijada ? Icons.push_pin : Icons.push_pin_outlined,
+            texto: widget.fijada
+                ? 'Desfijar de Biblioteca'
+                : 'Fijar en Biblioteca',
+            onTap: widget.onToggleFijar!,
+          ),
+        OpcionEnSitio(
+          icono: Icons.favorite,
+          texto: 'Abrir Canciones que te gustan',
+          onTap: widget.onTap,
+        ),
+      ],
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          child: Material(
+            color: widget.selected
+                ? colors.secondaryContainer.withValues(alpha: 0.65)
+                : _hovered
+                ? colors.surfaceContainerHigh
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(EstiloNeoFy.de(context).radio),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 2,
+            ),
+            selected: widget.selected,
+            leading: _CaratulaConPlayHover(
+              size: 48,
+              hovered: _hovered,
+              playing: widget.playing,
+              isPlaying: widget.isPlaying,
+              onPlay: widget.onPlay,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [colors.primary, colors.tertiary],
+                  ),
+                ),
+                child: const Icon(
+                  Icons.favorite_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+            ),
+            title: Text(
+              'Canciones que te gustan',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: widget.playing
+                  ? theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+            ),
+            subtitle: Row(
+              children: [
+                if (widget.fijada) ...[
+                  Icon(Icons.push_pin, size: 12, color: colors.primary),
+                  const SizedBox(width: 4),
+                ],
+                Expanded(
+                  child: T(
+                    subtitulo,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            onTap: widget.onTap,
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+class _PlaylistTile extends StatefulWidget {
   const _PlaylistTile({
     required this.playlist,
     required this.selected,
@@ -2774,66 +4388,127 @@ class _PlaylistTile extends StatelessWidget {
     required this.onTap,
     required this.onDelete,
     required this.onMover,
+    this.isPlaying = false,
+    this.onPlay,
     this.hayCarpetas = false,
     this.indentada = false,
+    this.fijada = false,
+    this.onToggleFijar,
   });
 
   final Playlist playlist;
   final bool selected;
   final bool playing;
+  final bool isPlaying;
+  final VoidCallback? onPlay;
   final bool hayCarpetas;
   final bool indentada;
+  final bool fijada;
+  final VoidCallback? onToggleFijar;
   final VoidCallback onTap;
   final VoidCallback onDelete;
   final VoidCallback onMover;
 
   @override
+  State<_PlaylistTile> createState() => _PlaylistTileState();
+}
+
+class _PlaylistTileState extends State<_PlaylistTile> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final tile = DesplegableEnSitio(
-      opciones: [
-        if (hayCarpetas)
+    final colors = theme.colorScheme;
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final lado = experimental ? 48.0 : 32.0;
+    final tile = RegionContextual(
+      opciones: () => accionesContextualesDePlaylist(
+        context,
+        playlist: widget.playlist,
+        onPlay: widget.onPlay,
+        onAbrir: widget.onTap,
+        fijada: widget.fijada,
+        onToggleFijar: widget.onToggleFijar,
+        onMover: widget.hayCarpetas ? widget.onMover : null,
+        onQuitar: widget.onDelete,
+      ),
+      child: MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: DesplegableEnSitio(
+        opciones: [
+          if (widget.hayCarpetas)
+            OpcionEnSitio(
+              icono: Icons.drive_file_move_outlined,
+              texto: 'Mover a carpeta...',
+              onTap: widget.onMover,
+            ),
           OpcionEnSitio(
-            icono: Icons.drive_file_move_outlined,
-            texto: 'Mover a carpeta...',
-            onTap: onMover,
+            icono: Icons.remove_circle_outline,
+            texto: 'Quitar de tu biblioteca',
+            onTap: widget.onDelete,
+            destructiva: true,
+            confirmacion: '¿Quitar «${widget.playlist.name}» de tu biblioteca?',
+            textoConfirmar: 'Quitar',
           ),
-        OpcionEnSitio(
-          icono: Icons.remove_circle_outline,
-          texto: 'Quitar de tu biblioteca',
-          onTap: onDelete,
-          destructiva: true,
-          confirmacion: '¿Quitar «${playlist.name}» de tu biblioteca?',
-          textoConfirmar: 'Quitar',
+        ],
+        constructor: (context, disparador) => ListTile(
+          dense: true,
+          selected: widget.selected,
+          leading: experimental
+              ? _CaratulaConPlayHover(
+                  size: lado,
+                  hovered: _hovered,
+                  playing: widget.playing,
+                  isPlaying: widget.isPlaying,
+                  onPlay: widget.onPlay,
+                  child: ArtImage(url: widget.playlist.art, size: lado),
+                )
+              : ArtImage(url: widget.playlist.art, size: lado),
+          title: Text(
+            widget.playlist.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: widget.playing
+                ? theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  )
+                : null,
+          ),
+          subtitle: Row(
+            children: [
+              if (widget.fijada) ...[
+                Icon(Icons.push_pin, size: 12, color: colors.primary),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: T(
+                  widget.playlist.trackCount == 1
+                      ? '1 canción'
+                      : '${widget.playlist.trackCount} canciones',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.playing)
+                Icon(Icons.volume_up, size: 16, color: theme.colorScheme.primary),
+              disparador,
+            ],
+          ),
+          onTap: widget.onTap,
         ),
-      ],
-      constructor: (context, disparador) => ListTile(
-        dense: true,
-        selected: selected,
-        leading: ArtImage(url: playlist.art, size: 32),
-        title: Text(
-          playlist.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: playing
-              ? theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.primary, fontWeight: FontWeight.w600)
-              : null,
-        ),
-        subtitle: T('${playlist.trackCount} canciones',
-            style: theme.textTheme.bodySmall),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (playing)
-              Icon(Icons.volume_up, size: 16, color: theme.colorScheme.primary),
-            disparador,
-          ],
-        ),
-        onTap: onTap,
+      ),
       ),
     );
-    if (!indentada) return tile;
+    if (!widget.indentada) return tile;
     return Padding(padding: const EdgeInsets.only(left: 20), child: tile);
   }
 }
@@ -2860,7 +4535,24 @@ class _CarpetaTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final total = carpeta.playlistIds.length;
-    return DesplegableEnSitio(
+    return RegionContextual(
+      opciones: () => [
+        OpcionEnSitio(
+          icono: Icons.edit_outlined,
+          texto: 'Renombrar',
+          onTap: onRenombrar,
+        ),
+        OpcionEnSitio(
+          icono: Icons.delete_outline,
+          texto: 'Eliminar carpeta',
+          onTap: onBorrar,
+          destructiva: true,
+          confirmacion:
+              '«${carpeta.nombre}» desaparece, pero sus playlists vuelven a la lista.',
+          textoConfirmar: 'Eliminar',
+        ),
+      ],
+      child: DesplegableEnSitio(
       opciones: [
         OpcionEnSitio(
           icono: Icons.edit_outlined,
@@ -2910,6 +4602,7 @@ class _CarpetaTile extends StatelessWidget {
           ],
         ),
         onTap: onTap,
+      ),
       ),
     );
   }
@@ -3201,6 +4894,306 @@ class _SeparadorRedimensionableState extends State<_SeparadorRedimensionable> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChipFiltroBiblioteca extends StatelessWidget {
+  const _ChipFiltroBiblioteca({
+    required this.etiqueta,
+    required this.activo,
+    required this.onTap,
+  });
+
+  final String etiqueta;
+  final bool activo;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Material(
+      color: activo ? colores.secondaryContainer : colores.surfaceContainerHigh,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: T(
+            etiqueta,
+            style: tema.textTheme.labelSmall?.copyWith(
+              color: activo ? colores.onSecondaryContainer : colores.onSurface,
+              fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+sealed class _EntradaBib {
+  const _EntradaBib({required this.fijada});
+  final bool fijada;
+
+  String get titulo;
+  String get subtitulo;
+  String get creador;
+  String get tipoCorto;
+}
+
+class _BibLiked extends _EntradaBib {
+  const _BibLiked() : super(fijada: true);
+
+  @override
+  String get titulo => 'Canciones que te gustan';
+
+  @override
+  String get subtitulo => 'Playlist';
+
+  @override
+  String get creador => '';
+
+  @override
+  String get tipoCorto => 'Playlist';
+}
+
+class _BibCarpeta extends _EntradaBib {
+  const _BibCarpeta(this.carpeta, {required this.cargadas})
+      : super(fijada: false);
+
+  final Carpeta carpeta;
+  final int cargadas;
+
+  @override
+  String get titulo => carpeta.nombre;
+
+  @override
+  String get subtitulo => '${carpeta.playlistIds.length} playlists';
+
+  @override
+  String get creador => '';
+
+  @override
+  String get tipoCorto => 'Carpeta';
+}
+
+class _BibPlaylist extends _EntradaBib {
+  const _BibPlaylist(
+    this.playlist, {
+    this.indentada = false,
+    super.fijada = false,
+  });
+
+  final Playlist playlist;
+  final bool indentada;
+
+  @override
+  String get titulo => playlist.name;
+
+  @override
+  String get subtitulo => playlist.owner.isNotEmpty
+      ? 'Playlist · ${playlist.owner}'
+      : 'Playlist';
+
+  @override
+  String get creador => playlist.owner;
+
+  @override
+  String get tipoCorto => 'Playlist';
+}
+
+class _BibArtista extends _EntradaBib {
+  const _BibArtista(this.artista, {super.fijada = false});
+
+  final Artist artista;
+
+  @override
+  String get titulo => artista.name;
+
+  @override
+  String get subtitulo => 'Artista';
+
+  @override
+  String get creador => artista.name;
+
+  @override
+  String get tipoCorto => 'Artista';
+}
+
+class _BibAlbum extends _EntradaBib {
+  const _BibAlbum(this.album, {super.fijada = false});
+
+  final Album album;
+
+  @override
+  String get titulo => album.name;
+
+  @override
+  String get subtitulo =>
+      album.artists.isNotEmpty ? 'Álbum · ${album.artists}' : 'Álbum';
+
+  @override
+  String get creador => album.artists;
+
+  @override
+  String get tipoCorto => 'Álbum';
+}
+
+class _ArtistaBibliotecaTile extends StatelessWidget {
+  const _ArtistaBibliotecaTile({
+    required this.artista,
+    required this.selected,
+    required this.fijado,
+    required this.onTap,
+    required this.onToggleFijar,
+  });
+
+  final Artist artista;
+  final bool selected;
+  final bool fijado;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFijar;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return RegionContextual(
+      opciones: () => accionesContextualesDeArtista(
+        context,
+        artist: artista,
+        onAbrir: onTap,
+        fijado: fijado,
+        onToggleFijar: onToggleFijar,
+      ),
+      child: ListTile(
+        dense: true,
+        selected: selected,
+        leading: ArtImage(
+          url: artista.art ?? artista.artGrande,
+          size: 48,
+          radius: 24,
+        ),
+        title: Text(
+          artista.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Row(
+          children: [
+            if (fijado) ...[
+              Icon(Icons.push_pin, size: 12, color: colores.primary),
+              const SizedBox(width: 4),
+            ],
+            Expanded(
+              child: T(
+                'Artista',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tema.textTheme.bodySmall,
+              ),
+            ),
+          ],
+        ),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _AlbumBibliotecaTile extends StatefulWidget {
+  const _AlbumBibliotecaTile({
+    required this.album,
+    required this.selected,
+    required this.playing,
+    required this.isPlaying,
+    required this.fijado,
+    required this.onTap,
+    required this.onPlay,
+    required this.onToggleFijar,
+  });
+
+  final Album album;
+  final bool selected;
+  final bool playing;
+  final bool isPlaying;
+  final bool fijado;
+  final VoidCallback onTap;
+  final VoidCallback? onPlay;
+  final VoidCallback onToggleFijar;
+
+  @override
+  State<_AlbumBibliotecaTile> createState() => _AlbumBibliotecaTileState();
+}
+
+class _AlbumBibliotecaTileState extends State<_AlbumBibliotecaTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return RegionContextual(
+      opciones: () => accionesContextualesDeAlbum(
+        context,
+        album: widget.album,
+        onPlay: widget.onPlay,
+        onAbrir: widget.onTap,
+        fijado: widget.fijado,
+        onToggleFijar: widget.onToggleFijar,
+      ),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: ListTile(
+          dense: true,
+          selected: widget.selected,
+          leading: _CaratulaConPlayHover(
+            size: 48,
+            hovered: _hovered,
+            playing: widget.playing,
+            isPlaying: widget.isPlaying,
+            onPlay: widget.onPlay,
+            child: ArtImage(url: widget.album.art, size: 48),
+          ),
+          title: Text(
+            widget.album.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: widget.playing
+                ? tema.textTheme.bodyMedium?.copyWith(
+                    color: colores.primary,
+                    fontWeight: FontWeight.w600,
+                  )
+                : null,
+          ),
+          subtitle: Row(
+            children: [
+              if (widget.fijado) ...[
+                Icon(Icons.push_pin, size: 12, color: colores.primary),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: T(
+                  widget.album.artists.isNotEmpty
+                      ? 'Álbum · ${widget.album.artists}'
+                      : 'Álbum',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tema.textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+          trailing: widget.playing
+              ? Icon(Icons.volume_up, size: 16, color: colores.primary)
+              : null,
+          onTap: widget.onTap,
         ),
       ),
     );

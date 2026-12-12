@@ -7,6 +7,7 @@ import '../core/liked_store.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/spotify_api.dart';
+import '../core/temas.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -18,6 +19,10 @@ class QueueScreen extends StatefulWidget {
     required this.likes,
     this.onClose,
     this.home,
+    this.playlists = const [],
+    this.contextoTitulo,
+    this.onAbrirArtista,
+    this.onAbrirAlbumDePista,
   });
 
   final SpotifyApi api;
@@ -25,6 +30,10 @@ class QueueScreen extends StatefulWidget {
   final LikedStore likes;
   final VoidCallback? onClose;
   final HomeStore? home;
+  final List<Playlist> playlists;
+  final String? contextoTitulo;
+  final void Function(Artist)? onAbrirArtista;
+  final void Function(Track)? onAbrirAlbumDePista;
 
   @override
   State<QueueScreen> createState() => _QueueScreenState();
@@ -36,13 +45,18 @@ class _QueueScreenState extends State<QueueScreen> {
   String? _error;
   bool _verRecientes = false;
   int _peticion = 0;
+  String? _lastTrackUri;
+  int _lastManualCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _lastTrackUri = widget.player.currentUri.value ?? widget.player.state.track?.uri;
+    _lastTrackUri =
+        widget.player.currentUri.value ?? widget.player.state.track?.uri;
+    _lastManualCount = widget.player.colaManual.length;
     unawaited(_load());
     widget.player.currentUri.addListener(_onPlayerChanged);
+    widget.player.addListener(_onColaManualCambio);
   }
 
   @override
@@ -50,7 +64,9 @@ class _QueueScreenState extends State<QueueScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.player != widget.player) {
       oldWidget.player.currentUri.removeListener(_onPlayerChanged);
+      oldWidget.player.removeListener(_onColaManualCambio);
       widget.player.currentUri.addListener(_onPlayerChanged);
+      widget.player.addListener(_onColaManualCambio);
       _onPlayerChanged();
     }
   }
@@ -58,15 +74,22 @@ class _QueueScreenState extends State<QueueScreen> {
   @override
   void dispose() {
     widget.player.currentUri.removeListener(_onPlayerChanged);
+    widget.player.removeListener(_onColaManualCambio);
     super.dispose();
   }
-
-  String? _lastTrackUri;
 
   void _onPlayerChanged() {
     final uri = widget.player.currentUri.value ?? widget.player.state.track?.uri;
     if (uri != _lastTrackUri) {
       _lastTrackUri = uri;
+      unawaited(_load());
+    }
+  }
+
+  void _onColaManualCambio() {
+    final total = widget.player.colaManual.length;
+    if (total != _lastManualCount) {
+      _lastManualCount = total;
       unawaited(_load());
     }
   }
@@ -92,12 +115,68 @@ class _QueueScreenState extends State<QueueScreen> {
     }
   }
 
+  void _toast(String mensaje) {
+    if (!mounted) return;
+    unawaited(() async {
+      final t = await traducirTexto(context, mensaje);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t), duration: const Duration(seconds: 2)),
+      );
+    }());
+  }
+
+  Future<void> _addToPlaylist(Track track) async {
+    final pl = await pickPlaylist(context, widget.playlists);
+    if (pl == null) return;
+    try {
+      await widget.api.addToPlaylist(pl.id, [track.uri]);
+      _toast('Añadida a ${pl.name}');
+    } catch (e) {
+      _toast('No se pudo añadir: $e');
+    }
+  }
+
+  TrackActions _accionesPista(Track t, {bool incluirPlay = true}) {
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    return TrackActions(
+      onPlay: incluirPlay && widget.player.isPremium
+          ? () => widget.player.playTrack(t.uri)
+          : null,
+      onPause: experimental && widget.player.isPremium
+          ? () => unawaited(widget.player.togglePlay())
+          : null,
+      onQueue: experimental && widget.player.isPremium && t.uri.isNotEmpty
+          ? () async {
+              await widget.player.addToQueue(t.uri);
+              _toast('Añadida a la cola');
+            }
+          : null,
+      onAddToPlaylist:
+          experimental && !t.isEpisode && widget.playlists.isNotEmpty
+          ? () => _addToPlaylist(t)
+          : null,
+      onIrAlbum: experimental &&
+              widget.onAbrirAlbumDePista != null &&
+              t.album.isNotEmpty
+          ? () => widget.onAbrirAlbumDePista!(t)
+          : null,
+      onIrArtista: experimental &&
+              widget.onAbrirArtista != null &&
+              t.listaDeArtistas.isNotEmpty
+          ? () => widget.onAbrirArtista!(t.listaDeArtistas.first.comoArtista)
+          : null,
+      onArtistaTap: experimental ? widget.onAbrirArtista : null,
+    );
+  }
+
   Widget _recientes(HomeStore home) => AnimatedBuilder(
     animation: home,
     builder: (context, _) {
       if (home.recientes.isEmpty) {
         return const Center(child: T('Aún no hay escuchas recientes.'));
       }
+      final experimental = EstiloNeoFy.de(context).esExperimental;
       return ListView.builder(
         addAutomaticKeepAlives: false,
         itemCount: home.recientes.length,
@@ -105,20 +184,81 @@ class _QueueScreenState extends State<QueueScreen> {
           final track = home.recientes[index];
           return TrackTile(
             track: track,
-            actions: TrackActions(
-              onPlay: widget.player.isPremium
-                  ? () => widget.player.playTrack(track.uri)
-                  : null,
-            ),
+            likes: experimental && !track.isEpisode ? widget.likes : null,
+            actions: _accionesPista(track),
           );
         },
       );
     },
   );
 
+  Widget _cabeceraSeccionCola(ThemeData theme, String texto) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+    child: T(
+      texto,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.labelSmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
+  Widget _listaColaExperimental(ThemeData theme) {
+    final pendientesManual = List<String>.from(widget.player.colaManual);
+    final manuales = <Track>[];
+    final contexto = <Track>[];
+    for (final t in _queue) {
+      final pos = pendientesManual.indexOf(t.uri);
+      if (pos >= 0) {
+        pendientesManual.removeAt(pos);
+        manuales.add(t);
+      } else {
+        contexto.add(t);
+      }
+    }
+
+    final tituloContexto = widget.contextoTitulo?.trim();
+    final etiquetaSiguiente =
+        (tituloContexto != null &&
+            tituloContexto.isNotEmpty &&
+            tituloContexto != 'Reproduciendo')
+        ? 'Siguiente de: $tituloContexto'
+        : 'A continuación';
+
+    final entradas = <_EntradaCola>[];
+    if (manuales.isNotEmpty) {
+      entradas.add(const _EntradaHeaderCola('Siguiente en la cola'));
+      for (var i = 0; i < manuales.length; i++) {
+        entradas.add(_EntradaPistaCola(manuales[i], i + 1));
+      }
+    }
+    if (contexto.isNotEmpty) {
+      entradas.add(_EntradaHeaderCola(etiquetaSiguiente));
+      for (var i = 0; i < contexto.length; i++) {
+        entradas.add(_EntradaPistaCola(contexto[i], manuales.length + i + 1));
+      }
+    }
+
+    return ListView.builder(
+      addAutomaticKeepAlives: false,
+      itemCount: entradas.length,
+      itemBuilder: (context, i) => switch (entradas[i]) {
+        _EntradaHeaderCola(:final texto) => _cabeceraSeccionCola(theme, texto),
+        _EntradaPistaCola(:final track, :final numero) => TrackTile(
+          track: track,
+          likes: track.isEpisode ? null : widget.likes,
+          leadingNumber: numero,
+          actions: _accionesPista(track),
+        ),
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     final current = widget.player.state.track;
 
     return Column(
@@ -174,18 +314,22 @@ class _QueueScreenState extends State<QueueScreen> {
             track: current,
             likes: current.isEpisode ? null : widget.likes,
             isCurrent: true,
-            actions: const TrackActions(),
+            isPlaying: widget.player.state.isPlaying,
+            actions: experimental
+                ? _accionesPista(current, incluirPlay: false)
+                : const TrackActions(),
           ),
           const Divider(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: T(
-              'A CONTINUACIÓN',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+          if (!experimental)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: T(
+                'A CONTINUACIÓN',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
         ],
         Expanded(
           child: _verRecientes && widget.home != null
@@ -215,6 +359,8 @@ class _QueueScreenState extends State<QueueScreen> {
                     ),
                   ),
                 )
+              : experimental
+              ? _listaColaExperimental(theme)
               : ListView.builder(
                   addAutomaticKeepAlives: false,
                   itemCount: _queue.length,
@@ -222,13 +368,26 @@ class _QueueScreenState extends State<QueueScreen> {
                     track: _queue[i],
                     likes: _queue[i].isEpisode ? null : widget.likes,
                     leadingNumber: i + 1,
-                    actions: TrackActions(
-                      onPlay: () => widget.player.playTrack(_queue[i].uri),
-                    ),
+                    actions: _accionesPista(_queue[i]),
                   ),
                 ),
         ),
       ],
     );
   }
+}
+
+sealed class _EntradaCola {
+  const _EntradaCola();
+}
+
+class _EntradaHeaderCola extends _EntradaCola {
+  const _EntradaHeaderCola(this.texto);
+  final String texto;
+}
+
+class _EntradaPistaCola extends _EntradaCola {
+  const _EntradaPistaCola(this.track, this.numero);
+  final Track track;
+  final int numero;
 }

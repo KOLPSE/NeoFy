@@ -10,9 +10,13 @@ import '../core/liked_store.dart';
 import '../core/metadata_sidecar.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
+import '../core/settings.dart';
 import '../core/spotify_api.dart';
+import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'home_screen.dart';
+import 'menu_contextual.dart';
 import 'playlist_follow_button.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -21,6 +25,7 @@ enum SearchFilter {
   todo('Todo'),
   artistas('Artistas'),
   canciones('Canciones'),
+  albumes('Álbumes'),
   playlists('Playlists'),
   podcasts('Pódcasts'),
   masEscuchadas('Más escuchadas');
@@ -40,8 +45,11 @@ class SearchScreen extends StatefulWidget {
     required this.favoritos,
     required this.sidecar,
     required this.localeEfectivo,
+    this.settings,
     this.onAbrirPlaylist,
     this.onAbrirArtista,
+    this.onAbrirAlbum,
+    this.onAbrirAlbumDePista,
     this.onCambioSeguimiento,
     this.autofocus = true,
     this.busquedaGlobal,
@@ -64,9 +72,12 @@ class SearchScreen extends StatefulWidget {
   /// Locale vigente (`es_ES`…); decide el Top 50 del país. Se compara en
   /// cada build para recargar la lista si el usuario cambia de idioma.
   final String localeEfectivo;
+  final Settings? settings;
 
   final void Function(Playlist)? onAbrirPlaylist;
   final void Function(Artist)? onAbrirArtista;
+  final void Function(Album)? onAbrirAlbum;
+  final void Function(Track)? onAbrirAlbumDePista;
   final void Function(Playlist, bool)? onCambioSeguimiento;
   final bool autofocus;
   final TextEditingController? busquedaGlobal;
@@ -83,6 +94,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final List<Track> _tracks = [];
   final List<Playlist> _playlists = [];
   final List<Artist> _artistas = [];
+  final List<Album> _albumes = [];
   final List<Podcast> _podcasts = [];
 
   // La pantalla abre en "Más escuchadas": con la caja vacía enseña el
@@ -156,6 +168,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _tracks.clear();
     _playlists.clear();
     _artistas.clear();
+    _albumes.clear();
     _podcasts.clear();
     _offset = 0;
     _hasMore = _query.isNotEmpty;
@@ -237,22 +250,51 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
+  void _seleccionarBusquedaReciente(String texto) {
+    final g = widget.busquedaGlobal;
+    if (g != null) {
+      g.text = texto;
+      g.selection = TextSelection.collapsed(offset: texto.length);
+    } else {
+      _controller.text = texto;
+      _controller.selection = TextSelection.collapsed(offset: texto.length);
+      _onChanged(texto);
+    }
+  }
+
+  void _registrarHistorialActual() {
+    if (!mounted || !EstiloNeoFy.de(context).esExperimental) return;
+    final q = _query.trim();
+    if (q.length >= 2) {
+      unawaited(widget.settings?.registrarBusquedaReciente(q));
+    }
+  }
+
   Future<void> _search() async {
     if (_loading || _query.isEmpty) return;
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     setState(() => _loading = true);
     final currentId = ++_searchId;
 
     final List<String> types;
     switch (_filter) {
       case SearchFilter.todo:
-        types = widget.onAbrirPodcast == null
-            ? const ['artist', 'track', 'playlist']
-            : const ['artist', 'track', 'playlist', 'show'];
+        if (experimental) {
+          types = widget.onAbrirPodcast == null
+              ? const ['artist', 'track', 'album', 'playlist']
+              : const ['artist', 'track', 'album', 'playlist', 'show'];
+        } else {
+          types = widget.onAbrirPodcast == null
+              ? const ['artist', 'track', 'playlist']
+              : const ['artist', 'track', 'playlist', 'show'];
+        }
       case SearchFilter.artistas:
         types = const ['artist'];
       case SearchFilter.canciones:
       case SearchFilter.masEscuchadas:
         types = const ['track'];
+      case SearchFilter.albumes:
+        types = const ['album'];
       case SearchFilter.playlists:
         types = const ['playlist'];
       case SearchFilter.podcasts:
@@ -268,20 +310,26 @@ class _SearchScreenState extends State<SearchScreen> {
       );
       if (!mounted || currentId != _searchId) return;
 
+      final primerLote = _offset == 0;
       setState(() {
         switch (_filter) {
           case SearchFilter.todo:
             _artistas.addAll(res.artists.items);
             _tracks.addAll(res.tracks.items);
+            _albumes.addAll(res.albums.items);
             _playlists.addAll(res.playlists.items);
             _podcasts.addAll(res.podcasts.items);
             _offset += max(
               max(res.artists.rawCount, res.tracks.rawCount),
-              max(res.playlists.rawCount, res.podcasts.rawCount),
+              max(
+                max(res.playlists.rawCount, res.podcasts.rawCount),
+                res.albums.rawCount,
+              ),
             );
             _hasMore =
                 res.artists.hasMore ||
                 res.tracks.hasMore ||
+                res.albums.hasMore ||
                 res.playlists.hasMore ||
                 res.podcasts.hasMore;
           case SearchFilter.artistas:
@@ -292,6 +340,10 @@ class _SearchScreenState extends State<SearchScreen> {
             _tracks.addAll(res.tracks.items);
             _offset += res.tracks.rawCount;
             _hasMore = res.tracks.hasMore;
+          case SearchFilter.albumes:
+            _albumes.addAll(res.albums.items);
+            _offset += res.albums.rawCount;
+            _hasMore = res.albums.hasMore;
           case SearchFilter.playlists:
             _playlists.addAll(res.playlists.items);
             _offset += res.playlists.rawCount;
@@ -308,6 +360,9 @@ class _SearchScreenState extends State<SearchScreen> {
         }
         _error = null;
       });
+      if (experimental && primerLote && !_vacio) {
+        _registrarHistorialActual();
+      }
     } catch (e) {
       if (mounted && currentId == _searchId) {
         setState(() => _error = '$e');
@@ -345,6 +400,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _tracks.isEmpty &&
       _playlists.isEmpty &&
       _artistas.isEmpty &&
+      _albumes.isEmpty &&
       _podcasts.isEmpty;
 
   int _calcularTotalItems() {
@@ -353,6 +409,8 @@ class _SearchScreenState extends State<SearchScreen> {
       case SearchFilter.canciones:
       case SearchFilter.masEscuchadas:
         return _tracks.length + boton;
+      case SearchFilter.albumes:
+        return _albumes.length + boton;
       case SearchFilter.playlists:
         return _playlists.length + boton;
       case SearchFilter.artistas:
@@ -382,6 +440,9 @@ class _SearchScreenState extends State<SearchScreen> {
       case SearchFilter.masEscuchadas:
         if (i >= _tracks.length) return _botonCargarMas();
         return _tileTrack(_tracks[i], i, currentUri, orden: i + 1);
+      case SearchFilter.albumes:
+        if (i >= _albumes.length) return _botonCargarMas();
+        return _tileAlbum(_albumes[i]);
       case SearchFilter.playlists:
         if (i >= _playlists.length) return _botonCargarMas();
         return _tilePlaylist(_playlists[i]);
@@ -450,21 +511,40 @@ class _SearchScreenState extends State<SearchScreen> {
       likes: widget.likes,
       leadingNumber: orden,
       isCurrent: currentUri != null && currentUri == t.uri,
+      isPlaying: widget.player.state.isPlaying,
       actions: TrackActions(
         onPlay: () => widget.player.playLista([
           for (final r in _tracks) r.uri,
         ], desde: indice),
+        onPause: () => unawaited(widget.player.togglePlay()),
         onQueue: () async {
           await widget.player.addToQueue(t.uri);
           _toast('Añadida a la cola');
         },
         onAddToPlaylist: () => _addToPlaylist(t),
+        onIrAlbum: widget.onAbrirAlbumDePista != null && t.album.isNotEmpty
+            ? () => widget.onAbrirAlbumDePista!(t)
+            : null,
+        onIrArtista: widget.onAbrirArtista != null &&
+                t.listaDeArtistas.isNotEmpty
+            ? () => widget.onAbrirArtista!(t.listaDeArtistas.first.comoArtista)
+            : null,
+        onArtistaTap: widget.onAbrirArtista,
       ),
     );
   }
 
   Widget _tilePlaylist(Playlist pl) {
-    return PlaylistSearchTile(
+    return RegionContextual(
+      opciones: () => accionesContextualesDePlaylist(
+        context,
+        playlist: pl,
+        onPlay: pl.uri.isNotEmpty
+            ? () => widget.player.playContext(pl.uri)
+            : null,
+        onAbrir: () => widget.onAbrirPlaylist?.call(pl),
+      ),
+      child: PlaylistSearchTile(
       playlist: pl,
       onTap: () => widget.onAbrirPlaylist?.call(pl),
       trailing: Row(
@@ -486,11 +566,76 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ],
       ),
+    ),
+    );
+  }
+
+  Widget _tileAlbum(Album a) {
+    return RegionContextual(
+      opciones: () => accionesContextualesDeAlbum(
+        context,
+        album: a,
+        onPlay: a.uri.isNotEmpty
+            ? () => widget.player.playContext(a.uri)
+            : null,
+        onAbrir: () {
+          _registrarHistorialActual();
+          widget.onAbrirAlbum?.call(a);
+        },
+        onAbrirArtista: widget.onAbrirArtista != null &&
+                a.listaDeArtistas.isNotEmpty
+            ? () => widget.onAbrirArtista!(a.listaDeArtistas.first.comoArtista)
+            : null,
+      ),
+      child: ListTile(
+        dense: true,
+        onTap: () {
+          _registrarHistorialActual();
+          if (widget.onAbrirAlbum != null) {
+            widget.onAbrirAlbum!(a);
+          } else if (a.uri.isNotEmpty) {
+            unawaited(widget.player.playContext(a.uri));
+          }
+        },
+        leading: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(width: 8),
+            ArtImage(url: a.art, size: 40),
+          ],
+        ),
+        title: Text(
+          a.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: T(
+          a.anio != null ? 'Álbum · ${a.artists} · ${a.anio}' : 'Álbum · ${a.artists}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+        trailing: Icon(
+          Icons.chevron_right,
+          size: 18,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
     );
   }
 
   Widget _tileArtista(Artist a) {
-    return ArtistSearchTile(
+    return RegionContextual(
+      opciones: () => accionesContextualesDeArtista(
+        context,
+        artist: a,
+        onAbrir: () => widget.onAbrirArtista?.call(a),
+        seguido: widget.favoritos.esFavorito(a.id),
+        onToggleSeguir: () => unawaited(widget.favoritos.toggle(a)),
+      ),
+      child: ArtistSearchTile(
       artista: a,
       onTap: () => widget.onAbrirArtista?.call(a),
       trailing: Row(
@@ -508,6 +653,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -580,40 +726,361 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
       );
     }
-    return ValueListenableBuilder<String?>(
-      valueListenable: widget.player.currentUri,
-      builder: (context, currentUri, _) => ListView.builder(
-        addAutomaticKeepAlives: false,
-        controller: _scroll,
-        itemCount: top.length + 1,
-        itemBuilder: (context, i) {
-          if (i == 0) {
-            return const _HeaderSeccion('Lo más escuchado en tu idioma');
-          }
-          final t = top[i - 1];
-          return TrackTile(
-            track: t,
-            likes: widget.likes,
-            leadingNumber: i,
-            isCurrent: currentUri != null && currentUri == t.uri,
-            actions: TrackActions(
-              onPlay: () => widget.player.playLista([
-                for (final r in top) r.uri,
-              ], desde: i - 1),
-              onQueue: () async {
-                await widget.player.addToQueue(t.uri);
-                _toast('Añadida a la cola');
-              },
-              onAddToPlaylist: () => _addToPlaylist(t),
-            ),
-          );
-        },
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.player.currentUri, widget.player]),
+      builder: (context, _) {
+        final currentUri = widget.player.currentUri.value;
+        final sonando = widget.player.state.isPlaying;
+        return ListView.builder(
+          addAutomaticKeepAlives: false,
+          controller: _scroll,
+          itemCount: top.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return const _HeaderSeccion('Lo más escuchado en tu idioma');
+            }
+            final t = top[i - 1];
+            return TrackTile(
+              track: t,
+              likes: widget.likes,
+              leadingNumber: i,
+              isCurrent: currentUri != null && currentUri == t.uri,
+              isPlaying: sonando,
+              actions: TrackActions(
+                onPlay: () => widget.player.playLista([
+                  for (final r in top) r.uri,
+                ], desde: i - 1),
+                onPause: () => unawaited(widget.player.togglePlay()),
+                onQueue: () async {
+                  await widget.player.addToQueue(t.uri);
+                  _toast('Añadida a la cola');
+                },
+                onAddToPlaylist: () => _addToPlaylist(t),
+                onIrAlbum: widget.onAbrirAlbumDePista != null &&
+                        t.album.isNotEmpty
+                    ? () => widget.onAbrirAlbumDePista!(t)
+                    : null,
+                onIrArtista: widget.onAbrirArtista != null &&
+                        t.listaDeArtistas.isNotEmpty
+                    ? () => widget.onAbrirArtista!(
+                          t.listaDeArtistas.first.comoArtista,
+                        )
+                    : null,
+                onArtistaTap: widget.onAbrirArtista,
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
+  Widget _cuerpoTodoExperimental(BuildContext context, String? currentUri) {
+    final tema = Theme.of(context);
+    final q = _query.toLowerCase();
+
+    // Elegir Resultado principal priorizando coincidencia exacta/prefijo.
+    Widget? principal;
+    final art = _artistas.firstOrNull;
+    final trk = _tracks.firstOrNull;
+    final alb = _albumes.firstOrNull;
+    final pl = _playlists.firstOrNull;
+    bool empieza(String nombre) => nombre.toLowerCase().startsWith(q);
+
+    if (art != null && (empieza(art.name) || (trk == null && alb == null))) {
+      principal = _TarjetaResultadoPrincipal(
+        titulo: art.name,
+        subtitulo: 'Artista',
+        urlFoto: art.artGrande ?? art.art,
+        redonda: true,
+        onTap: () {
+          _registrarHistorialActual();
+          widget.onAbrirArtista?.call(art);
+        },
+        onPlay: art.uri.isNotEmpty
+            ? () => unawaited(widget.player.playContext(art.uri))
+            : null,
+      );
+    } else if (alb != null && empieza(alb.name)) {
+      principal = _TarjetaResultadoPrincipal(
+        titulo: alb.name,
+        subtitulo: 'Álbum · ${alb.artists}',
+        urlFoto: alb.art,
+        onTap: () {
+          _registrarHistorialActual();
+          widget.onAbrirAlbum?.call(alb);
+        },
+        onPlay: alb.uri.isNotEmpty
+            ? () => unawaited(widget.player.playContext(alb.uri))
+            : null,
+      );
+    } else if (trk != null) {
+      principal = _TarjetaResultadoPrincipal(
+        titulo: trk.name,
+        subtitulo: 'Canción · ${trk.artists}',
+        urlFoto: trk.artMedium ?? trk.artSmall,
+        onTap: () {
+          _registrarHistorialActual();
+          unawaited(widget.player.playLista([
+            for (final r in _tracks) r.uri,
+          ], desde: 0));
+        },
+        onPlay: () => unawaited(widget.player.playLista([
+          for (final r in _tracks) r.uri,
+        ], desde: 0)),
+      );
+    } else if (art != null) {
+      principal = _TarjetaResultadoPrincipal(
+        titulo: art.name,
+        subtitulo: 'Artista',
+        urlFoto: art.artGrande ?? art.art,
+        redonda: true,
+        onTap: () => widget.onAbrirArtista?.call(art),
+        onPlay: art.uri.isNotEmpty
+            ? () => unawaited(widget.player.playContext(art.uri))
+            : null,
+      );
+    } else if (pl != null) {
+      principal = _TarjetaResultadoPrincipal(
+        titulo: pl.name,
+        subtitulo: 'Playlist · ${pl.owner}',
+        urlFoto: pl.art,
+        onTap: () => widget.onAbrirPlaylist?.call(pl),
+        onPlay: pl.uri.isNotEmpty
+            ? () => unawaited(widget.player.playContext(pl.uri))
+            : null,
+      );
+    }
+
+    final topCanciones = _tracks.take(4).toList();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final anchoHero = constraints.maxWidth >= 700;
+        final bloquePrincipal = principal == null
+            ? null
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: T(
+                      'Resultado principal',
+                      style: tema.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  principal,
+                ],
+              );
+        final bloqueCanciones = topCanciones.isEmpty
+            ? null
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: T(
+                      'Canciones',
+                      style: tema.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  for (var i = 0; i < topCanciones.length; i++)
+                    _tileTrack(topCanciones[i], i, currentUri),
+                ],
+              );
+
+        return ListView(
+          controller: _scroll,
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            if (bloquePrincipal != null || bloqueCanciones != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                child: anchoHero &&
+                        bloquePrincipal != null &&
+                        bloqueCanciones != null
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 4, child: bloquePrincipal),
+                          const SizedBox(width: 20),
+                          Expanded(flex: 6, child: bloqueCanciones),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ?bloquePrincipal,
+                          if (bloquePrincipal != null &&
+                              bloqueCanciones != null)
+                            const SizedBox(height: 16),
+                          ?bloqueCanciones,
+                        ],
+                      ),
+              ),
+            if (_artistas.isNotEmpty) ...[
+              const _HeaderSeccion('Artistas'),
+              TiraDeArtistas(
+                artistas: _artistas,
+                onAbrir: (a) {
+                  _registrarHistorialActual();
+                  widget.onAbrirArtista?.call(a);
+                },
+                onPlayArtist: (a) => unawaited(widget.player.playContext(a.uri)),
+              ),
+            ],
+            if (_albumes.isNotEmpty) ...[
+              const _HeaderSeccion('Álbumes'),
+              TiraDeAlbumes(
+                albumes: _albumes,
+                onAbrir: (a) {
+                  _registrarHistorialActual();
+                  if (widget.onAbrirAlbum != null) {
+                    widget.onAbrirAlbum!(a);
+                  } else if (a.uri.isNotEmpty) {
+                    unawaited(widget.player.playContext(a.uri));
+                  }
+                },
+                onPlayAlbum: (a) => unawaited(widget.player.playContext(a.uri)),
+                onAbrirArtista: widget.onAbrirArtista,
+              ),
+            ],
+            if (_playlists.isNotEmpty) ...[
+              const _HeaderSeccion('Playlists'),
+              TiraDePlaylists(
+                playlists: _playlists,
+                onAbrir: (pl) {
+                  _registrarHistorialActual();
+                  widget.onAbrirPlaylist?.call(pl);
+                },
+                onPlayPlaylist: (pl) =>
+                    unawaited(widget.player.playContext(pl.uri)),
+              ),
+            ],
+            if (_podcasts.isNotEmpty) ...[
+              const _HeaderSeccion('Pódcasts'),
+              for (final pod in _podcasts) _tilePodcast(pod),
+            ],
+            if (_hasMore) _botonCargarMas(),
+          ],
+        );
+      },
+    );
+  }
+
+  static const List<String> _categoriasExplorar = [
+    'Éxitos',
+    'Lo último',
+    'Electrónica',
+    'Rock',
+    'Indie',
+    'Hip Hop',
+    'Chill',
+    'Acústico',
+  ];
+
+  Widget _cuerpoVacioExperimental(ThemeData theme) {
+    final recientes = widget.settings?.busquedasRecientes ?? const [];
+    final tieneTop = _filter == SearchFilter.masEscuchadas &&
+        widget.sidecar.puedeUsarse &&
+        (_top50 != null || _cargandoTop50 || _errorTop50 != null);
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (recientes.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: T(
+                    'Búsquedas recientes',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      unawaited(widget.settings?.limpiarBusquedasRecientes()),
+                  child: const T('Borrar todo'),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final q in recientes)
+                  InputChip(
+                    avatar: const Icon(Icons.history, size: 16),
+                    label: Text(q),
+                    onPressed: () => _seleccionarBusquedaReciente(q),
+                    onDeleted: () =>
+                        unawaited(widget.settings?.quitarBusquedaReciente(q)),
+                    deleteButtonTooltipMessage: 'Quitar búsqueda',
+                  ),
+              ],
+            ),
+          ),
+        ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 6),
+          child: T(
+            'Explorar categorías',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final cat in _categoriasExplorar)
+                ActionChip(
+                  avatar: const Icon(Icons.explore_outlined, size: 16),
+                  label: T(cat),
+                  onPressed: () => _seleccionarBusquedaReciente(cat),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (tieneTop) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          Expanded(child: _cuerpoTop50(theme)),
+        ],
+      );
+    }
+    return SingleChildScrollView(child: header);
+  }
+
   Widget _cuerpoResultados(ThemeData theme) {
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     if (_query.isEmpty) {
+      if (experimental) {
+        final settings = widget.settings;
+        if (settings == null) return _cuerpoVacioExperimental(theme);
+        return ListenableBuilder(
+          listenable: settings,
+          builder: (context, _) => _cuerpoVacioExperimental(theme),
+        );
+      }
       if (_filter == SearchFilter.masEscuchadas) return _cuerpoTop50(theme);
       return Center(
         child: T(
@@ -638,6 +1105,9 @@ class _SearchScreenState extends State<SearchScreen> {
     return ValueListenableBuilder<String?>(
       valueListenable: widget.player.currentUri,
       builder: (context, currentUri, _) {
+        if (experimental && _filter == SearchFilter.todo) {
+          return _cuerpoTodoExperimental(context, currentUri);
+        }
         final total = _calcularTotalItems();
         return ListView.builder(
           addAutomaticKeepAlives: false,
@@ -688,8 +1158,10 @@ class _SearchScreenState extends State<SearchScreen> {
           child: Row(
             children: [
               for (final filter in SearchFilter.values)
-                if (filter != SearchFilter.podcasts ||
-                    widget.onAbrirPodcast != null)
+                if ((filter != SearchFilter.podcasts ||
+                        widget.onAbrirPodcast != null) &&
+                    (filter != SearchFilter.albumes ||
+                        EstiloNeoFy.de(context).esExperimental))
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
@@ -736,6 +1208,122 @@ class _HeaderSeccion extends StatelessWidget {
           color: theme.colorScheme.primary,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.5,
+        ),
+      ),
+    );
+  }
+}
+
+class _TarjetaResultadoPrincipal extends StatefulWidget {
+  const _TarjetaResultadoPrincipal({
+    required this.titulo,
+    required this.subtitulo,
+    required this.urlFoto,
+    required this.onTap,
+    this.onPlay,
+    this.redonda = false,
+  });
+
+  final String titulo;
+  final String subtitulo;
+  final String? urlFoto;
+  final VoidCallback onTap;
+  final VoidCallback? onPlay;
+  final bool redonda;
+
+  @override
+  State<_TarjetaResultadoPrincipal> createState() =>
+      _TarjetaResultadoPrincipalState();
+}
+
+class _TarjetaResultadoPrincipalState extends State<_TarjetaResultadoPrincipal> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final sinAnimar =
+        modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Material(
+        color: _hovered
+            ? colores.surfaceContainerHighest
+            : colores.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ArtImage(
+                      url: widget.urlFoto,
+                      size: 88,
+                      radius: widget.redonda ? 44 : 8,
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      widget.titulo,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    T(
+                      widget.subtitulo,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.bodyMedium?.copyWith(
+                        color: colores.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.onPlay != null)
+                Positioned(
+                  right: 16,
+                  bottom: 16,
+                  child: AnimatedOpacity(
+                    opacity: _hovered ? 1 : 0,
+                    duration: sinAnimar
+                        ? Duration.zero
+                        : const Duration(milliseconds: 140),
+                    child: IgnorePointer(
+                      ignoring: !_hovered,
+                      child: Material(
+                        color: colores.primary,
+                        shape: const CircleBorder(),
+                        elevation: modoRendimiento.value ? 0 : 4,
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: widget.onPlay,
+                          customBorder: const CircleBorder(),
+                          child: SizedBox.square(
+                            dimension: 44,
+                            child: Icon(
+                              Icons.play_arrow_rounded,
+                              size: 26,
+                              color: colores.onPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

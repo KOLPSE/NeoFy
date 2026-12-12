@@ -27,6 +27,8 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'TUS PLAYLISTS': 'YOUR PLAYLISTS',
     'Playlist': 'Playlist',
     'Lista de reproducción': 'Playlist',
+    'Crear': 'Create',
+    'Crear playlist o carpeta': 'Create playlist or folder',
     'Volver al contenido': 'Back to content',
 
     // Reproducción y barra de estado
@@ -50,6 +52,17 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Letra': 'Lyrics',
     'Seguir letra': 'Follow lyrics',
     'Vista previa de la letra': 'Lyrics preview',
+    'Vista de reproducción actual': 'Now Playing view',
+    'Conectar a un dispositivo': 'Connect to a device',
+    'Dispositivos disponibles': 'Available devices',
+    'Sin dispositivos activos': 'No active devices found',
+    'Buscando dispositivos…': 'Searching for devices…',
+    'Activo': 'Active',
+    'Pantalla completa': 'Full screen',
+    'Salir de pantalla completa': 'Exit full screen',
+    'Alternar tiempo restante': 'Toggle remaining time',
+    'Mostrar Reproducción Actual': 'Show Now Playing',
+    'Ocultar Reproducción Actual': 'Hide Now Playing',
     'Por letras': 'By lines',
     'Por palabras': 'By words',
     'Pista instrumental': 'Instrumental track',
@@ -262,6 +275,34 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'No se pudieron aplicar las transiciones.': 'Could not apply track transitions.',
     'Mostrar todos': 'Show all',
     'Mostrar menos': 'Show less',
+    'Pantalla completa (F11)': 'Full screen (F11)',
+    'Mostrar letra': 'Show lyrics',
+    'Ocultar letra': 'Hide lyrics',
+    'Atajos de teclado': 'Keyboard shortcuts',
+    'Explorar': 'Browse',
+    'Explorar categorías': 'Browse categories',
+    'Búsquedas recientes': 'Recent searches',
+    'Borrar todo': 'Clear all',
+    'Resultado principal': 'Top result',
+    'Discografía': 'Discography',
+    'Lanzamientos populares': 'Popular releases',
+    'Ver más': 'See more',
+    'Populares': 'Popular',
+    'Siguiente en la cola': 'Next in queue',
+    'Ordenar por': 'Sort by',
+    'Ver como': 'View as',
+    'Fijar en Biblioteca': 'Pin to Library',
+    'Desfijar de Biblioteca': 'Unpin from Library',
+    'Fijado': 'Pinned',
+    'Lista': 'List',
+    'Compacta': 'Compact',
+    'Cuadrícula': 'Grid',
+    'Alfabético': 'Alphabetical',
+    'Creador': 'Creator',
+    'Buscar en esta lista': 'Find in playlist',
+    'Buscar en tu biblioteca': 'Search in your library',
+    'Abrir Canciones que te gustan': 'Open Liked Songs',
+    'Música': 'Music',
   },
   'fr': {
     'Inicio': 'Accueil',
@@ -605,8 +646,8 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
   },
 };
 
-final _reSoloCanciones = RegExp(r'^(\d+) canciones$');
-final _reDetallePlaylist = RegExp(r'^(.+) · (\d+) canciones$');
+final _reSoloCanciones = RegExp(r'^(\d+) canciones?$');
+final _reDetallePlaylist = RegExp(r'^(.+) · (\d+) canciones?$');
 final _reSeguidores = RegExp(r'^(.+) seguidores$');
 final _reVolverA = RegExp(r'^Volver a (.+)$');
 final _rePlaylistsDe = RegExp(r'^Listas de reproducción de (.+)$');

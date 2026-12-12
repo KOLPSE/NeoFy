@@ -38,6 +38,7 @@ class BotonDeTemas extends StatelessWidget {
             const SizedBox(height: 10),
             SegmentedButton<String>(
               showSelectedIcon: false,
+              emptySelectionAllowed: true,
               segments: const [
                 ButtonSegment<String>(
                   value: kIdTemaDelSistema,
@@ -55,9 +56,18 @@ class BotonDeTemas extends StatelessWidget {
                   label: T('Oscuro'),
                 ),
               ],
-              selected: {seleccionado},
-              onSelectionChanged: (sel) =>
-                  unawaited(temas.seleccionar(sel.first)),
+              selected: seleccionado == kIdTemaExperimental
+                  ? const <String>{}
+                  : {seleccionado},
+              onSelectionChanged: (sel) {
+                if (sel.isEmpty) return;
+                unawaited(temas.seleccionar(sel.first));
+              },
+            ),
+            const SizedBox(height: 10),
+            _TarjetaTemaExperimental(
+              seleccionado: seleccionado == kIdTemaExperimental,
+              onTap: () => unawaited(temas.seleccionar(kIdTemaExperimental)),
             ),
             const SizedBox(height: 10),
             ValueListenableBuilder<bool>(
@@ -79,6 +89,80 @@ class BotonDeTemas extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _TarjetaTemaExperimental extends StatelessWidget {
+  const _TarjetaTemaExperimental({
+    required this.seleccionado,
+    required this.onTap,
+  });
+
+  final bool seleccionado;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colores = theme.colorScheme;
+    return Material(
+      color: seleccionado
+          ? colores.primaryContainer.withValues(alpha: 0.35)
+          : colores.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: seleccionado ? colores.primary : colores.outlineVariant,
+          width: seleccionado ? 1.5 : 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                Icons.science_outlined,
+                size: 20,
+                color: seleccionado ? colores.primary : colores.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'NeoFy Experimental',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    T(
+                      'Interfaz 1:1 en pruebas sin modificar los temas estables.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colores.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                seleccionado
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 20,
+                color: seleccionado ? colores.primary : colores.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

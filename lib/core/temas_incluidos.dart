@@ -53,6 +53,30 @@ const Tema temaNeoFyClaro = Tema(
   ),
 );
 
+const Tema temaNeoFyExperimental = Tema(
+  id: kIdTemaExperimental,
+  nombre: 'NeoFy Experimental',
+  autor: 'NeoFy',
+  descripcion: 'Interfaz experimental 1:1 sin alterar los temas estables.',
+  brillo: BrilloDeTema.oscuro,
+  incluido: true,
+  radio: 8,
+  radioBoton: 22,
+  radioCaratula: 6,
+  tipografia: Tipografia(pesoTitulos: 700),
+  colores: Paleta(
+    primario: Color(0xFF1ED760),
+    sobrePrimario: Color(0xFF071A0E),
+    fondo: Color(0xFF000000),
+    superficie: Color(0xFF1F1F1F),
+    panel: Color(0xFF121212),
+    texto: Color(0xFFFFFFFF),
+    textoTenue: Color(0xFFB3B3B3),
+    borde: Color(0xFF363636),
+    error: Color(0xFFFF8A95),
+  ),
+);
+
 /// Temas retirados y a qué tema de NeoFy migra cada uno. Un `config.json`
 /// antiguo puede traer cualquiera de estos ids; al cargar se sustituye por el
 /// suyo y se guarda.
@@ -73,6 +97,7 @@ const Map<String, String> kTemasRetirados = {
 const List<Tema> temasIncluidos = [
   temaNeoFyNocturno,
   temaNeoFyClaro,
+  temaNeoFyExperimental,
 ];
 
 Tema? temaIncluidoPorId(String id) {

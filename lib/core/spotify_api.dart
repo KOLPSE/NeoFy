@@ -294,6 +294,22 @@ class SpotifyApi {
     );
   }
 
+  Future<ApiPage<Album>> myAlbums({int limit = 50, int offset = 0}) async {
+    final j = await _request('GET', '/me/albums',
+        query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
+    final raw = (j['items'] as List<dynamic>?) ?? const [];
+    return ApiPage(
+      items: raw
+          .whereType<Map<String, dynamic>>()
+          .map((it) => Album.fromJson(it['album'] as Map<String, dynamic>?))
+          .whereType<Album>()
+          .toList(),
+      hasMore: j['next'] != null,
+      rawCount: raw.length,
+      total: (j['total'] as num?)?.toInt(),
+    );
+  }
+
   Future<ApiPage<Track>> playlistItems(String id, {int limit = 50, int offset = 0}) async {
     final j = await _request('GET', '/playlists/$id/items',
         query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
@@ -711,12 +727,29 @@ class SpotifyApi {
       );
     }
 
+    ApiPage<Album> albumPage = const ApiPage.empty();
+    if (j.containsKey('albums') && j['albums'] is Map<String, dynamic>) {
+      final albums = j['albums'] as Map<String, dynamic>;
+      final raw = (albums['items'] as List<dynamic>?) ?? const [];
+      albumPage = ApiPage(
+        items: raw
+            .map((a) => Album.fromJson(a as Map<String, dynamic>?))
+            .whereType<Album>()
+            .where((a) => a.id.isNotEmpty)
+            .toList(),
+        hasMore: albums['next'] != null,
+        rawCount: raw.length,
+        total: (albums['total'] as num?)?.toInt(),
+      );
+    }
+
     final shows = j['shows'] as Map<String, dynamic>?;
     final rawShows = shows?['items'] as List<dynamic>? ?? const [];
     return SearchResults(
       tracks: trackPage,
       playlists: playlistPage,
       artists: artistPage,
+      albums: albumPage,
       podcasts: ApiPage(
         items: rawShows
             .whereType<Map<String, dynamic>>()

@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.3.100';
+const String kVersion = '1.7.3.101';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -75,6 +75,8 @@ const String kDeviceName = 'NeoFy';
 const String kIdTemaNocturno = 'neofy-nocturno';
 
 const String kIdTemaClaro = 'neofy-claro';
+
+const String kIdTemaExperimental = 'neofy-experimental';
 
 const String kTemaPorDefecto = kIdTemaNocturno;
 
@@ -205,6 +207,12 @@ class AppConfig {
   ModoTransicion modoTransicion;
   int crossfadeSegundos;
 
+  /// Preferencias locales de Biblioteca unificada y búsquedas recientes.
+  List<String> bibliotecaFijados;
+  String bibliotecaOrden;
+  String bibliotecaVista;
+  List<String> busquedasRecientes;
+
   Future<void> _guardado = Future.value();
 
   AppConfig({
@@ -229,13 +237,19 @@ class AppConfig {
     CanalActualizacion? canalActualizacion,
     this.modoTransicion = ModoTransicion.desactivado,
     int crossfadeSegundos = 5,
+    List<String>? bibliotecaFijados,
+    this.bibliotecaOrden = 'recientes',
+    this.bibliotecaVista = 'lista',
+    List<String>? busquedasRecientes,
   }) : temaColores = temaColores ?? {},
        desfasesLetraMs = desfasesLetraMs ?? {},
        canalActualizacion = canalActualizacion ?? canalDeVersion(kVersion),
        crossfadeSegundos = crossfadeSegundos.clamp(
          kCrossfadeMinSegundos,
          kCrossfadeMaxSegundos,
-       );
+       ),
+       bibliotecaFijados = bibliotecaFijados ?? ['neofy:liked'],
+       busquedasRecientes = busquedasRecientes ?? [];
 
   static File get _file => File(p.join(appDataDir().path, 'config.json'));
 
@@ -290,6 +304,20 @@ class AppConfig {
                   kLimiteDesfaseLetraMs,
                 ),
         },
+        bibliotecaFijados: map['bibliotecaFijados'] is List
+            ? [
+                for (final s in (map['bibliotecaFijados'] as List))
+                  if (s is String && s.isNotEmpty) s,
+              ]
+            : null,
+        bibliotecaOrden: (map['bibliotecaOrden'] as String?) ?? 'recientes',
+        bibliotecaVista: (map['bibliotecaVista'] as String?) ?? 'lista',
+        busquedasRecientes: map['busquedasRecientes'] is List
+            ? [
+                for (final s in (map['busquedasRecientes'] as List))
+                  if (s is String && s.trim().isNotEmpty) s.trim(),
+              ]
+            : null,
       );
     } catch (_) {
       return AppConfig();
@@ -331,6 +359,11 @@ class AppConfig {
         'canalActualizacion': canalActualizacion.valor,
         'modoTransicion': modoTransicion.name,
         'crossfadeSegundos': crossfadeSegundos,
+        'bibliotecaFijados': bibliotecaFijados,
+        'bibliotecaOrden': bibliotecaOrden,
+        'bibliotecaVista': bibliotecaVista,
+        if (busquedasRecientes.isNotEmpty)
+          'busquedasRecientes': busquedasRecientes,
       }),
     );
   }

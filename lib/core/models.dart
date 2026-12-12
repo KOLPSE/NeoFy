@@ -307,12 +307,14 @@ class SearchResults {
   final ApiPage<Track> tracks;
   final ApiPage<Playlist> playlists;
   final ApiPage<Artist> artists;
+  final ApiPage<Album> albums;
   final ApiPage<Podcast> podcasts;
 
   const SearchResults({
     this.tracks = const ApiPage.empty(),
     this.playlists = const ApiPage.empty(),
     this.artists = const ApiPage.empty(),
+    this.albums = const ApiPage.empty(),
     this.podcasts = const ApiPage.empty(),
   });
 
