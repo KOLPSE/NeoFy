@@ -10,6 +10,7 @@ import 'package:neofy/core/auth.dart';
 import 'package:neofy/core/carpetas_store.dart';
 import 'package:neofy/core/followed_playlists_store.dart';
 import 'package:neofy/core/home_store.dart';
+import 'package:neofy/core/letras_service.dart';
 import 'package:neofy/core/librespot.dart';
 import 'package:neofy/core/liked_store.dart';
 import 'package:neofy/core/metadata_sidecar.dart';
@@ -23,6 +24,7 @@ import 'package:neofy/core/updater.dart';
 import 'package:neofy/ui/art_image.dart';
 import 'package:neofy/ui/atajos.dart';
 import 'package:neofy/ui/cabecera_coleccion.dart';
+import 'package:neofy/ui/letra_sincronizada.dart';
 import 'package:neofy/ui/lyrics_view.dart';
 import 'package:neofy/ui/now_playing_bar.dart';
 import 'package:neofy/ui/pantalla_completa.dart';
@@ -2206,6 +2208,99 @@ void main() {
       player.dispose();
     },
   );
+
+  testWidgets(
+    'LyricsView se desmonta sin crear Ticker en dispose con y sin letra activa',
+    (t) async {
+      final config = _ConfigFalsa();
+      final auth = SpotifyAuth(config);
+      final api = _ApiFalsa(auth);
+      const pista = Track(
+        id: 'lyr1',
+        uri: 'spotify:track:lyr1',
+        name: 'Verso Libre',
+        artists: 'Autor Test',
+        album: 'Disco Test',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 120000,
+        isLocal: false,
+      );
+      final player = PlayerController(api, config)
+        ..state = const Playback(
+          track: pista,
+          isPlaying: false,
+          progressMs: 0,
+          deviceId: 'dev1',
+          deviceName: 'NeoFy',
+          volumePercent: 50,
+          shuffle: false,
+          repeat: 'off',
+          contextUri: null,
+        );
+      addTearDown(player.dispose);
+
+      final letrasVacias = _LetrasFalsas(null);
+      addTearDown(letrasVacias.dispose);
+
+      // 1. Montar sin letra disponible ni reproducción y desmontar directo.
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LyricsView(
+              track: pista,
+              player: player,
+              letrasService: letrasVacias,
+              onClose: _noop,
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+      expect(t.takeException(), isNull);
+
+      // 2. Montar con letra sincronizada reproduciéndose y desmontar tras iniciar latido.
+      final letrasConLineas = _LetrasFalsas(
+        ResultadoLetra(
+          LineaDeLetra.leer({
+            'syncedLyrics': '[00:01.00] Primera línea\n[00:04.00] Segunda línea',
+          }, 120000),
+          'Primera línea\nSegunda línea',
+        ),
+      );
+      addTearDown(letrasConLineas.dispose);
+      player.state = player.state.copyWith(isPlaying: true);
+
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LyricsView(
+              track: pista,
+              player: player,
+              letrasService: letrasConLineas,
+              onClose: _noop,
+            ),
+          ),
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 50));
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+      expect(t.takeException(), isNull);
+    },
+  );
+}
+
+class _LetrasFalsas extends LetrasService {
+  _LetrasFalsas(this.resultado);
+
+  final ResultadoLetra? resultado;
+
+  @override
+  Future<ResultadoLetra?> obtener(Track track, {bool forzar = false}) async =>
+      resultado;
 }
 
 class _AuthConPermiso extends SpotifyAuth {

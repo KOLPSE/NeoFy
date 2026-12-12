@@ -43,9 +43,9 @@ typedef _SegmentoKaraoke = ({String anterior, String actual, String siguiente});
 class _LyricsViewState extends State<LyricsView>
     with SingleTickerProviderStateMixin {
   late Future<ResultadoLetra?> _request;
+  bool get _letrasPropio => widget.letrasService == null;
   late final LetrasService _letras =
       widget.letrasService ?? LetrasService(cliente: widget.cliente);
-  late final bool _letrasPropio = widget.letrasService == null;
   final _activeLine = GlobalKey();
   final _segmento = ValueNotifier<_SegmentoKaraoke>(
     (anterior: '', actual: '', siguiente: ''),
@@ -54,11 +54,7 @@ class _LyricsViewState extends State<LyricsView>
   final _desfaseVoz = ValueNotifier<int>(0);
   bool _tickersActivos = true;
   Duration _ultimoTickLatido = Duration.zero;
-  late final Ticker _latido = createTicker((elapsed) {
-    if (elapsed - _ultimoTickLatido < const Duration(milliseconds: 33)) return;
-    _ultimoTickLatido = elapsed;
-    _sincronizarTiempo();
-  });
+  Ticker? _latido;
   late FuenteDeteccionVoz _fuenteVoz;
   late bool _fuentePropia;
   final _controladorVoz = ControladorSincronizacionPorVoz();
@@ -140,7 +136,8 @@ class _LyricsViewState extends State<LyricsView>
     } else {
       unawaited(_fuenteVoz.detener());
     }
-    _latido.dispose();
+    _latido?.dispose();
+    _latido = null;
     _segmento.dispose();
     _indice.dispose();
     _desfaseVoz.dispose();
@@ -148,7 +145,17 @@ class _LyricsViewState extends State<LyricsView>
     super.dispose();
   }
 
+  Ticker _asegurarLatido() =>
+      _latido ??= createTicker((elapsed) {
+        if (elapsed - _ultimoTickLatido < const Duration(milliseconds: 33)) {
+          return;
+        }
+        _ultimoTickLatido = elapsed;
+        _sincronizarTiempo();
+      });
+
   void _sincronizarTiempo() {
+    if (!mounted) return;
     if (widget.player.state.track?.uri != widget.track.uri) return;
     final baseMs = widget.player.posicionActualMs + _desfaseMs;
     final ms = _sincVoz && _lineas.isNotEmpty
@@ -167,16 +174,21 @@ class _LyricsViewState extends State<LyricsView>
   }
 
   void _actualizarLatido() {
+    if (!mounted) return;
     final animar =
         _lineas.isNotEmpty && widget.player.state.isPlaying && _tickersActivos;
-    if (animar == _latido.isActive) return;
-    _sincronizarTiempo();
-    if (animar) {
-      _ultimoTickLatido = Duration.zero;
-      _latido.start();
-    } else {
-      _latido.stop();
+    final latido = _latido;
+    if (!animar) {
+      if (latido != null && latido.isActive) {
+        _sincronizarTiempo();
+        latido.stop();
+      }
+      return;
     }
+    if (latido != null && latido.isActive) return;
+    _sincronizarTiempo();
+    _ultimoTickLatido = Duration.zero;
+    _asegurarLatido().start();
   }
 
   int _buscarIndiceLinea(int ms) {
@@ -309,7 +321,7 @@ class _LyricsViewState extends State<LyricsView>
   void _centerLine() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = _activeLine.currentContext;
-      if (!mounted || !_follow || target == null) return;
+      if (!mounted || !_follow || target == null || !target.mounted) return;
       unawaited(
         Scrollable.ensureVisible(
           target,
