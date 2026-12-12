@@ -1681,10 +1681,14 @@ class _AppShellState extends State<AppShell> {
           home: widget.home,
           player: widget.player,
           likes: widget.likes,
+          playlists: _playlists,
+          albumesBiblioteca: _albumesBiblioteca,
           onReauth: widget.onReauth,
           onAbrirArtista: _abrirArtista,
           onAbrirAlbum: _abrirAlbum,
           onAbrirAlbumDePista: _abrirAlbumDePista,
+          onAbrirPlaylist: (pl) => _navegar(_View.playlist, playlist: pl),
+          onAbrirLiked: () => _navegar(_View.liked),
           onAbrirPodcasts: () => _navegar(_View.podcasts),
         );
       case _View.search:

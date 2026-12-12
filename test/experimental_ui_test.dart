@@ -25,11 +25,13 @@ import 'package:neofy/ui/art_image.dart';
 import 'package:neofy/ui/atajos.dart';
 import 'package:neofy/ui/botones_transporte.dart';
 import 'package:neofy/ui/cabecera_coleccion.dart';
+import 'package:neofy/ui/home_screen.dart';
 import 'package:neofy/ui/letra_sincronizada.dart';
 import 'package:neofy/ui/lyrics_view.dart';
 import 'package:neofy/ui/now_playing_bar.dart';
 import 'package:neofy/ui/pantalla_completa.dart';
 import 'package:neofy/ui/shell.dart';
+import 'package:neofy/ui/tira_horizontal.dart';
 import 'package:neofy/ui/track_tile.dart';
 
 class _ConfigFalsa extends AppConfig {
@@ -2300,6 +2302,450 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump();
       expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Home Experimental usa chips sticky blanco/negro sin título Inicio, enriquece accesos y abre Mostrar todo',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      addTearDown(() => modoRendimiento.value = false);
+
+      final config = _ConfigFalsa();
+      final auth = _AuthConPermiso(config);
+      final api = _ApiFalsa(auth);
+      final player = PlayerController(api, config)
+        ..premiumChecked = true
+        ..isPremium = true
+        ..ourDeviceId = 'dev1';
+      final temas = TemaStore(config);
+      final likes = LikedStore(api: api, auth: auth, directorio: Directory.systemTemp)
+        ..seedSaved(const ['spotify:track:like1']);
+      final home = _HomeFalso(api: api, auth: auth)
+        ..recientes = [
+          for (var i = 1; i <= 12; i++)
+            Track(
+              id: 'rec_$i',
+              uri: 'spotify:track:rec_$i',
+              name: 'Escucha $i',
+              artists: 'Artista $i',
+              album: 'Álbum Único $i',
+              artSmall: null,
+              artMedium: null,
+              durationMs: 180000,
+              isLocal: false,
+            ),
+        ]
+        ..artistas = [
+          for (var i = 1; i <= 7; i++)
+            Artist(
+              id: 'art_$i',
+              uri: 'spotify:artist:art_$i',
+              name: 'Artista Home $i',
+              art: null,
+            ),
+        ]
+        ..novedades = [
+          for (var i = 1; i <= 7; i++)
+            Album(
+              id: 'alb_$i',
+              uri: 'spotify:album:alb_$i',
+              name: 'Álbum Home $i',
+              artists: 'Banda $i',
+              art: null,
+            ),
+        ]
+        ..masEscuchadas = [
+          for (var i = 1; i <= 6; i++)
+            Track(
+              id: 'top_$i',
+              uri: 'spotify:track:top_$i',
+              name: 'Top Pista $i',
+              artists: 'Top Artista $i',
+              album: 'Top Disco $i',
+              artSmall: null,
+              artMedium: null,
+              durationMs: 190000,
+              isLocal: false,
+            ),
+        ];
+
+      addTearDown(() {
+        temas.dispose();
+        player.dispose();
+        likes.dispose();
+        home.dispose();
+      });
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: Scaffold(
+            body: HomeScreen(
+              home: home,
+              player: player,
+              likes: likes,
+              playlists: const [
+                Playlist(
+                  id: 'pl_home',
+                  uri: 'spotify:playlist:pl_home',
+                  name: 'Lista Rica',
+                  owner: 'Yo',
+                  ownerId: 'u1',
+                  art: null,
+                  trackCount: 10,
+                ),
+              ],
+              albumesBiblioteca: const [
+                Album(
+                  id: 'alb_bib_home',
+                  uri: 'spotify:album:alb_bib_home',
+                  name: 'Disco Rico',
+                  artists: 'Grupo Rico',
+                  art: null,
+                ),
+              ],
+              onReauth: _noop,
+              onAbrirArtista: (_) {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      // Sin título redundante "Inicio"
+      expect(find.text('Inicio'), findsNothing);
+
+      // Chips sticky con contraste blanco/negro
+      final chipTodoContainer = t.widget<AnimatedContainer>(
+        find
+            .ancestor(
+              of: find.text('Todo'),
+              matching: find.byType(AnimatedContainer),
+            )
+            .first,
+      );
+      final chipTodoDeco = chipTodoContainer.decoration as ShapeDecoration;
+      expect(chipTodoDeco.color, Colors.white);
+      expect(t.widget<Text>(find.text('Todo')).style?.color, Colors.black);
+
+      final chipMusicaContainer = t.widget<AnimatedContainer>(
+        find
+            .ancestor(
+              of: find.text('Música'),
+              matching: find.byType(AnimatedContainer),
+            )
+            .first,
+      );
+      final chipMusicaDeco = chipMusicaContainer.decoration as ShapeDecoration;
+      expect(chipMusicaDeco.color, Colors.white.withValues(alpha: 0.10));
+      expect(t.widget<Text>(find.text('Música')).style?.color, Colors.white);
+
+      final yChipsInicial = t.getTopLeft(find.text('Todo')).dy;
+      expect(yChipsInicial, lessThan(52));
+
+      // Enriquecimiento con contextos reales cargados
+      expect(find.text('Canciones que te gustan'), findsOneWidget);
+      expect(find.text('Lista Rica'), findsOneWidget);
+      expect(find.text('Disco Rico'), findsOneWidget);
+
+      // Lo que más escuchas se muestra como carrusel horizontal, no lista TrackTile
+      expect(find.byType(TrackTile), findsNothing);
+      expect(find.byType(TiraDeCanciones), findsWidgets);
+
+      // Cambiar chip a Música actualiza contraste blanco/negro
+      await t.tap(find.text('Música'));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.text('Música')).style?.color, Colors.black);
+      expect(t.widget<Text>(find.text('Todo')).style?.color, Colors.white);
+      await t.tap(find.text('Todo'));
+      await t.pumpAndSettle();
+
+      // Hover en acceso rápido actualiza gradiente ambiental y muestra botón Play #1ED760
+      final gradienteFinder = find.byType(AnimatedContainer).first;
+      final decoAntes =
+          (t.widget<AnimatedContainer>(gradienteFinder).decoration
+                  as BoxDecoration)
+              .gradient
+              as LinearGradient;
+      final puntero = TestPointer(10, PointerDeviceKind.mouse);
+      await t.sendEventToBinding(puntero.hover(t.getCenter(find.text('Lista Rica'))));
+      await t.pumpAndSettle();
+      final decoDespues =
+          (t.widget<AnimatedContainer>(gradienteFinder).decoration
+                  as BoxDecoration)
+              .gradient
+              as LinearGradient;
+      expect(decoDespues.colors.first, isNot(equals(decoAntes.colors.first)));
+
+      // Al hacer scroll, los chips permanecen fijados arriba (sticky)
+      await t.drag(find.byType(CustomScrollView), const Offset(0, -320));
+      await t.pumpAndSettle();
+      expect((t.getTopLeft(find.text('Todo')).dy - yChipsInicial).abs(), lessThan(1.0));
+
+      // Mostrar todo abre cuadrícula completa con botón Volver
+      final mostrarTodoFinder = find.text('Mostrar todo').first;
+      await t.ensureVisible(mostrarTodoFinder);
+      await t.pumpAndSettle();
+      await t.tap(mostrarTodoFinder);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Volver'), findsOneWidget);
+      expect(find.byType(Wrap), findsOneWidget);
+      await t.tap(find.byTooltip('Volver'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Volver'), findsNothing);
+
+      // Modo rendimiento deja gradiente sin errores
+      modoRendimiento.value = true;
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Home Experimental escala rejilla responsive, alinea artistas a la izquierda, muestra flechas al hover y no desborda a 1024x768 y 1440x900',
+    (t) async {
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      final config = _ConfigFalsa();
+      final auth = _AuthConPermiso(config);
+      final api = _ApiFalsa(auth);
+      final player = PlayerController(api, config)
+        ..premiumChecked = true
+        ..isPremium = true
+        ..ourDeviceId = 'dev1';
+      final temas = TemaStore(config);
+      final settings = Settings(config);
+      final dir = Directory.systemTemp;
+      final likes = LikedStore(api: api, auth: auth, directorio: dir);
+      final followed = FollowedPlaylistsStore(
+        api: api,
+        auth: auth,
+        obtenerUserId: () => 'u1',
+      );
+      final favoritos = ArtistasFavoritosStore(api: api, auth: auth);
+      final carpetas = CarpetasStore(directorio: dir);
+      final home = _HomeFalso(api: api, auth: auth)
+        ..recientes = [
+          for (var i = 1; i <= 8; i++)
+            Track(
+              id: 'r_$i',
+              uri: 'spotify:track:r_$i',
+              name: 'Rápida $i',
+              artists: 'Artista $i',
+              album: 'Álbum $i',
+              artSmall: null,
+              artMedium: null,
+              durationMs: 180000,
+              isLocal: false,
+            ),
+        ]
+        ..artistas = [
+          for (var i = 1; i <= 8; i++)
+            Artist(
+              id: 'ar_$i',
+              uri: 'spotify:artist:ar_$i',
+              name: 'Artista Cir $i',
+              art: null,
+            ),
+        ]
+        ..novedades = [
+          for (var i = 1; i <= 8; i++)
+            Album(
+              id: 'al_$i',
+              uri: 'spotify:album:al_$i',
+              name: 'Novedad $i',
+              artists: 'Subtítulo muy largo de prueba para dos líneas $i',
+              art: null,
+            ),
+        ]
+        ..masEscuchadas = [
+          for (var i = 1; i <= 6; i++)
+            Track(
+              id: 'm_$i',
+              uri: 'spotify:track:m_$i',
+              name: 'Más Escuchada $i',
+              artists: 'Intérprete $i',
+              album: 'LP $i',
+              artSmall: null,
+              artMedium: null,
+              durationMs: 180000,
+              isLocal: false,
+            ),
+        ];
+      final sidecar = MetadataSidecar();
+      final librespot = LibrespotManager(config);
+      final ram = ResourceMonitor(pidsDeSidecars: () => const []);
+      final updater = Updater();
+
+      var playerDisposed = false;
+      addTearDown(() {
+        temas.dispose();
+        settings.dispose();
+        if (!playerDisposed) player.dispose();
+        likes.dispose();
+        followed.dispose();
+        favoritos.dispose();
+        carpetas.dispose();
+        home.dispose();
+        sidecar.dispose();
+        librespot.dispose();
+        ram.dispose();
+        updater.dispose();
+      });
+
+      // 1. Validar AppShell completo a 1024x768 sin desbordes
+      await t.binding.setSurfaceSize(const Size(1024, 768));
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: AppShell(
+            api: api,
+            auth: auth,
+            player: player,
+            librespot: librespot,
+            sidecar: sidecar,
+            likes: likes,
+            followed: followed,
+            favoritos: favoritos,
+            home: home,
+            carpetas: carpetas,
+            ram: ram,
+            settings: settings,
+            temas: temas,
+            updater: updater,
+            onSalirParaActualizar: _noop,
+            onReiniciarAudio: _noop,
+            onLogout: _noop,
+            onReauth: _noop,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      // En 1024x768 el panel tiene <820px -> 2 columnas y 48px de alto
+      expect(t.getTopLeft(find.text('Rápida 3')).dy, greaterThan(t.getTopLeft(find.text('Rápida 1')).dy));
+      final cardRapida1 = find
+          .ancestor(
+            of: find.text('Rápida 1'),
+            matching: find.byType(SizedBox),
+          )
+          .first;
+      expect(t.getSize(cardRapida1).height, 48.0);
+
+      // Artistas circulares del mismo tamaño que álbumes y alineados a la izquierda
+      await t.ensureVisible(find.byType(TiraDeArtistas));
+      await t.pumpAndSettle();
+      final artArtista = find
+          .descendant(
+            of: find.byType(TiraDeArtistas),
+            matching: find.byType(ArtImage),
+          )
+          .first;
+      final sizeArtista = t.getSize(artArtista);
+      expect(sizeArtista.width, greaterThanOrEqualTo(154.0));
+      final leftAvatar = t.getTopLeft(artArtista).dx;
+      final leftNombreArtista = t.getTopLeft(find.text('Artista Cir 1')).dx;
+      expect((leftNombreArtista - leftAvatar).abs(), lessThanOrEqualTo(1.0));
+      expect(t.widget<Text>(find.text('Artista Cir 1')).textAlign, TextAlign.start);
+      expect(find.text('Artista'), findsWidgets);
+
+      // Flechas de carrusel ocultas por defecto y visibles solo al hacer hover en estantería
+      final tiraArtistas = find.byType(TiraHorizontal).first;
+      expect(
+        find.descendant(of: tiraArtistas, matching: find.byIcon(Icons.chevron_right)),
+        findsNothing,
+      );
+      final puntero = TestPointer(11, PointerDeviceKind.mouse);
+      await t.sendEventToBinding(puntero.hover(t.getCenter(tiraArtistas)));
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(of: tiraArtistas, matching: find.byIcon(Icons.chevron_right)),
+        findsOneWidget,
+      );
+
+      // Hover sobre tarjeta de artista muestra fondo #1F1F1F y Play flotante de 48px
+      await t.sendEventToBinding(puntero.hover(t.getCenter(find.text('Artista Cir 1'))));
+      await t.pumpAndSettle();
+      final cardArtistaContainer = t.widget<AnimatedContainer>(
+        find
+            .ancestor(
+              of: find.text('Artista Cir 1'),
+              matching: find.byType(AnimatedContainer),
+            )
+            .first,
+      );
+      expect((cardArtistaContainer.decoration as BoxDecoration).color, const Color(0xFF1F1F1F));
+      final playFlotante = find
+          .descendant(
+            of: find.byType(TiraDeArtistas),
+            matching: find.byIcon(Icons.play_arrow_rounded),
+          )
+          .first;
+      final playBox = find
+          .ancestor(of: playFlotante, matching: find.byType(SizedBox))
+          .first;
+      expect(t.getSize(playBox), const Size(48, 48));
+
+      await t.ensureVisible(find.byType(TiraDeAlbumes));
+      await t.pumpAndSettle();
+      final artAlbum = find
+          .descendant(
+            of: find.byType(TiraDeAlbumes),
+            matching: find.byType(ArtImage),
+          )
+          .first;
+      expect(sizeArtista, equals(t.getSize(artAlbum)));
+
+      // 2. Validar AppShell completo a 1440x900 sin desbordes y rejilla 2x4
+      await t.binding.setSurfaceSize(const Size(1440, 900));
+      await t.pumpAndSettle();
+      await t.drag(
+        find.descendant(
+          of: find.byType(HomeScreen),
+          matching: find.byType(CustomScrollView),
+        ),
+        const Offset(0, 600),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(
+        t.getTopLeft(find.text('Rápida 4')).dy,
+        equals(t.getTopLeft(find.text('Rápida 1')).dy),
+      );
+
+      // 3. Validar panel ancho (>= 1141 px) escalando accesos rápidos a 64px de alto
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: Scaffold(
+            body: HomeScreen(
+              home: home,
+              player: player,
+              likes: likes,
+              onReauth: _noop,
+              onAbrirArtista: (_) {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final cardAncha = find
+          .ancestor(
+            of: find.text('Rápida 1'),
+            matching: find.byType(SizedBox),
+          )
+          .first;
+      expect(t.getSize(cardAncha).height, 64.0);
+
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump(const Duration(milliseconds: 200));
+      playerDisposed = true;
+      player.dispose();
     },
   );
 }
