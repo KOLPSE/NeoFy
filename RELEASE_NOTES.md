@@ -4,6 +4,7 @@
 - **Biblioteca y navegación superior:** Biblioteca unificada con filtros (`Playlists`, `Artistas`, `Álbumes`), búsqueda instantánea, ordenación, vistas (`Lista`, `Compacta`, `Cuadrícula`), elementos fijados, botón `+ Crear` en cabecera, Play al pasar el ratón y botón `Explorar` junto al buscador.
 - **Reproducción, cola y atajos:** selector de dispositivos Connect, botón de panel Reproducción actual, indicadores de estado activo, título clicable al álbum, tiempo restante (`-m:ss`), rueda de volumen, cola separada por contexto, atajos completos (`Ctrl+/`) y vista de pantalla completa (`F11` / `Esc`).
 - **Listas, inicio, búsqueda, artista e interacciones:** filas interactivas con Play o ecualizador en el índice, filtro y orden local en listas, cabeceras colapsables unificadas (incluido Álbum), Inicio con filtros y cuadrícula `2x4`, Búsqueda con resultado principal/álbumes/historial, perfil de Artista ampliable (5 a 10 populares y filtros de discografía), menús contextuales con clic derecho y arrastrar/soltar nativo.
+- **Rediseño 1:1 de Inicio en NeoFy Experimental:** cabecera fija de filtros (`Todo`, `Música`, `Pódcasts`), degradado ambiental superior dinámico al pasar el ratón, rejilla de accesos rápidos `2x4` enriquecida con tus contextos, estanterías con `Mostrar todo`, avatares circulares de artistas y carrusel `Lo que más escuchas`.
 - Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect.
 
 ## Fixes
