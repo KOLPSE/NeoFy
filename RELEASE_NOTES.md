@@ -8,6 +8,8 @@
 
 ## Fixes
 
+- Centrados los controles de reproducción en la barra inferior (`3 : 4 : 3` en **NeoFy Experimental**) y alineados en la esquina superior derecha los botones de Pantalla Completa.
+- Unificados los controles de reproducción, el orden de listas y los indicadores compartidos para evitar duplicados e iconos repetidos.
 - Respeta el **Modo rendimiento** limitando animaciones, degradados y efectos de Pantalla Completa para conservar el consumo reducido de memoria.
 - Mantiene intactos los temas estables `NeoFy Nocturno` y `NeoFy Claro` mientras no se seleccione **NeoFy Experimental**.
 - Incorporadas pruebas dedicadas (`experimental_ui_test.dart`) para cubrir atajos, interacciones y vistas experimentales.

@@ -1048,7 +1048,6 @@ class _SearchScreenState extends State<SearchScreen> {
             children: [
               for (final cat in _categoriasExplorar)
                 ActionChip(
-                  avatar: const Icon(Icons.explore_outlined, size: 16),
                   label: T(cat),
                   onPressed: () => _seleccionarBusquedaReciente(cat),
                 ),

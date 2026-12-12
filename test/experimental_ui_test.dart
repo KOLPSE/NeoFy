@@ -23,6 +23,7 @@ import 'package:neofy/core/tema_store.dart';
 import 'package:neofy/core/updater.dart';
 import 'package:neofy/ui/art_image.dart';
 import 'package:neofy/ui/atajos.dart';
+import 'package:neofy/ui/botones_transporte.dart';
 import 'package:neofy/ui/cabecera_coleccion.dart';
 import 'package:neofy/ui/letra_sincronizada.dart';
 import 'package:neofy/ui/lyrics_view.dart';
@@ -540,6 +541,9 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
+
+      final playCentroX = t.getCenter(find.byType(BotonPlayExpresivo)).dx;
+      expect((playCentroX - 410.0).abs(), lessThanOrEqualTo(4.0));
 
       final btnPanel = find.byTooltip('Vista de reproducción actual');
       expect(btnPanel, findsOneWidget);
@@ -2058,7 +2062,14 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.byTooltip('Salir de pantalla completa'), findsOneWidget);
+      final btnSalir = find.byTooltip('Salir de pantalla completa');
+      expect(btnSalir, findsOneWidget);
+      expect(t.getTopRight(btnSalir).dx, greaterThan(1220.0));
+      final playFs = find.descendant(
+        of: find.byType(PantallaCompletaNowPlaying),
+        matching: find.byType(BotonPlayExpresivo),
+      );
+      expect((t.getCenter(playFs).dx - 640.0).abs(), lessThanOrEqualTo(4.0));
 
       // Mostrar y ocultar letra sincronizada en el modo inmersivo
       await t.tap(find.byTooltip('Mostrar letra'));

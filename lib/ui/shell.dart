@@ -50,6 +50,7 @@ import 'queue_screen.dart';
 import 'right_sidebar.dart';
 import 'search_screen.dart';
 import 'texto_traducido.dart';
+import 'track_tile.dart' show PillDeArrastre;
 
 enum _View {
   home,
@@ -3067,58 +3068,6 @@ class _Sidebar extends StatelessWidget {
     );
   }
 
-  Widget _pillArrastre(
-    BuildContext context, {
-    required IconData icono,
-    required String titulo,
-  }) {
-    final tema = Theme.of(context);
-    final colores = tema.colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: colores.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: colores.outlineVariant.withValues(alpha: 0.7),
-          ),
-          boxShadow: modoRendimiento.value
-              ? null
-              : const [
-                  BoxShadow(
-                    color: Color(0x55000000),
-                    blurRadius: 12,
-                    offset: Offset(0, 4),
-                  ),
-                ],
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icono, size: 16, color: colores.primary),
-              const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 200),
-                child: Text(
-                  titulo,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tema.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: colores.onSurface,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _conDragYDropPlaylist(
     BuildContext context, {
     required Playlist playlist,
@@ -3139,10 +3088,10 @@ class _Sidebar extends StatelessWidget {
       data: playlist,
       maxSimultaneousDrags: 1,
       dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: _pillArrastre(
-        context,
+      feedback: PillDeArrastre(
         icono: Icons.queue_music_rounded,
         titulo: playlist.name,
+        maxWidth: 200,
       ),
       childWhenDragging: modoRendimiento.value
           ? conDropPista

@@ -303,52 +303,9 @@ class _TrackTileState extends State<TrackTile> {
       data: track,
       maxSimultaneousDrags: 1,
       dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: Material(
-        color: Colors.transparent,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
-            ),
-            boxShadow: modoRendimiento.value
-                ? null
-                : const [
-                    BoxShadow(
-                      color: Color(0x55000000),
-                      blurRadius: 12,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.music_note_rounded,
-                  size: 16,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  child: Text(
-                    track.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+      feedback: PillDeArrastre(
+        icono: Icons.music_note_rounded,
+        titulo: track.name,
       ),
       childWhenDragging: modoRendimiento.value
           ? conHover
@@ -356,6 +313,85 @@ class _TrackTileState extends State<TrackTile> {
       child: conHover,
     );
   }
+}
+
+class PillDeArrastre extends StatelessWidget {
+  const PillDeArrastre({
+    super.key,
+    required this.icono,
+    required this.titulo,
+    this.maxWidth = 220,
+  });
+
+  final IconData icono;
+  final String titulo;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colores.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: colores.outlineVariant.withValues(alpha: 0.7),
+          ),
+          boxShadow: modoRendimiento.value
+              ? null
+              : const [
+                  BoxShadow(
+                    color: Color(0x55000000),
+                    blurRadius: 12,
+                    offset: Offset(0, 4),
+                  ),
+                ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icono, size: 16, color: colores.primary),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: Text(
+                  titulo,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tema.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colores.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+({OrdenPistas orden, bool ascendente}) alternarOrdenPistas(
+  OrdenPistas actual,
+  bool ascendenteActual,
+  OrdenPistas columna,
+) {
+  if (columna == OrdenPistas.defecto) {
+    return (orden: OrdenPistas.defecto, ascendente: true);
+  }
+  if (actual == columna) {
+    if (ascendenteActual) {
+      return (orden: columna, ascendente: false);
+    }
+    return (orden: OrdenPistas.defecto, ascendente: true);
+  }
+  return (orden: columna, ascendente: true);
 }
 
 class _MiniEcualizador extends StatefulWidget {

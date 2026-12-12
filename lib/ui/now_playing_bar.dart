@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../core/home_store.dart';
@@ -10,22 +10,15 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
-import 'botones_transporte.dart';
-import 'icono_de_volumen.dart';
+import 'controles_reproduccion.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
-import 'onda_de_progreso.dart';
 import 'titulo_desplazable.dart';
 import 'texto_traducido.dart';
-import 'track_tile.dart';
+import 'track_tile.dart' show TrackActions;
 
-String formatMs(int ms) {
-  final total = (ms / 1000).round();
-  final m = total ~/ 60;
-  final s = total % 60;
-  return '$m:${s.toString().padLeft(2, '0')}';
-}
+export 'controles_reproduccion.dart' show formatMs;
 
 class NowPlayingBar extends StatefulWidget {
   const NowPlayingBar({
@@ -66,15 +59,11 @@ class NowPlayingBar extends StatefulWidget {
 }
 
 class _NowPlayingBarState extends State<NowPlayingBar> {
-  final ValueNotifier<double?> _dragMs = ValueNotifier(null);
-  final ValueNotifier<double?> _dragVolume = ValueNotifier(null);
   late Listenable _escucha;
 
   bool _cuotaIgnorada = false;
-  bool _mostrarTiempoRestante = false;
   bool _hoverCaratula = false;
   bool _hoverTitulo = false;
-  Timer? _debounceVolumenRueda;
 
   @override
   void initState() {
@@ -89,14 +78,6 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         oldWidget.librespot != widget.librespot) {
       _escucha = Listenable.merge([widget.player, widget.librespot]);
     }
-  }
-
-  @override
-  void dispose() {
-    _debounceVolumenRueda?.cancel();
-    _dragMs.dispose();
-    _dragVolume.dispose();
-    super.dispose();
   }
 
   @override
@@ -144,141 +125,220 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                     ? Row(
                         children: [
                           Expanded(
-                            flex: experimental ? 9 : 3,
+                            flex: 3,
                             child: _pistaActual(context, track, 48),
                           ),
                           SizedBox(width: experimental ? 8 : 12),
                           Expanded(
-                            flex: experimental ? 16 : 5,
+                            flex: experimental ? 4 : 5,
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 if (widget.player.isPremium)
-                                  _controles(context, mostrarPunto: experimental),
+                                  ControlesDeTransporte(
+                                    player: widget.player,
+                                    likes: widget.likes,
+                                    home: widget.home,
+                                    mostrarPunto: experimental,
+                                  ),
                                 if (widget.player.isPremium)
-                                  _progreso(context, duracion),
+                                  BarraProgresoPista(
+                                    player: widget.player,
+                                    durationMs: duracion,
+                                    permitirTiempoRestante: experimental,
+                                    anchoDerecho: experimental ? 44 : 40,
+                                  ),
                               ],
                             ),
                           ),
                           SizedBox(width: experimental ? 8 : 12),
                           Expanded(
-                            flex: experimental ? 15 : 3,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                if (experimental && widget.onPanelDerecho != null)
-                                  _BotonConPunto(
-                                    activo: widget.panelDerechoAbierto,
-                                    mostrarPunto: true,
-                                    child: IconButton(
-                                      tooltip: 'Vista de reproducción actual',
-                                      isSelected: widget.panelDerechoAbierto,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints.tightFor(
-                                        width: 28,
-                                        height: 28,
+                            flex: 3,
+                            child: LayoutBuilder(
+                              builder: (context, cons) {
+                                final numIconos =
+                                    (experimental &&
+                                                widget.onPanelDerecho != null
+                                            ? 1
+                                            : 0) +
+                                    (widget.onLetra != null ? 1 : 0) +
+                                    (widget.onCola != null ? 1 : 0) +
+                                    (experimental && widget.player.isPremium
+                                        ? 1
+                                        : 0) +
+                                    (experimental &&
+                                            widget.onPantallaCompleta != null
+                                        ? 1
+                                        : 0);
+                                final anchoBotones =
+                                    numIconos * (experimental ? 28.0 : 48.0);
+                                final maxVol = experimental
+                                    ? (cons.maxWidth - anchoBotones - 2.0)
+                                          .clamp(52.0, 120.0)
+                                    : math.min(
+                                        150.0,
+                                        math.max(
+                                          60.0,
+                                          cons.maxWidth - anchoBotones - 2.0,
+                                        ),
+                                      );
+                                return Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    if (experimental &&
+                                        widget.onPanelDerecho != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.panelDerechoAbierto,
+                                        mostrarPunto: true,
+                                        child: IconButton(
+                                          tooltip:
+                                              'Vista de reproducción actual',
+                                          isSelected:
+                                              widget.panelDerechoAbierto,
+                                          style: const ButtonStyle(
+                                            tapTargetSize:
+                                                MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 28,
+                                                height: 28,
+                                              ),
+                                          iconSize: 18,
+                                          onPressed: widget.onPanelDerecho,
+                                          icon: const Icon(
+                                            Icons.featured_play_list_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.featured_play_list,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
                                       ),
-                                      iconSize: 18,
-                                      onPressed: widget.onPanelDerecho,
-                                      icon: const Icon(
-                                        Icons.featured_play_list_outlined,
+                                    if (widget.onLetra != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.letraAbierta,
+                                        mostrarPunto: experimental,
+                                        child: IconButton(
+                                          tooltip: 'Letra',
+                                          isSelected: widget.letraAbierta,
+                                          style: experimental
+                                              ? const ButtonStyle(
+                                                  tapTargetSize:
+                                                      MaterialTapTargetSize
+                                                          .shrinkWrap,
+                                                )
+                                              : null,
+                                          padding: experimental
+                                              ? EdgeInsets.zero
+                                              : null,
+                                          constraints: experimental
+                                              ? const BoxConstraints.tightFor(
+                                                  width: 28,
+                                                  height: 28,
+                                                )
+                                              : null,
+                                          iconSize: experimental ? 18 : null,
+                                          onPressed:
+                                              widget.letraAbierta ||
+                                                  (track != null &&
+                                                      !track.isEpisode)
+                                              ? widget.onLetra
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.lyrics_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.lyrics,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
                                       ),
-                                      selectedIcon: Icon(
-                                        Icons.featured_play_list,
-                                        color: theme.colorScheme.primary,
+                                    if (widget.onCola != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.colaAbierta,
+                                        mostrarPunto: experimental,
+                                        child: IconButton(
+                                          tooltip: 'Cola',
+                                          isSelected: widget.colaAbierta,
+                                          style: experimental
+                                              ? const ButtonStyle(
+                                                  tapTargetSize:
+                                                      MaterialTapTargetSize
+                                                          .shrinkWrap,
+                                                )
+                                              : null,
+                                          padding: experimental
+                                              ? EdgeInsets.zero
+                                              : null,
+                                          constraints: experimental
+                                              ? const BoxConstraints.tightFor(
+                                                  width: 28,
+                                                  height: 28,
+                                                )
+                                              : null,
+                                          iconSize: experimental ? 18 : null,
+                                          onPressed: widget.onCola,
+                                          icon: const Icon(
+                                            Icons.queue_music_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.queue_music,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                if (widget.onLetra != null)
-                                  _BotonConPunto(
-                                    activo: widget.letraAbierta,
-                                    mostrarPunto: experimental,
-                                    child: IconButton(
-                                      tooltip: 'Letra',
-                                      isSelected: widget.letraAbierta,
-                                      padding: experimental
-                                          ? EdgeInsets.zero
-                                          : null,
-                                      constraints: experimental
-                                          ? const BoxConstraints.tightFor(
-                                              width: 28,
-                                              height: 28,
-                                            )
-                                          : null,
-                                      iconSize: experimental ? 18 : null,
-                                      onPressed:
-                                          widget.letraAbierta ||
-                                              (track != null && !track.isEpisode)
-                                          ? widget.onLetra
-                                          : null,
-                                      icon: const Icon(Icons.lyrics_outlined),
-                                      selectedIcon: Icon(
-                                        Icons.lyrics,
-                                        color: theme.colorScheme.primary,
+                                    if (experimental && widget.player.isPremium)
+                                      _BotonDispositivosConnect(
+                                        player: widget.player,
                                       ),
-                                    ),
-                                  ),
-                                if (widget.onCola != null)
-                                  _BotonConPunto(
-                                    activo: widget.colaAbierta,
-                                    mostrarPunto: experimental,
-                                    child: IconButton(
-                                      tooltip: 'Cola',
-                                      isSelected: widget.colaAbierta,
-                                      padding: experimental
-                                          ? EdgeInsets.zero
-                                          : null,
-                                      constraints: experimental
-                                          ? const BoxConstraints.tightFor(
-                                              width: 28,
-                                              height: 28,
-                                            )
-                                          : null,
-                                      iconSize: experimental ? 18 : null,
-                                      onPressed: widget.onCola,
-                                      icon: const Icon(
-                                        Icons.queue_music_outlined,
+                                    if (widget.player.isPremium)
+                                      Flexible(
+                                        child: ControlDeVolumen(
+                                          player: widget.player,
+                                          compacto: true,
+                                          estiloCompacto: experimental,
+                                          anchoMinimo: experimental
+                                              ? math.min(52.0, maxVol)
+                                              : 0,
+                                          anchoMaximo: maxVol,
+                                          soportaRueda: experimental,
+                                        ),
                                       ),
-                                      selectedIcon: Icon(
-                                        Icons.queue_music,
-                                        color: theme.colorScheme.primary,
+                                    if (experimental &&
+                                        widget.onPantallaCompleta != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.pantallaCompletaAbierta,
+                                        mostrarPunto: true,
+                                        child: IconButton(
+                                          tooltip: 'Pantalla completa (F11)',
+                                          isSelected:
+                                              widget.pantallaCompletaAbierta,
+                                          style: const ButtonStyle(
+                                            tapTargetSize:
+                                                MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 28,
+                                                height: 28,
+                                              ),
+                                          iconSize: 19,
+                                          onPressed: widget.onPantallaCompleta,
+                                          icon: const Icon(
+                                            Icons.fullscreen_rounded,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.fullscreen_exit_rounded,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                if (experimental && widget.player.isPremium)
-                                  _BotonDispositivosConnect(
-                                    player: widget.player,
-                                  ),
-                                if (widget.player.isPremium)
-                                  Flexible(
-                                    child: _volume(
-                                      widget.player.volumeShown,
-                                      compacto: true,
-                                      experimental: experimental,
-                                    ),
-                                  ),
-                                if (experimental && widget.onPantallaCompleta != null)
-                                  _BotonConPunto(
-                                    activo: widget.pantallaCompletaAbierta,
-                                    mostrarPunto: true,
-                                    child: IconButton(
-                                      tooltip: 'Pantalla completa (F11)',
-                                      isSelected: widget.pantallaCompletaAbierta,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints.tightFor(
-                                        width: 28,
-                                        height: 28,
-                                      ),
-                                      iconSize: 18,
-                                      onPressed: widget.onPantallaCompleta,
-                                      icon: const Icon(Icons.open_in_full_rounded),
-                                      selectedIcon: Icon(
-                                        Icons.close_fullscreen_rounded,
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -294,13 +354,23 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.player.isPremium) _controles(context),
-                                if (widget.player.isPremium) _progreso(context, duracion),
+                                if (widget.player.isPremium)
+                                  ControlesDeTransporte(
+                                    player: widget.player,
+                                    likes: widget.likes,
+                                    home: widget.home,
+                                  ),
+                                if (widget.player.isPremium)
+                                  BarraProgresoPista(
+                                    player: widget.player,
+                                    durationMs: duracion,
+                                  ),
                               ],
                             ),
                           ),
                           const SizedBox(width: 8),
-                          if (widget.player.isPremium) _volume(widget.player.volumeShown),
+                          if (widget.player.isPremium)
+                            ControlDeVolumen(player: widget.player),
                         ],
                       ),
               ),
@@ -434,7 +504,9 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 ),
                 onAbrir: widget.onAbrirArtista == null
                     ? null
-                    : (a) => widget.onAbrirArtista!(_artistaConFoto(a)),
+                    : (a) => widget.onAbrirArtista!(
+                          artistaConFotoDeLista(a, widget.home),
+                        ),
               ),
             ],
           ),
@@ -469,267 +541,15 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
           onIrArtista: widget.onAbrirArtista != null &&
                   track.listaDeArtistas.isNotEmpty
               ? () => widget.onAbrirArtista!(
-                    _artistaConFoto(track.listaDeArtistas.first),
+                    artistaConFotoDeLista(
+                      track.listaDeArtistas.first,
+                      widget.home,
+                    ),
                   )
               : null,
         ),
       ),
       child: fila,
-    );
-  }
-
-  Widget _controles(BuildContext context, {bool mostrarPunto = false}) {
-    final player = widget.player;
-    final state = player.state;
-    final theme = Theme.of(context);
-
-    final modoAleatorio = player.modoAleatorio;
-    String shuffleTooltip;
-    IconData shuffleIcon;
-    Color? shuffleColor;
-
-    switch (modoAleatorio) {
-      case ModoAleatorio.apagado:
-        shuffleTooltip = 'Aleatorio: Apagado';
-        shuffleIcon = Icons.shuffle;
-        shuffleColor = null;
-        break;
-      case ModoAleatorio.estandar:
-        shuffleTooltip = 'Aleatorio';
-        shuffleIcon = Icons.shuffle;
-        shuffleColor = theme.colorScheme.primary;
-        break;
-      case ModoAleatorio.inteligente:
-        shuffleTooltip = 'Aleatorio inteligente';
-        shuffleIcon = Icons.auto_awesome;
-        shuffleColor = theme.colorScheme.primary;
-        break;
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _BotonConPunto(
-          activo: modoAleatorio != ModoAleatorio.apagado,
-          mostrarPunto: mostrarPunto,
-          child: IconButton(
-            tooltip: shuffleTooltip,
-            icon: Icon(shuffleIcon, size: 20),
-            color: shuffleColor,
-            onPressed: () => player.ciclarModoAleatorio(
-              likes: widget.likes,
-              home: widget.home,
-            ),
-          ),
-        ),
-        BotonSaltoExpresivo(
-          tooltip: 'Anterior',
-          icono: Icons.skip_previous,
-          direccion: -1,
-          onPressed: player.previous,
-        ),
-        BotonPlayExpresivo(
-          tooltip: state.isPlaying ? 'Pausar' : 'Reproducir',
-          sonando: state.isPlaying,
-          onPressed: player.togglePlay,
-        ),
-        BotonSaltoExpresivo(
-          tooltip: 'Siguiente',
-          icono: Icons.skip_next,
-          direccion: 1,
-          onPressed: player.next,
-        ),
-        _BotonConPunto(
-          activo: state.repeat != 'off',
-          mostrarPunto: mostrarPunto,
-          child: IconButton(
-            tooltip: 'Repetir',
-            icon: Icon(
-              state.repeat == 'track' ? Icons.repeat_one : Icons.repeat,
-              size: 20,
-            ),
-            color: state.repeat == 'off' ? null : theme.colorScheme.primary,
-            onPressed: player.cycleRepeat,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _progreso(BuildContext context, int durationMs) {
-    final player = widget.player;
-    final state = player.state;
-    final tema = Theme.of(context);
-    final experimental = EstiloNeoFy.de(context).esExperimental;
-    final tiempo = tema.textTheme.bodySmall?.copyWith(
-      color: tema.colorScheme.onSurfaceVariant,
-    );
-    return ValueListenableBuilder<int>(
-      valueListenable: player.progressMs,
-      builder: (context, progress, _) => ValueListenableBuilder<double?>(
-        valueListenable: _dragMs,
-        builder: (context, dragMs, _) {
-          final shown = dragMs ?? progress.toDouble();
-          final max = durationMs <= 0 ? 1.0 : durationMs.toDouble();
-          final textoDerecho = experimental && _mostrarTiempoRestante && durationMs > 0
-              ? '-${formatMs((durationMs - shown.round()).clamp(0, durationMs))}'
-              : formatMs(durationMs);
-          Widget duracionWidget = SizedBox(
-            width: experimental ? 44 : 40,
-            child: Text(textoDerecho, style: tiempo),
-          );
-          if (experimental) {
-            duracionWidget = MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: Tooltip(
-                message: 'Alternar tiempo restante',
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(
-                    () => _mostrarTiempoRestante = !_mostrarTiempoRestante,
-                  ),
-                  child: duracionWidget,
-                ),
-              ),
-            );
-          }
-          return Row(
-            children: [
-              SizedBox(
-                width: 40,
-                child: Text(
-                  formatMs(shown.round()),
-                  style: tiempo,
-                  textAlign: TextAlign.right,
-                ),
-              ),
-              Expanded(
-                child: BarraDeProgreso(
-                  clavePista: state.track?.uri,
-                  valor: shown.clamp(0, max),
-                  maximo: max,
-                  enMarcha: state.isPlaying,
-                  onCambio: durationMs <= 0
-                      ? null
-                      : (v) => _dragMs.value = v,
-                  onFinDelCambio: (v) {
-                    _dragMs.value = null;
-                    player.seek(v.round());
-                  },
-                ),
-              ),
-              duracionWidget,
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Artist _artistaConFoto(ArtistaDePista a) {
-    final conocidos = widget.home?.artistas ?? const <Artist>[];
-    for (final c in conocidos) {
-      if (c.id == a.id) return c;
-    }
-    return a.comoArtista;
-  }
-
-  Widget _volume(int percent, {bool compacto = false, bool experimental = false}) {
-    final player = widget.player;
-    final muteado = player.muteado;
-    return ValueListenableBuilder<double?>(
-      valueListenable: _dragVolume,
-      builder: (context, dragVol, _) {
-        final shown = dragVol ?? percent.toDouble().clamp(0, 100);
-        final slider = Slider(
-          value: shown,
-          max: 100,
-          onChanged: (v) {
-            _dragVolume.value = v;
-            player.previsualizarVolumen(v.round());
-          },
-          onChangeEnd: (v) {
-            _dragVolume.value = null;
-            unawaited(player.setVolume(v.round()));
-          },
-        );
-        Widget controlVolumen = ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: experimental ? 60 : 0,
-            maxWidth: experimental ? 120 : 150,
-          ),
-          child: SizedBox(
-            width: experimental ? null : 150,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: muteado ? 'Activar sonido' : 'Silenciar',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                  icon: IconoDeVolumen(
-                    volumen: shown,
-                    muteado: muteado,
-                    tamano: 20,
-                  ),
-                  onPressed: () => unawaited(player.alternarMute()),
-                ),
-                Expanded(
-                  child: experimental
-                      ? SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 5,
-                            ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 10,
-                            ),
-                          ),
-                          child: slider,
-                        )
-                      : slider,
-                ),
-                if (!compacto)
-                  SizedBox(
-                    width: 26,
-                    child: Text(
-                      '${shown.round()}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-        if (experimental) {
-          controlVolumen = Listener(
-            onPointerSignal: (event) {
-              if (event is! PointerScrollEvent) return;
-              final delta = event.scrollDelta.dy != 0
-                  ? event.scrollDelta.dy
-                  : event.scrollDelta.dx;
-              if (delta == 0) return;
-              final paso = delta < 0 ? 5 : -5;
-              GestureBinding.instance.pointerSignalResolver.register(
-                event,
-                (_) {
-                  final nuevo = (player.volumeShown + paso).clamp(0, 100);
-                  player.previsualizarVolumen(nuevo);
-                  _debounceVolumenRueda?.cancel();
-                  _debounceVolumenRueda = Timer(
-                    const Duration(milliseconds: 150),
-                    () => unawaited(player.setVolume(nuevo)),
-                  );
-                },
-              );
-            },
-            child: controlVolumen,
-          );
-        }
-        return controlVolumen;
-      },
     );
   }
 
@@ -755,40 +575,6 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
       return _MensajeDeEstado(err, traducir: false);
     }
     return null;
-  }
-}
-
-class _BotonConPunto extends StatelessWidget {
-  const _BotonConPunto({
-    required this.activo,
-    required this.mostrarPunto,
-    required this.child,
-  });
-
-  final bool activo;
-  final bool mostrarPunto;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!mostrarPunto || !activo) return child;
-    final primary = Theme.of(context).colorScheme.primary;
-    return Stack(
-      alignment: Alignment.center,
-      clipBehavior: Clip.none,
-      children: [
-        child,
-        Positioned(
-          bottom: 1,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(color: primary, shape: BoxShape.circle),
-              child: const SizedBox.square(dimension: 4),
-            ),
-          ),
-        ),
-      ],
-    );
   }
 }
 
@@ -855,7 +641,7 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
         widget.player.ourDeviceId != null &&
         state.deviceId != widget.player.ourDeviceId;
 
-    return _BotonConPunto(
+    return IndicadorDePuntoActivo(
       activo: enOtro,
       mostrarPunto: true,
       child: MenuAnchor(
@@ -968,6 +754,9 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
         ],
         builder: (context, controller, _) => IconButton(
           tooltip: 'Conectar a un dispositivo',
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints.tightFor(width: 28, height: 28),
           iconSize: 18,

@@ -70,21 +70,10 @@ class _LikedScreenState extends State<LikedScreen> {
   }
 
   void _cambiarOrden(OrdenPistas col) {
+    final next = alternarOrdenPistas(_orden, _ascendente, col);
     setState(() {
-      if (col == OrdenPistas.defecto) {
-        _orden = OrdenPistas.defecto;
-        _ascendente = true;
-      } else if (_orden == col) {
-        if (_ascendente) {
-          _ascendente = false;
-        } else {
-          _orden = OrdenPistas.defecto;
-          _ascendente = true;
-        }
-      } else {
-        _orden = col;
-        _ascendente = true;
-      }
+      _orden = next.orden;
+      _ascendente = next.ascendente;
     });
   }
 
