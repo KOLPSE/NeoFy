@@ -1,5 +1,7 @@
 ## Features
 
+- **Modo Spotify Free y cambio automático sin cortes:** acceso con cuentas Spotify Free mediante inicio de sesión integrado (sin necesidad de Client ID) y nuevo motor de audio ligero para reproducir tu biblioteca cuando Spotify Connect no está disponible, manteniendo intacto el modo oficial para cuentas Premium.
+
 - Añadido el tema seleccionable **NeoFy Experimental** en **Ajustes -> Apariencia e idioma -> Temas** (aislado de `NeoFy Nocturno` y `NeoFy Claro`) con el bloque de 15 mejoras de interfaz y experiencia 1:1.
 - **Biblioteca y navegación superior:** Biblioteca unificada con filtros (`Playlists`, `Artistas`, `Álbumes`), búsqueda instantánea, ordenación, vistas (`Lista`, `Compacta`, `Cuadrícula`), elementos fijados, botón `+ Crear` en cabecera, Play al pasar el ratón y botón `Explorar` junto al buscador.
 - **Reproducción, cola y atajos:** selector de dispositivos Connect, botón de panel Reproducción actual, indicadores de estado activo, título clicable al álbum, tiempo restante (`-m:ss`), rueda de volumen, cola separada por contexto, atajos completos (`Ctrl+/`) y vista de pantalla completa (`F11` / `Esc`).
@@ -8,6 +10,9 @@
 - Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect.
 
 ## Fixes
+
+- **Inicio sin errores 503:** unificado el refresco de sesión, añadidos reintentos automáticos ante errores temporales de red o servidor y carga independiente por secciones con botón de reintento y recarga desde el icono de Inicio.
+- Traducido y actualizado el texto de ayuda del campo Client ID en la pantalla de acceso y el instalador para reflejar que es opcional en cuentas Free.
 
 - Centrados los controles de reproducción en la barra inferior (`3 : 4 : 3` en **NeoFy Experimental**) y alineados en la esquina superior derecha los botones de Pantalla Completa.
 - Unificados los controles de reproducción, el orden de listas y los indicadores compartidos para evitar duplicados e iconos repetidos.
