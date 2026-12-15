@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
@@ -39,6 +40,9 @@ class SpotifyWebAuthException implements Exception {
   String toString() => message;
 }
 
+/// Fabrica inyectable para pruebas de integracion sobre [WebviewWindow].
+typedef WebviewFactory = Future<Webview> Function(CreateConfiguration config);
+
 /// Login interactivo bajo demanda sobre `open.spotify.com` usando WebView
 /// nativo del sistema (`WebKitGTK` en Linux / `WebView2` en Windows).
 ///
@@ -50,6 +54,8 @@ class SpotifyWebAuth {
 
   static const String _uaDesktop =
       'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+  static const MethodChannel _webviewChannel = MethodChannel('webview_window');
 
   static Directory _webDataDir() =>
       Directory(p.join(cacheDir().path, 'webview_auth'));
@@ -65,13 +71,17 @@ class SpotifyWebAuth {
   }
 
   /// Abre la ventana de Spotify, captura el `accessToken` de usuario (no anonimo)
-  /// y la cookie `sp_dc`, y cierra el WebView inmediatamente.
+  /// y la cookie `sp_dc` cuando esta disponible, y cierra el WebView inmediatamente.
   Future<SpotifyWebSession> capturarSesion({
     Duration timeout = const Duration(minutes: 5),
     http.Client? httpClient,
     SpotifyWebMetadata? metadata,
+    WebviewFactory? webviewFactory,
+    Future<List<dynamic>?> Function(Webview webview)? rawCookieReader,
+    Duration pollInterval = const Duration(milliseconds: 500),
+    Duration activeFetchCooldown = const Duration(seconds: 3),
   }) async {
-    if (!await WebviewWindow.isWebviewAvailable()) {
+    if (webviewFactory == null && !await WebviewWindow.isWebviewAvailable()) {
       throw SpotifyWebAuthException(
         Platform.isWindows
             ? 'WebView2 no está disponible en este equipo. Usa un Client ID o instala Microsoft Edge WebView2.'
@@ -87,15 +97,17 @@ class SpotifyWebAuth {
     final ownClient = httpClient == null;
     final client = httpClient ?? http.Client();
     final meta = metadata ?? SpotifyWebMetadata();
+    await meta.cargarCacheDiscoSiExiste();
 
-    final webview = await WebviewWindow.create(
-      configuration: CreateConfiguration(
-        windowWidth: 960,
-        windowHeight: 720,
-        title: 'Iniciar sesión en Spotify · NeoFy',
-        userDataFolderWindows: webDataDir.path,
-      ),
+    final config = CreateConfiguration(
+      windowWidth: 960,
+      windowHeight: 720,
+      title: 'Iniciar sesión en Spotify · NeoFy',
+      userDataFolderWindows: webDataDir.path,
     );
+    final webview = webviewFactory != null
+        ? await webviewFactory(config)
+        : await WebviewWindow.create(configuration: config);
 
     final completer = Completer<SpotifyWebSession>();
     var cerrado = false;
@@ -142,8 +154,15 @@ class SpotifyWebAuth {
     webview.launch(_loginUrl);
 
     var verificandoTick = false;
-    var ticksEnOpenSinToken = 0;
-    poller = Timer.periodic(const Duration(milliseconds: 700), (_) async {
+    var ultimoFetchActivo = DateTime.fromMillisecondsSinceEpoch(0);
+    var ultimoRefreshSpDc = DateTime.fromMillisecondsSinceEpoch(0);
+    var ultimoHref = '';
+    var necesitaRefrescoTotp = false;
+    int? overrideServerSec;
+    String? ultimoActiveTokProcesado;
+    String? ultimoBearerRechazado;
+
+    poller = Timer.periodic(pollInterval, (_) async {
       if (verificandoTick || cerrado || completer.isCompleted) return;
       verificandoTick = true;
       try {
@@ -158,12 +177,21 @@ class SpotifyWebAuth {
         final host = mapa['host']?.toString() ?? '';
         if (host != 'open.spotify.com') return;
 
+        final href = mapa['href']?.toString() ?? '';
+        if (href.isNotEmpty && href != ultimoHref) {
+          ultimoHref = href;
+          ultimoFetchActivo = DateTime.fromMillisecondsSinceEpoch(0);
+        }
+
         final sessionRaw = mapa['session']?.toString();
         final fetchedRaw = mapa['fetched']?.toString();
         final hookedClientTok = mapa['clientToken']?.toString().trim();
         final appServerCfgRaw = mapa['appServerConfig']?.toString();
         final headerBearer = mapa['headerBearer']?.toString().trim();
         final headerAppVersion = mapa['headerAppVersion']?.toString().trim();
+        final activeTokPending = mapa['activeTokPending'] == true;
+        final activeTokStatus = (mapa['activeTokStatus'] as num?)?.toInt();
+        final activeTokBody = mapa['activeTokBody']?.toString();
 
         String? clientVer = (headerAppVersion != null &&
                 headerAppVersion.isNotEmpty)
@@ -175,7 +203,10 @@ class SpotifyWebAuth {
           clientVer = decodeClientVersionFromBase64(appServerCfgRaw);
         }
 
-        final spDc = await _extraerSpDc(webview);
+        final spDc = await extraerSpDc(
+          webview,
+          rawCookieReader: rawCookieReader,
+        );
         if (cerrado || completer.isCompleted) return;
 
         SpotifyWebSession? captura;
@@ -193,39 +224,100 @@ class SpotifyWebAuth {
                 clientVersion: clientVer,
               )
             : null;
+        if (captura == null &&
+            activeTokStatus == 200 &&
+            activeTokBody != null &&
+            activeTokBody.isNotEmpty) {
+          captura = parseSessionJson(
+            activeTokBody,
+            spDc: spDc,
+            clientVersion: clientVer,
+          );
+        }
 
-        // Respaldo: si Spotify 2026 ya puso sp_dc en cookies al redirigir a
-        // open.spotify.com pero aun no interceptamos /api/token en JS, pedir
-        // el token de usuario directamente usando sp_dc + TOTP en Dart.
-        if (captura == null && spDc != null && spDc.isNotEmpty) {
-          ticksEnOpenSinToken++;
-          if (ticksEnOpenSinToken >= 2) {
-            try {
-              captura = await refreshWithSpDc(
-                client,
-                spDc,
-                metadata: meta,
-                overrideClientVersion: clientVer,
-              );
+        // Respaldo 1: ejecutar fetch('/api/token?...', {credentials:'include'})
+        // directamente desde open.spotify.com para usar cookies HttpOnly nativas
+        // de WebView2 aunque getAllCookies() o el hook inicial fallaran.
+        if (captura == null && !activeTokPending) {
+          final firmaActive = '$activeTokStatus:${activeTokBody ?? ''}';
+          if (activeTokStatus == 400 && firmaActive != ultimoActiveTokProcesado) {
+            ultimoActiveTokProcesado = firmaActive;
+            necesitaRefrescoTotp = true;
+          }
+          final ahora = DateTime.now();
+          final tocaFetchActivo =
+              necesitaRefrescoTotp ||
+              ahora.difference(ultimoFetchActivo) >= activeFetchCooldown;
+          if (tocaFetchActivo) {
+            if (necesitaRefrescoTotp) {
+              necesitaRefrescoTotp = false;
+              try {
+                await meta.refreshFromWeb(client, force: true);
+                overrideServerSec = await meta.fetchServerTimeSeconds(client);
+              } catch (_) {}
               if (cerrado || completer.isCompleted) return;
+            }
+            ultimoFetchActivo = DateTime.now();
+            final uri = meta.buildApiTokenUri(
+              overrideServerSec: overrideServerSec,
+            );
+            final rutaRelativa = '/api/token?${uri.query}';
+            try {
+              await webview.evaluateJavaScript(
+                'window.__neofyFetchToken && window.__neofyFetchToken(${jsonEncode(rutaRelativa)});',
+              );
             } catch (_) {}
+            if (cerrado || completer.isCompleted) return;
           }
         }
 
-        // Ultimo respaldo si el hook capturo Bearer de api-partner pero
-        // not /api/token response body y hay sesion real (spDc presente o header).
+        // Respaldo 2: si tenemos cookie sp_dc, solicitar /api/token en Dart.
+        if (captura == null &&
+            spDc != null &&
+            spDc.isNotEmpty &&
+            DateTime.now().difference(ultimoRefreshSpDc) >=
+                activeFetchCooldown) {
+          ultimoRefreshSpDc = DateTime.now();
+          try {
+            captura = await refreshWithSpDc(
+              client,
+              spDc,
+              metadata: meta,
+              overrideClientVersion: clientVer,
+            );
+            if (cerrado || completer.isCompleted) return;
+          } catch (_) {}
+        }
+
+        // Respaldo 3: hook capturo Bearer autenticado en Pathfinder/Web API;
+        // con sp_dc se acepta directo, sin sp_dc se valida que no sea anonimo.
         if (captura == null &&
             headerBearer != null &&
-            headerBearer.isNotEmpty &&
-            spDc != null &&
-            spDc.isNotEmpty) {
-          captura = SpotifyWebSession(
-            accessToken: headerBearer,
-            expiresAt: DateTime.now().add(const Duration(minutes: 50)),
-            clientId: SpotifyWebMetadata.defaultClientId,
-            clientVersion: clientVer ?? meta.clientVersion,
-            spDc: spDc,
-          );
+            headerBearer.isNotEmpty) {
+          if (spDc != null && spDc.isNotEmpty) {
+            captura = SpotifyWebSession(
+              accessToken: headerBearer,
+              expiresAt: DateTime.now().add(const Duration(minutes: 50)),
+              clientId: SpotifyWebMetadata.defaultClientId,
+              clientToken: hookedClientTok,
+              clientVersion: clientVer ?? meta.clientVersion,
+              spDc: spDc,
+            );
+          } else if (headerBearer != ultimoBearerRechazado) {
+            final verificado = await verificarTokenUsuarioWeb(
+              client,
+              headerBearer,
+              clientToken: hookedClientTok,
+              clientVersion: clientVer ?? meta.clientVersion,
+              metadata: meta,
+            );
+            if (cerrado || completer.isCompleted) return;
+            if (verificado != null) {
+              captura = verificado;
+            } else {
+              ultimoBearerRechazado = headerBearer;
+            }
+          }
         }
 
         if (captura != null) {
@@ -274,7 +366,12 @@ class SpotifyWebAuth {
     }
   }
 
-  static Future<String?> _extraerSpDc(Webview webview) async {
+  /// Extrae `sp_dc` tolerando fallos de [Webview.getAllCookies] en Windows WebView2
+  /// (por cookies de terceros con campo `expires` fuera de rango en `cookie.dart`).
+  static Future<String?> extraerSpDc(
+    Webview webview, {
+    Future<List<dynamic>?> Function(Webview webview)? rawCookieReader,
+  }) async {
     try {
       final cookies = await webview.getAllCookies();
       for (final c in cookies) {
@@ -285,11 +382,130 @@ class SpotifyWebAuth {
         }
       }
     } catch (_) {}
+
+    try {
+      final raw = rawCookieReader != null
+          ? await rawCookieReader(webview)
+          : await _leerCookiesCrudasPorCanal(webview);
+      return extraerSpDcDeRaw(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Extrae `sp_dc` de mapas crudos devueltos por el MethodChannel nativo sin
+  /// convertir `expires` a `DateTime`.
+  static String? extraerSpDcDeRaw(Iterable<dynamic>? rawCookies) {
+    if (rawCookies == null) return null;
+    for (final item in rawCookies) {
+      if (item is! Map) continue;
+      final name = item['name']?.toString();
+      final value = item['value']?.toString() ?? '';
+      final domain = item['domain']?.toString() ?? '';
+      if (name == 'sp_dc' &&
+          value.isNotEmpty &&
+          domain.contains('spotify.com')) {
+        return value;
+      }
+    }
     return null;
   }
 
+  static Future<List<dynamic>?> _leerCookiesCrudasPorCanal(
+    Webview webview,
+  ) async {
+    final dynamic dyn = webview;
+    final Object? viewId = dyn.viewId;
+    if (viewId is! int) return null;
+    return _webviewChannel.invokeListMethod<dynamic>('getAllCookies', {
+      'viewId': viewId,
+    });
+  }
+
+  /// Confirma que un `Bearer` interceptado corresponde a una cuenta autenticada
+  /// real consultando `profileAttributes` en Pathfinder cuando `sp_dc` no esta.
+  static Future<SpotifyWebSession?> verificarTokenUsuarioWeb(
+    http.Client client,
+    String bearer, {
+    String? clientToken,
+    String? clientVersion,
+    SpotifyWebMetadata? metadata,
+  }) async {
+    final cleanBearer = bearer.trim();
+    if (cleanBearer.isEmpty) return null;
+    final meta = metadata ?? SpotifyWebMetadata();
+    var ct = clientToken?.trim();
+    if (ct == null || ct.isEmpty) {
+      try {
+        final fetched = await meta.fetchClientToken(
+          client,
+          overrideClientVersion: clientVersion,
+        );
+        ct = fetched?.token;
+      } catch (_) {}
+    }
+    final pathfinder = SpotifyPathfinderClient(
+      client: client,
+      getUserWebToken: ({bool forceRefresh = false}) async =>
+          forceRefresh ? null : cleanBearer,
+      getClientToken: () => ct,
+      getClientTokenExpiresAt: () => null,
+      saveClientToken: (tok, _) => ct = tok,
+      getClientVersion: () => clientVersion ?? meta.clientVersion,
+      metadata: meta,
+      autoAnonymousForPublic: false,
+    );
+    try {
+      final profile = await pathfinder.meProfile();
+      final id = profile['id']?.toString().trim() ?? '';
+      if (id.isEmpty) return null;
+      return SpotifyWebSession(
+        accessToken: cleanBearer,
+        expiresAt: DateTime.now().add(const Duration(minutes: 50)),
+        clientId: SpotifyWebMetadata.defaultClientId,
+        clientToken: ct,
+        clientVersion: clientVersion ?? meta.clientVersion,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  static const String jsHookScript = _jsHookWebPlayer;
+
+  @visibleForTesting
+  static const String jsCapturaScript = _jsCapturaSesion;
+
   static const String _jsHookWebPlayer = r'''
 (() => {
+  if (!window.__neofyFetchToken) {
+    window.__neofyFetchToken = function(url) {
+      try {
+        if (window.__neofyActiveTokPending) return;
+        window.__neofyActiveTokPending = true;
+        window.__neofyActiveTokRes = null;
+        fetch(url, { credentials: 'include' })
+          .then((r) => r.text().then((txt) => {
+            window.__neofyActiveTokRes = { status: r.status || 0, body: txt || '' };
+            window.__neofyActiveTokPending = false;
+            try {
+              const d = JSON.parse(txt);
+              if (r.status === 200 && d && d.accessToken && d.isAnonymous === false) {
+                window.__neofyTok = txt;
+              }
+            } catch (_) {}
+          }))
+          .catch((e) => {
+            window.__neofyActiveTokRes = { status: 0, body: '', error: String(e || '') };
+            window.__neofyActiveTokPending = false;
+          });
+      } catch (e) {
+        window.__neofyActiveTokRes = { status: 0, body: '', error: String(e || '') };
+        window.__neofyActiveTokPending = false;
+      }
+    };
+  }
   if (window.__neofyHooked) return;
   window.__neofyHooked = true;
   const checkTokenJson = (txt) => {
@@ -385,20 +601,29 @@ class SpotifyWebAuth {
 })();
 ''';
 
-  static const String _jsCapturaSesion = '''
+  static const String _jsCapturaSesion = r'''
 (() => {
-  const s = document.getElementById('session');
-  const cfg = document.getElementById('appServerConfig');
-  const h = window.__neofyHeaders || {};
-  return JSON.stringify({
-    host: window.location.hostname || '',
-    session: s ? s.textContent : '',
-    appServerConfig: cfg ? cfg.textContent : '',
-    fetched: window.__neofyTok || '',
-    clientToken: window.__neofyClientTok || '',
-    headerBearer: h.bearer || '',
-    headerAppVersion: h.appVersion || ''
-  });
+  try {
+    const s = document.getElementById('session');
+    const cfg = document.getElementById('appServerConfig');
+    const h = window.__neofyHeaders || {};
+    const active = window.__neofyActiveTokRes || null;
+    return JSON.stringify({
+      host: (window.location && window.location.hostname) || '',
+      href: (window.location && window.location.href) || '',
+      session: s ? s.textContent : '',
+      appServerConfig: cfg ? cfg.textContent : '',
+      fetched: window.__neofyTok || '',
+      clientToken: window.__neofyClientTok || '',
+      headerBearer: h.bearer || '',
+      headerAppVersion: h.appVersion || '',
+      activeTokPending: Boolean(window.__neofyActiveTokPending),
+      activeTokStatus: active ? (active.status || 0) : null,
+      activeTokBody: active ? (active.body || '') : ''
+    });
+  } catch (e) {
+    return JSON.stringify({ host: '' });
+  }
 })()
 ''';
 

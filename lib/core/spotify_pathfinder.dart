@@ -376,6 +376,21 @@ class SpotifyWebMetadata {
     return localSec;
   }
 
+  /// Construye la URL firmada con TOTP para `GET /api/token` en `open.spotify.com`.
+  Uri buildApiTokenUri({int? overrideServerSec}) {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final serverSec = overrideServerSec ?? nowSec;
+    final totpLocal = generateTotp(totpRawSecret, nowSec);
+    final totpServer = generateTotp(totpRawSecret, serverSec);
+    return Uri.https('open.spotify.com', '/api/token', {
+      'reason': 'init',
+      'productType': 'web-player',
+      'totp': totpLocal,
+      'totpServer': totpServer,
+      'totpVer': '$totpVersion',
+    });
+  }
+
   /// Solicita un `accessToken` a `/api/token` usando TOTP vigente y `sp_dc`
   /// opcional. Si el `sp_dc` estaba caducado o la sesion es anonima cuando
   /// `requireAuthenticated` es true, devuelve estado anonimo controlado.
@@ -388,17 +403,7 @@ class SpotifyWebMetadata {
 
     Future<({Map<String, dynamic>? json, int statusCode, String rawBody})>
         callOnce({int? overrideServerSec}) async {
-      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final serverSec = overrideServerSec ?? nowSec;
-      final totpLocal = generateTotp(totpRawSecret, nowSec);
-      final totpServer = generateTotp(totpRawSecret, serverSec);
-      final uri = Uri.https('open.spotify.com', '/api/token', {
-        'reason': 'init',
-        'productType': 'web-player',
-        'totp': totpLocal,
-        'totpServer': totpServer,
-        'totpVer': '$totpVersion',
-      });
+      final uri = buildApiTokenUri(overrideServerSec: overrideServerSec);
       final headers = <String, String>{
         'User-Agent': webUserAgent,
         'Accept': 'application/json',

@@ -25,12 +25,15 @@ class ApiException implements Exception {
   bool get isPremiumRequired {
     if (!isForbidden) return false;
     final lower = message.toLowerCase();
-    return lower.contains('premium required') ||
+    final pidePremium = lower.contains('premium') &&
+        (lower.contains('required') ||
+            lower.contains('necesit') ||
+            lower.contains('exclusiv') ||
+            lower.contains('only available'));
+    return pidePremium ||
         lower.contains('premium_required') ||
         lower.contains('non-premium') ||
-        lower.contains('not premium') ||
-        lower.contains('only available for premium') ||
-        lower.contains('exclusivo de premium');
+        lower.contains('not premium');
   }
 
   @override

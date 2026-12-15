@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -16,6 +18,7 @@ import 'package:neofy/core/librespot.dart';
 import 'package:neofy/core/liked_store.dart';
 import 'package:neofy/core/metadata_sidecar.dart';
 import 'package:neofy/core/models.dart';
+import 'package:neofy/core/playback_backend.dart';
 import 'package:neofy/core/player_state.dart';
 import 'package:neofy/core/resource_monitor.dart';
 import 'package:neofy/core/settings.dart';
@@ -26,6 +29,7 @@ import 'package:neofy/core/tema_store.dart';
 import 'package:neofy/core/updater.dart';
 import 'package:neofy/ui/home_screen.dart';
 import 'package:neofy/ui/liked_screen.dart';
+import 'package:neofy/ui/now_playing_bar.dart';
 import 'package:neofy/ui/playlist_screen.dart';
 import 'package:neofy/ui/shell.dart';
 import 'package:path/path.dart' as p;
@@ -1483,4 +1487,419 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
     });
   });
+
+  group('Regresion v1.7.3.107 Windows WebView2 y librespot Free', () {
+    test('extraerSpDc tolera crash de expires en getAllCookies usando canal crudo',
+        () async {
+      final webview = _FakeWebviewRegresion(
+        onGetCookies: () async =>
+            throw UnsupportedError('Unsupported operation: Infinity or NaN'),
+      );
+
+      final spDc = await SpotifyWebAuth.extraerSpDc(
+        webview,
+        rawCookieReader: (_) async => [
+          {
+            'name': '_ga',
+            'value': 'extremo',
+            'domain': '.other.com',
+            'expires': double.infinity,
+          },
+          {
+            'name': 'sp_dc',
+            'value': 'spdc_crudo_win11',
+            'domain': '.spotify.com',
+            'httpOnly': true,
+            'expires': 253402300799.0,
+          },
+        ],
+      );
+
+      expect(spDc, 'spdc_crudo_win11');
+    });
+
+    test(
+        'capturarSesion no queda en Conectando aunque fallen hook inicial y getAllCookies',
+        () async {
+      final webview = _FakeWebviewRegresion(
+        onGetCookies: () async =>
+            throw UnsupportedError('Unsupported operation: Infinity or NaN'),
+      );
+      final peticiones = <String>[];
+      final httpMock = MockClient((req) async {
+        peticiones.add('${req.url.host}${req.url.path}');
+        if (req.url.host == 'clienttoken.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'response_type': 'RESPONSE_GRANTED_TOKEN_RESPONSE',
+              'granted_token': {
+                'token': 'ct_activo_win',
+                'refresh_after_seconds': 3600,
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final sesion = await SpotifyWebAuth().capturarSesion(
+        timeout: const Duration(seconds: 5),
+        httpClient: httpMock,
+        metadata: SpotifyWebMetadata(disableRemoteRefresh: true),
+        webviewFactory: (_) async => webview,
+        rawCookieReader: (_) async => const [],
+        pollInterval: const Duration(milliseconds: 15),
+        activeFetchCooldown: const Duration(milliseconds: 10),
+      );
+
+      expect(sesion.accessToken, 'tok_inpage_webview2_ok');
+      expect(sesion.clientToken, 'ct_activo_win');
+      expect(webview.cerrada, isTrue);
+      expect(webview.activeFetchCalls, greaterThanOrEqualTo(1));
+      expect(peticiones, contains('clienttoken.spotify.com/v1/clienttoken'));
+    });
+
+    test(
+        'capturarSesion descarta sesion anonima y refresca TOTP tras HTTP 400 hasta autenticar',
+        () async {
+      final webview = _FakeWebviewRegresion(
+        onGetCookies: () async => const <Never>[],
+        secuenciaActiveFetch: [
+          (
+            status: 400,
+            body: jsonEncode({'error': 'totpVerExpired', 'totpVerExpired': 60}),
+          ),
+          (
+            status: 200,
+            body: jsonEncode({
+              'accessToken': 'tok_anonimo_descartado',
+              'accessTokenExpirationTimestampMs': DateTime.now()
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              'isAnonymous': true,
+            }),
+          ),
+          (
+            status: 200,
+            body: jsonEncode({
+              'accessToken': 'tok_real_tras_400_y_anon',
+              'accessTokenExpirationTimestampMs': DateTime.now()
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              'clientId': 'cid_tras_refresh',
+              'isAnonymous': false,
+            }),
+          ),
+        ],
+      );
+      var pidioServerTime = false;
+      final httpMock = MockClient((req) async {
+        if (req.url.path == '/api/server-time') {
+          pidioServerTime = true;
+          return http.Response(
+            jsonEncode({'serverTime': 1760000000}),
+            200,
+          );
+        }
+        if (req.url.host == 'clienttoken.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'granted_token': {
+                'token': 'ct_tras_400',
+                'refresh_after_seconds': 3600,
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      final sesion = await SpotifyWebAuth().capturarSesion(
+        timeout: const Duration(seconds: 5),
+        httpClient: httpMock,
+        metadata: SpotifyWebMetadata(disableRemoteRefresh: true),
+        webviewFactory: (_) async => webview,
+        rawCookieReader: (_) async => const [],
+        pollInterval: const Duration(milliseconds: 12),
+        activeFetchCooldown: const Duration(milliseconds: 12),
+      );
+
+      expect(pidioServerTime, isTrue);
+      expect(webview.activeFetchCalls, 3);
+      expect(sesion.accessToken, 'tok_real_tras_400_y_anon');
+      expect(sesion.clientId, 'cid_tras_refresh');
+      expect(sesion.clientToken, 'ct_tras_400');
+      expect(webview.cerrada, isTrue);
+    });
+
+    test('capturarSesion acepta headerBearer validado cuando sp_dc es null',
+        () async {
+      final webview = _FakeWebviewRegresion(
+        onGetCookies: () async => const <Never>[],
+        simularSoloHeaderBearer: true,
+        bearerFalso: 'tok_bearer_sin_spdc',
+      );
+      final httpMock = MockClient((req) async {
+        if (req.url.host == 'clienttoken.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'granted_token': {'token': 'ct_ok', 'refresh_after_seconds': 3600},
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api-partner.spotify.com') {
+          expect(req.headers['Authorization'], 'Bearer tok_bearer_sin_spdc');
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'me': {
+                  'profile': {
+                    'uri': 'spotify:user:win_free_user',
+                    'username': 'win_free_user',
+                    'name': 'Usuario Win Free',
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final sesion = await SpotifyWebAuth().capturarSesion(
+        timeout: const Duration(seconds: 5),
+        httpClient: httpMock,
+        metadata: SpotifyWebMetadata(disableRemoteRefresh: true),
+        webviewFactory: (_) async => webview,
+        rawCookieReader: (_) async => const [],
+        pollInterval: const Duration(milliseconds: 15),
+        activeFetchCooldown: const Duration(seconds: 30),
+      );
+
+      expect(sesion.accessToken, 'tok_bearer_sin_spdc');
+      expect(sesion.clientToken, 'ct_ok');
+      expect(webview.cerrada, isTrue);
+    });
+
+    test(
+        'ApiException y PlayerController manejan 403 Dev Mode / Active premium subscription required en Free',
+        () async {
+      final eDev = ApiException(
+        403,
+        'Active premium subscription required for the owner of the app',
+      );
+      expect(eDev.isPremiumRequired, isTrue);
+
+      final tmpDir = await Directory.systemTemp.createTemp('neofy_free_poll_');
+      addTearDown(() => _borrarDirTempSinFallo(tmpDir));
+      File(p.join(tmpDir.path, 'tokens.json')).writeAsStringSync(
+        jsonEncode({
+          'mode': 'pkce',
+          'refresh_token': 'rt_free',
+          'scope': kScopes.join(' '),
+        }),
+      );
+      final mock = MockClient((req) async {
+        if (req.url.host == 'accounts.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'access_token': 'tok_free',
+              'expires_in': 3600,
+              'scope': kScopes.join(' '),
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'status': 403,
+              'message':
+                  'Active premium subscription required for the owner of the app',
+            },
+          }),
+          403,
+        );
+      });
+      final auth = SpotifyAuth(
+        _ConfigTest(),
+        cliente: mock,
+        directorio: tmpDir,
+        webMetadata: SpotifyWebMetadata(disableRemoteRefresh: true),
+      );
+      await auth.loadStored();
+      final api = SpotifyApi(auth, cliente: mock);
+      var librespotDetenido = 0;
+      final player = PlayerController(api, _ConfigTest());
+      addTearDown(player.dispose);
+      player.conectarFallbackBackend(
+        _DummyFallbackBackend(),
+        onEntrarModoFallback: () => librespotDetenido++,
+      );
+
+      // Perfil Dev Mode sin `product`: si /me/player devuelve 403 pasa a fallback y para librespot.
+      player.aplicarPerfilSpotify(const {'id': 'u_free', 'display_name': 'A'});
+      expect(player.premiumChecked, isFalse);
+      player.start();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+
+      expect(player.isPremium, isFalse);
+      expect(player.enModoFallback, isTrue);
+      expect(librespotDetenido, greaterThanOrEqualTo(1));
+    });
+
+    testWidgets(
+        'NowPlayingBar oculta error rojo de librespot en cuentas Free aunque librespot haya fallado antes',
+        (tester) async {
+      final config = _ConfigTest();
+      final mock = MockClient((_) async => http.Response('', 204));
+      final auth = SpotifyAuth(
+        config,
+        cliente: mock,
+        webMetadata: SpotifyWebMetadata(disableRemoteRefresh: true),
+      );
+      final api = SpotifyApi(auth, cliente: mock);
+      final player = PlayerController(api, config);
+      addTearDown(player.dispose);
+      player.aplicarPerfilSpotify(const {'product': 'free'});
+      final librespot = LibrespotManager(config);
+      addTearDown(librespot.dispose);
+      final likes = LikedStore(api: api, auth: auth, onReauth: () async {});
+      addTearDown(likes.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NowPlayingBar(
+              player: player,
+              likes: likes,
+              librespot: librespot,
+              onAbrirArtista: (_) {},
+              onAbrirAlbumDePista: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('librespot no arranca'), findsNothing);
+      expect(find.textContaining('Buscando el reproductor local'), findsNothing);
+    });
+  });
+}
+
+class _DummyFallbackBackend implements PlaybackBackend {
+  @override
+  PlaybackMode get modo => PlaybackMode.fallback;
+
+  @override
+  List<Track> get upNextTracks => const [];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
+}
+
+class _FakeWebviewRegresion implements Webview {
+  _FakeWebviewRegresion({
+    required this.onGetCookies,
+    this.simularSoloHeaderBearer = false,
+    this.bearerFalso = '',
+    this.secuenciaActiveFetch = const [],
+  });
+
+  final Future<List<Never>> Function() onGetCookies;
+  final bool simularSoloHeaderBearer;
+  final String bearerFalso;
+  final List<({int status, String body})> secuenciaActiveFetch;
+
+  final _closeCompleter = Completer<void>();
+  bool cerrada = false;
+  int activeFetchCalls = 0;
+  int? _activeStatus;
+  String _activeBody = '';
+
+  @override
+  Future<void> get onClose => _closeCompleter.future;
+
+  @override
+  ValueListenable<bool> get isNavigating => ValueNotifier<bool>(false);
+
+  @override
+  void addScriptToExecuteOnDocumentCreated(String javaScript) {}
+
+  @override
+  void launch(String url, {bool triggerOnUrlRequestEvent = true}) {}
+
+  @override
+  void close() {
+    if (cerrada) return;
+    cerrada = true;
+    if (!_closeCompleter.isCompleted) {
+      _closeCompleter.complete();
+    }
+  }
+
+  @override
+  Future<List<Never>> getAllCookies() => onGetCookies();
+
+  @override
+  Future<String?> evaluateJavaScript(String javaScript) async {
+    if (javaScript.contains('__neofyFetchToken(')) {
+      activeFetchCalls++;
+      if (secuenciaActiveFetch.isNotEmpty) {
+        final idx = (activeFetchCalls - 1).clamp(0, secuenciaActiveFetch.length - 1);
+        final item = secuenciaActiveFetch[idx];
+        _activeStatus = item.status;
+        _activeBody = item.body;
+      } else if (!simularSoloHeaderBearer) {
+        _activeStatus = 200;
+        _activeBody = jsonEncode({
+          'accessToken': 'tok_inpage_webview2_ok',
+          'accessTokenExpirationTimestampMs': DateTime.now()
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'clientId': SpotifyWebMetadata.defaultClientId,
+          'isAnonymous': false,
+        });
+      }
+      return 'null';
+    }
+    if (javaScript.contains('activeTokStatus')) {
+      return jsonEncode(
+        jsonEncode({
+          'host': 'open.spotify.com',
+          'href': 'https://open.spotify.com/',
+          'session': '',
+          'appServerConfig': '',
+          'fetched': '',
+          'clientToken': '',
+          'headerBearer': simularSoloHeaderBearer ? bearerFalso : '',
+          'headerAppVersion': '',
+          'activeTokPending': false,
+          'activeTokStatus': _activeStatus,
+          'activeTokBody': _activeBody,
+        }),
+      );
+    }
+    return 'null';
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+Future<void> _borrarDirTempSinFallo(Directory d) async {
+  for (var i = 0; i < 4; i++) {
+    if (!await d.exists()) return;
+    try {
+      await d.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
 }

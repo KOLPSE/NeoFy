@@ -329,6 +329,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _librespot.onFalloDeAudio = (linea) =>
         unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
     _ram.start();
+    _auth.webCatalogRequired.addListener(_alCambiarWebCatalogRequired);
     unawaited(_updater.buscar());
     _aplicarTechoDeMemoria(_settings.performanceMode);
     unawaited(_setupTray());
@@ -338,6 +339,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   @override
   void dispose() {
     _onMostrarOtraInstancia = null;
+    _auth.webCatalogRequired.removeListener(_alCambiarWebCatalogRequired);
     _podaAlEsconder?.cancel();
     _podaAlEsconderTardia?.cancel();
     windowManager.removeListener(this);
@@ -414,7 +416,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (_sessionStarted) return;
     _sessionStarted = true;
     final generacion = ++_generacionSesion;
-    _player.aplicarPerfilSpotify(const {});
+    _player.aplicarPerfilSpotify(
+      _auth.isWebSession ? const {'product': 'free'} : const {},
+    );
 
     unawaited(_favoritos.cargar());
     unawaited(_iniciarReproduccionSpotify(generacion));
@@ -425,11 +429,35 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_librespot.stop());
   }
 
+  void _alCambiarWebCatalogRequired() {
+    if (!mounted || !_sessionStarted) return;
+    if (_auth.webCatalogRequired.value &&
+        _player.isPremium &&
+        !_player.premiumChecked) {
+      unawaited(_sidecar.stop());
+      unawaited(_librespot.stop());
+      unawaited(_player.activarModoFallback(autoPlay: false));
+    }
+  }
+
+  Future<void> _entrarEnFreeLimpio(UltimaReproduccion? ultima) async {
+    unawaited(_sidecar.stop());
+    unawaited(_librespot.stop());
+    await _player.activarModoFallback(autoPlay: false);
+    if (ultima != null) _player.restaurar(ultima);
+  }
+
   Future<void> _iniciarReproduccionSpotify(int generacion) async {
+    var meDio403 = false;
     try {
       final perfil = await _api.me();
       if (!mounted || generacion != _generacionSesion) return;
-      _player.aplicarPerfilSpotify(perfil);
+      final perfilEfectivo = _auth.isWebSession && perfil['product'] == null
+          ? {...perfil, 'product': 'free'}
+          : perfil;
+      _player.aplicarPerfilSpotify(perfilEfectivo);
+    } on ApiException catch (e) {
+      meDio403 = e.isForbidden;
     } catch (_) {}
 
     if (!mounted || generacion != _generacionSesion) {
@@ -439,17 +467,44 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     final ultima = await _memoria.cargar();
     if (!mounted || generacion != _generacionSesion) return;
 
-    if (!_player.isPremium) {
-      unawaited(_sidecar.stop());
-      unawaited(_librespot.stop());
-      if (ultima != null) _player.restaurar(ultima);
+    final webSinPremiumConfirmado =
+        !_player.premiumChecked &&
+        (_auth.webCatalogRequired.value || _auth.hasWebCatalog);
+    if (_auth.isWebSession ||
+        !_player.isPremium ||
+        meDio403 ||
+        webSinPremiumConfirmado) {
+      await _entrarEnFreeLimpio(ultima);
       return;
+    }
+
+    // Spotify Dev Mode 2026 omite `product` en GET /v1/me: verificar si Connect
+    // o el catálogo rechazan con 403 antes de lanzar `librespot` en cuentas Free.
+    if (!_player.premiumChecked) {
+      var connectProhibido = false;
+      try {
+        await _api.playbackState();
+      } on ApiException catch (e) {
+        connectProhibido = e.isForbidden;
+      } catch (_) {}
+      if (!mounted || generacion != _generacionSesion) return;
+      if (connectProhibido ||
+          !_player.isPremium ||
+          _auth.webCatalogRequired.value ||
+          _auth.hasWebCatalog) {
+        await _entrarEnFreeLimpio(ultima);
+        return;
+      }
     }
 
     if (ultima != null) _player.restaurar(ultima);
 
     await _librespot.start();
     if (!mounted || generacion != _generacionSesion) return;
+    if (!_player.isPremium) {
+      unawaited(_librespot.stop());
+      return;
+    }
     _player.start();
     await _waitForDevice(generacion);
   }
@@ -610,6 +665,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   Future<void> _conectarCatalogoWeb() async {
     try {
       await _auth.vincularSesionWebCatalogo();
+      if (_player.isPremium && !_player.premiumChecked) {
+        unawaited(_sidecar.stop());
+        unawaited(_librespot.stop());
+        await _player.activarModoFallback(autoPlay: false);
+      }
       _api.limpiarCacheHomeWeb();
       unawaited(_home.cargar(forzar: true));
       unawaited(_likes.cargarBiblioteca(forzar: true));

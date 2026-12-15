@@ -533,6 +533,9 @@ class SpotifyAuth {
       _webExpiresAt = sesion.expiresAt;
       _webClientId = sesion.clientId ?? _webClientId;
       _clientToken = sesion.clientToken ?? _clientToken;
+      if (sesion.clientToken != null) {
+        _clientTokenExpiresAt = DateTime.now().add(const Duration(hours: 6));
+      }
       _clientVersion = sesion.clientVersion ?? _clientVersion;
       _spDc = sesion.spDc ?? _spDc;
       webCatalogRequired.value = false;
@@ -584,6 +587,9 @@ class SpotifyAuth {
     _webExpiresAt = sesion.expiresAt;
     _webClientId = sesion.clientId;
     _clientToken = sesion.clientToken;
+    _clientTokenExpiresAt = sesion.clientToken != null
+        ? DateTime.now().add(const Duration(hours: 6))
+        : null;
     _clientVersion = sesion.clientVersion;
     _spDc = sesion.spDc;
     _grantedScopes = const {};

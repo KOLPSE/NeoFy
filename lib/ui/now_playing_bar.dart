@@ -582,6 +582,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
       }
       return null;
     }
+    if (!widget.player.isPremium) return null;
     if (widget.librespot.status == LibrespotStatus.failed) {
       final err = widget.librespot.lastError;
       if (err != null) return _MensajeDeEstado(err, traducir: false);

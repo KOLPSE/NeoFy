@@ -113,6 +113,8 @@ class PlayerController extends ChangeNotifier {
           ),
         );
         return;
+      } else {
+        _onEntrarModoFallback?.call();
       }
     }
     notifyListeners();
@@ -502,11 +504,13 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }
     } on ApiException catch (e) {
-      if (e.isPremiumRequired && _fallbackBackend != null) {
+      if ((e.isPremiumRequired || (!premiumChecked && e.isForbidden)) &&
+          _fallbackBackend != null) {
         unawaited(
           activarModoFallback(
-            motivo:
-                'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
+            motivo: e.isPremiumRequired || state.track != null
+                ? 'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free'
+                : null,
             autoPlay: state.isPlaying,
           ),
         );
