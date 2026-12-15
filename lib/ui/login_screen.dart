@@ -36,6 +36,7 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _error;
 
   final _clientIdCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
   String? _errorClientId;
   bool _guardando = false;
   late bool _pasosAbiertos;
@@ -54,6 +55,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void dispose() {
     _clientIdCtrl.dispose();
+    _scrollCtrl.dispose();
     super.dispose();
   }
 
@@ -106,50 +108,77 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _loginWeb() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.auth.loginWithWeb();
+      await widget.onLoggedIn();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final configurada = widget.config.clientId.isNotEmpty;
 
     return Scaffold(
-      body: Center(
+      body: Scrollbar(
+        controller: _scrollCtrl,
+        thumbVisibility: true,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Image.asset(
-                  'assets/neofy.png',
-                  width: 56,
-                  height: 56,
-                  cacheWidth:
-                      (56 * MediaQuery.devicePixelRatioOf(context)).round(),
-                  cacheHeight:
-                      (56 * MediaQuery.devicePixelRatioOf(context)).round(),
-                  excludeFromSemantics: true,
-                ),
-                const SizedBox(height: 20),
-                ValueListenableBuilder<bool>(
-                  valueListenable: modoPreview,
-                  builder: (context, enPreview, _) => Text(
-                    nombreVentanaNeoFy(preview: enPreview),
-                    style: theme.textTheme.headlineSmall,
+          controller: _scrollCtrl,
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Image.asset(
+                        'assets/neofy.png',
+                        width: 44,
+                        height: 44,
+                        cacheWidth:
+                            (44 * MediaQuery.devicePixelRatioOf(context)).round(),
+                        cacheHeight:
+                            (44 * MediaQuery.devicePixelRatioOf(context)).round(),
+                        excludeFromSemantics: true,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: modoPreview,
+                          builder: (context, enPreview, _) => Text(
+                            nombreVentanaNeoFy(preview: enPreview),
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                T(
-                  'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino',
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 24),
-                _bloqueDeLaApp(theme, configurada),
-                const SizedBox(height: 24),
-                _bloqueDeSesion(theme, configurada),
-              ],
+                  const SizedBox(height: 8),
+                  T(
+                    'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino',
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 18),
+                  _bloqueDeSesion(theme, configurada),
+                  const SizedBox(height: 18),
+                  _bloqueDeLaApp(theme, configurada),
+                ],
+              ),
             ),
           ),
         ),
@@ -279,23 +308,20 @@ class _LoginScreenState extends State<LoginScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
+                CampoTextoTraducido(
                   controller: _clientIdCtrl,
                   autofocus: !configurada,
-                  decoration: InputDecoration(
-                    hintText: '32 caracteres, letras y números',
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                    errorText: _errorClientId,
-                    suffixIcon: IconButton(
-                      tooltip: 'Pegar',
-                      icon: const Icon(Icons.content_paste, size: 18),
-                      onPressed: () async {
-                        final d = await Clipboard.getData('text/plain');
-                        final t = d?.text?.trim();
-                        if (t != null && t.isNotEmpty) _clientIdCtrl.text = t;
-                      },
-                    ),
+                  label: '',
+                  hint: '32 caracteres, letras y números',
+                  errorText: _errorClientId,
+                  suffixIcon: IconButton(
+                    tooltip: 'Pegar',
+                    icon: const Icon(Icons.content_paste, size: 18),
+                    onPressed: () async {
+                      final d = await Clipboard.getData('text/plain');
+                      final t = d?.text?.trim();
+                      if (t != null && t.isNotEmpty) _clientIdCtrl.text = t;
+                    },
                   ),
                   onSubmitted: (_) => _guardarClientId(),
                 ),
@@ -353,7 +379,7 @@ class _LoginScreenState extends State<LoginScreen> {
         T(
           configurada
               ? 'Solo la primera vez pide enlazar dos veces.'
-              : 'Guarda el Client ID antes de continuar.',
+              : 'Para cuentas Spotify Free puedes entrar directamente sin Client ID.',
           style: theme.textTheme.bodySmall
               ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
@@ -376,6 +402,18 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _busy ? null : _loginWeb,
+            icon: const Icon(Icons.public, size: 18),
+            label: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: T('Entrar con Spotify Free (sin Client ID)'),
+            ),
+          ),
+        ),
         if (_error != null) ...[
           const SizedBox(height: 16),
           SelectableText(
@@ -386,8 +424,8 @@ class _LoginScreenState extends State<LoginScreen> {
         ],
         const SizedBox(height: 12),
         T(
-          'Hace falta una cuenta Spotify Premium: es la propia API la que exige '
-          'Premium para controlar la reproducción.',
+          'Con Spotify Premium se usa reproducción oficial directa; con Spotify '
+          'Free, NeoFy conserva tu biblioteca y reproduce tus pistas.',
           style: theme.textTheme.bodySmall
               ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),

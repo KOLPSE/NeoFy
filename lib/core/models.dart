@@ -420,6 +420,7 @@ class Track {
   final int durationMs;
   final bool isLocal;
   final int popularity;
+  final String? isrc;
 
   bool get isEpisode => uri.startsWith('spotify:episode:');
 
@@ -435,6 +436,7 @@ class Track {
     required this.isLocal,
     this.popularity = 0,
     this.listaDeArtistas = const [],
+    this.isrc,
   });
 
   Track copyWith({
@@ -449,6 +451,7 @@ class Track {
     int? durationMs,
     bool? isLocal,
     int? popularity,
+    String? isrc,
   }) =>
       Track(
         id: id ?? this.id,
@@ -462,6 +465,7 @@ class Track {
         durationMs: durationMs ?? this.durationMs,
         isLocal: isLocal ?? this.isLocal,
         popularity: popularity ?? this.popularity,
+        isrc: isrc ?? this.isrc,
       );
 
   Map<String, dynamic> aLocal() => {
@@ -476,12 +480,14 @@ class Track {
         'durationMs': durationMs,
         'isLocal': isLocal,
         'popularity': popularity,
+        if (isrc != null && isrc!.isNotEmpty) 'isrc': isrc,
       };
 
   static Track? desdeLocal(Map<String, dynamic>? j) {
     if (j == null) return null;
     final uri = j['uri'];
     if (uri is! String || uri.isEmpty) return null;
+    final rawIsrc = (j['isrc'] as String?)?.trim();
     return Track(
       id: (j['id'] as String?) ?? '',
       uri: uri,
@@ -498,6 +504,7 @@ class Track {
       durationMs: (j['durationMs'] as num?)?.toInt() ?? 0,
       isLocal: (j['isLocal'] as bool?) ?? false,
       popularity: (j['popularity'] as num?)?.toInt() ?? 0,
+      isrc: (rawIsrc != null && rawIsrc.isNotEmpty) ? rawIsrc : null,
     );
   }
 
@@ -506,6 +513,8 @@ class Track {
     final artistList = j['artists'] as List<dynamic>?;
     final album = j['album'] as Map<String, dynamic>?;
     final show = j['show'] as Map<String, dynamic>?;
+    final ext = j['external_ids'] as Map<String, dynamic>?;
+    final rawIsrc = (ext?['isrc'] as String?)?.trim();
     final images =
         (album?['images'] ?? j['images'] ?? show?['images']) as List<dynamic>?;
     final lista = <ArtistaDePista>[
@@ -527,6 +536,7 @@ class Track {
       durationMs: (j['duration_ms'] as num?)?.toInt() ?? 0,
       isLocal: (j['is_local'] as bool?) ?? false,
       popularity: (j['popularity'] as num?)?.toInt() ?? 0,
+      isrc: (rawIsrc != null && rawIsrc.isNotEmpty) ? rawIsrc : null,
     );
   }
 }
@@ -808,14 +818,20 @@ class Playback {
   );
 
   Playback copyWith({
+    Track? track,
+    bool limpiarTrack = false,
     bool? isPlaying,
     int? progressMs,
     int? volumePercent,
     bool? shuffle,
     String? repeat,
+    String? contextUri,
+    bool limpiarContextUri = false,
+    bool? canSkipNext,
+    bool? canSkipPrevious,
   }) =>
       Playback(
-        track: track,
+        track: limpiarTrack ? null : (track ?? this.track),
         isPlaying: isPlaying ?? this.isPlaying,
         progressMs: progressMs ?? this.progressMs,
         deviceId: deviceId,
@@ -823,9 +839,10 @@ class Playback {
         volumePercent: volumePercent ?? this.volumePercent,
         shuffle: shuffle ?? this.shuffle,
         repeat: repeat ?? this.repeat,
-        contextUri: contextUri,
-        canSkipNext: canSkipNext,
-        canSkipPrevious: canSkipPrevious,
+        contextUri:
+            limpiarContextUri ? null : (contextUri ?? this.contextUri),
+        canSkipNext: canSkipNext ?? this.canSkipNext,
+        canSkipPrevious: canSkipPrevious ?? this.canSkipPrevious,
       );
 
   static Playback fromJson(Map<String, dynamic> j) {

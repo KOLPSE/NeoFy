@@ -47,6 +47,7 @@ class _QueueScreenState extends State<QueueScreen> {
   int _peticion = 0;
   String? _lastTrackUri;
   int _lastManualCount = 0;
+  int _lastQueueVersion = 0;
 
   @override
   void initState() {
@@ -54,7 +55,14 @@ class _QueueScreenState extends State<QueueScreen> {
     _lastTrackUri =
         widget.player.currentUri.value ?? widget.player.state.track?.uri;
     _lastManualCount = widget.player.colaManual.length;
-    unawaited(_load());
+    _lastQueueVersion = widget.player.versionCola;
+    if (widget.player.enModoFallback) {
+      _loading = false;
+      _error = null;
+      _queue = List<Track>.of(widget.player.colaFallback);
+    } else {
+      unawaited(_load());
+    }
     widget.player.currentUri.addListener(_onPlayerChanged);
     widget.player.addListener(_onColaManualCambio);
   }
@@ -87,6 +95,14 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   void _onColaManualCambio() {
+    if (widget.player.enModoFallback) {
+      final version = widget.player.versionCola;
+      if (version != _lastQueueVersion) {
+        _lastQueueVersion = version;
+        unawaited(_load());
+      }
+      return;
+    }
     final total = widget.player.colaManual.length;
     if (total != _lastManualCount) {
       _lastManualCount = total;
@@ -95,6 +111,16 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   Future<void> _load() async {
+    if (widget.player.enModoFallback) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = null;
+          _queue = List<Track>.of(widget.player.colaFallback);
+        });
+      }
+      return;
+    }
     if (!widget.player.isPremium) return;
     final peticion = ++_peticion;
     try {
@@ -140,13 +166,13 @@ class _QueueScreenState extends State<QueueScreen> {
   TrackActions _accionesPista(Track t, {bool incluirPlay = true}) {
     final experimental = EstiloNeoFy.de(context).esExperimental;
     return TrackActions(
-      onPlay: incluirPlay && widget.player.isPremium
+      onPlay: incluirPlay && widget.player.puedeReproducir
           ? () => widget.player.playTrack(t.uri)
           : null,
-      onPause: experimental && widget.player.isPremium
+      onPause: experimental && widget.player.puedeReproducir
           ? () => unawaited(widget.player.togglePlay())
           : null,
-      onQueue: experimental && widget.player.isPremium && t.uri.isNotEmpty
+      onQueue: experimental && widget.player.puedeReproducir && t.uri.isNotEmpty
           ? () async {
               await widget.player.addToQueue(t.uri);
               _toast('Añadida a la cola');
@@ -273,7 +299,7 @@ class _QueueScreenState extends State<QueueScreen> {
               IconButton(
                 tooltip: 'Actualizar',
                 icon: const Icon(Icons.refresh),
-                onPressed: widget.player.isPremium ? _load : null,
+                onPressed: widget.player.puedeReproducir ? _load : null,
               ),
               if (widget.onClose != null)
                 IconButton(
@@ -334,7 +360,7 @@ class _QueueScreenState extends State<QueueScreen> {
         Expanded(
           child: _verRecientes && widget.home != null
               ? _recientes(widget.home!)
-              : !widget.player.isPremium
+              : !widget.player.puedeReproducir
               ? const Center(
                   child: T('La reproducción en NeoFy requiere Spotify Premium.'),
                 )

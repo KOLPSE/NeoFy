@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
 import 'auth.dart';
 import 'idiomas_spotify.dart';
 import 'models.dart';
+import 'track_catalog.dart';
 
 class ApiException implements Exception {
   final int status;
@@ -19,6 +21,17 @@ class ApiException implements Exception {
   bool get isPlaybackRestriction =>
       isForbidden && message.toLowerCase().contains('restriction violated');
 
+  bool get isPremiumRequired {
+    if (!isForbidden) return false;
+    final lower = message.toLowerCase();
+    return lower.contains('premium required') ||
+        lower.contains('premium_required') ||
+        lower.contains('non-premium') ||
+        lower.contains('not premium') ||
+        lower.contains('only available for premium') ||
+        lower.contains('exclusivo de premium');
+  }
+
   @override
   String toString() => message;
 }
@@ -28,14 +41,20 @@ class SpotifyApi {
     this.auth, {
     http.Client? cliente,
     String Function()? localeEfectivo,
+    Future<void> Function(Duration)? esperar,
+    TrackCatalog? catalog,
   })  : _http = cliente ?? http.Client(),
         _httpPropio = cliente == null,
-        _localeEfectivo = localeEfectivo ?? localeSpotifyDesdePc;
+        _localeEfectivo = localeEfectivo ?? localeSpotifyDesdePc,
+        _esperar = esperar ?? Future<void>.delayed,
+        catalog = catalog ?? TrackCatalog();
 
   final SpotifyAuth auth;
+  final TrackCatalog catalog;
   final http.Client _http;
   final bool _httpPropio;
   final String Function() _localeEfectivo;
+  final Future<void> Function(Duration) _esperar;
 
   void close() {
     if (_httpPropio) _http.close();
@@ -46,6 +65,30 @@ class SpotifyApi {
   static const _plazo = Duration(seconds: 20);
 
   static const _esperaMaximaEn429 = Duration(seconds: 10);
+
+  static const List<Duration> _esperasTransitorias = [
+    Duration(milliseconds: 250),
+    Duration(milliseconds: 600),
+    Duration(milliseconds: 1200),
+  ];
+
+  static bool _esMetodoIdempotente(String method) =>
+      method == 'GET' || method == 'HEAD';
+
+  static bool _esEstadoTransitorio(int status) =>
+      status == 408 ||
+      status == 500 ||
+      status == 502 ||
+      status == 503 ||
+      status == 504;
+
+  Duration _esperaParaTransitorio(http.Response res, int indice) {
+    final retryAfter = int.tryParse(res.headers['retry-after'] ?? '');
+    if (retryAfter != null && retryAfter >= 0 && retryAfter <= 5) {
+      return Duration(seconds: retryAfter);
+    }
+    return _esperasTransitorias[indice];
+  }
 
   final Map<String, DateTime> _penalizadas = {};
 
@@ -95,6 +138,8 @@ class SpotifyApi {
     Map<String, String>? query,
     Object? body,
     bool retryOn401 = true,
+    int reintentosTransitorios = 3,
+    int reintentos429 = 3,
     void Function(int ms)? alMedirRespuesta,
   }) async {
     if (esperaDe(path) != null) throw ApiException(429, avisoDeCuota ?? '');
@@ -110,32 +155,67 @@ class SpotifyApi {
       req.body = jsonEncode(body);
     }
 
+    Future<dynamic> reintentar(Duration espera, {bool es429 = false}) async {
+      await _esperar(espera);
+      return _request(
+        method,
+        path,
+        query: query,
+        body: body,
+        retryOn401: retryOn401,
+        reintentosTransitorios:
+            es429 ? reintentosTransitorios : reintentosTransitorios - 1,
+        reintentos429: es429 ? reintentos429 - 1 : reintentos429,
+        alMedirRespuesta: alMedirRespuesta,
+      );
+    }
+
     final cronometro = alMedirRespuesta == null ? null : (Stopwatch()..start());
-    final streamed = await _http.send(req).timeout(
-          _plazo,
-          onTimeout: () => throw ApiException(
-              408, 'Spotify no contestó a $method /v1$path en ${_plazo.inSeconds} s.'),
-        );
-    final res = await http.Response.fromStream(streamed).timeout(
-          _plazo,
-          onTimeout: () => throw ApiException(
-              408, 'Spotify cortó la respuesta de $method /v1$path.'),
-        );
+    final http.Response res;
+    try {
+      final streamed = await _http.send(req).timeout(
+            _plazo,
+            onTimeout: () => throw ApiException(
+                408, 'Spotify no contestó a $method /v1$path en ${_plazo.inSeconds} s.'),
+          );
+      res = await http.Response.fromStream(streamed).timeout(
+            _plazo,
+            onTimeout: () => throw ApiException(
+                408, 'Spotify cortó la respuesta de $method /v1$path.'),
+          );
+    } on Exception catch (e) {
+      final esTimeout = e is ApiException && e.status == 408;
+      final esRed = e is SocketException || e is http.ClientException;
+      if ((esTimeout || esRed) &&
+          _esMetodoIdempotente(method) &&
+          reintentosTransitorios > 0) {
+        final idx = _esperasTransitorias.length - reintentosTransitorios;
+        return reintentar(_esperasTransitorias[idx]);
+      }
+      rethrow;
+    }
 
     if (res.statusCode == 401 && retryOn401) {
-      await auth.forceRefresh();
-      return _request(method, path, query: query, body: body, retryOn401: false,
-        alMedirRespuesta: alMedirRespuesta);
+      await auth.forceRefresh(tokenFallido: token);
+      return _request(
+        method,
+        path,
+        query: query,
+        body: body,
+        retryOn401: false,
+        reintentosTransitorios: reintentosTransitorios,
+        reintentos429: reintentos429,
+        alMedirRespuesta: alMedirRespuesta,
+      );
     }
     if (res.statusCode == 429) {
       final wait = int.tryParse(res.headers['retry-after'] ?? '') ?? 3;
-      if (wait > _esperaMaximaEn429.inSeconds) {
-        _penalizadas[_familia(path)] = DateTime.now().add(Duration(seconds: wait));
+      if (wait > _esperaMaximaEn429.inSeconds || reintentos429 <= 0) {
+        _penalizadas[_familia(path)] =
+            DateTime.now().add(Duration(seconds: wait));
         throw ApiException(429, avisoDeCuota ?? '');
       }
-      await Future<void>.delayed(Duration(seconds: wait + 1));
-      return _request(method, path, query: query, body: body, retryOn401: retryOn401,
-        alMedirRespuesta: alMedirRespuesta);
+      return reintentar(Duration(seconds: wait + 1), es429: true);
     }
     if (res.statusCode == 410) {
       throw ApiException(
@@ -144,6 +224,12 @@ class SpotifyApi {
         'con la cuota agotada del Modo Desarrollo y se recupera solo; mientras '
         'tanto, la reproducción sigue funcionando.',
       );
+    }
+    if (_esEstadoTransitorio(res.statusCode) &&
+        _esMetodoIdempotente(method) &&
+        reintentosTransitorios > 0) {
+      final idx = _esperasTransitorias.length - reintentosTransitorios;
+      return reintentar(_esperaParaTransitorio(res, idx));
     }
     _penalizadas.remove(_familia(path));
     if (res.statusCode >= 400) {
@@ -188,6 +274,9 @@ class SpotifyApi {
       final err = j['error'];
       if (err is Map && err['message'] is String) return err['message'] as String;
     } catch (_) {}
+    if (res.statusCode == 503) {
+      return 'Spotify no está disponible temporalmente (HTTP 503)';
+    }
     return 'HTTP ${res.statusCode}';
   }
 
@@ -314,29 +403,117 @@ class SpotifyApi {
     final j = await _request('GET', '/playlists/$id/items',
         query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
     final raw = (j['items'] as List<dynamic>?) ?? const [];
+    final items = raw
+        .whereType<Map<String, dynamic>>()
+        .map((it) => Track.fromJson(
+            (it['item'] ?? it['track']) as Map<String, dynamic>?))
+        .whereType<Track>()
+        .toList();
+    catalog.registrarTodas(items);
     return ApiPage(
-      items: raw
-          .whereType<Map<String, dynamic>>()
-          .map((it) => Track.fromJson(
-              (it['item'] ?? it['track']) as Map<String, dynamic>?))
-          .whereType<Track>()
-          .toList(),
+      items: items,
       hasMore: j['next'] != null,
       rawCount: raw.length,
     );
+  }
+
+  /// Respaldo ligero para listas publicas cuando la Web API responde 403 en
+  /// cuentas Free (donde `metadata-sidecar` no arranca). Lee el estado inicial
+  /// del widget embebido oficial de Spotify.
+  Future<ApiPage<Track>?> playlistItemsEmbed(String id) async {
+    final cleanId =
+        id.startsWith('spotify:playlist:') ? id.substring(17) : id.trim();
+    if (cleanId.isEmpty) return null;
+    try {
+      final res = await _http
+          .get(
+            Uri.https('open.spotify.com', '/embed/playlist/$cleanId'),
+            headers: const <String, String>{
+              'User-Agent':
+                  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200 || res.body.isEmpty) return null;
+      final page = parsearEmbedPlaylistHtml(res.body);
+      if (page != null) catalog.registrarTodas(page.items);
+      return page;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Parsea el JSON `__NEXT_DATA__` de `open.spotify.com/embed/playlist/...`.
+  static ApiPage<Track>? parsearEmbedPlaylistHtml(String html) {
+    final m = RegExp(
+      r'<script\s+id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+      dotAll: true,
+    ).firstMatch(html);
+    if (m == null) return null;
+    try {
+      final decoded = jsonDecode(m.group(1)!);
+      if (decoded is! Map) return null;
+      final entity = decoded['props']?['pageProps']?['state']?['data']?['entity'];
+      if (entity is! Map) return null;
+      final rawList = entity['trackList'];
+      if (rawList is! List) return null;
+
+      String? coverSmall;
+      String? coverMedium;
+      final sources = entity['coverArt']?['sources'];
+      if (sources is List && sources.isNotEmpty) {
+        final urls = sources.whereType<Map>().toList();
+        if (urls.isNotEmpty) {
+          coverMedium = urls.first['url']?.toString();
+          coverSmall = urls.last['url']?.toString() ?? coverMedium;
+        }
+      }
+      final out = <Track>[];
+      for (final raw in rawList) {
+        if (raw is! Map) continue;
+        final uri = raw['uri']?.toString().trim() ?? '';
+        final title = raw['title']?.toString().trim() ?? '';
+        if (uri.isEmpty || title.isEmpty) continue;
+        final parts = uri.split(':');
+        final trackId = parts.length >= 3 ? parts.last : uri;
+        out.add(
+          Track(
+            id: trackId,
+            uri: uri,
+            name: title,
+            artists: (raw['subtitle']?.toString() ?? '').replaceAll('\u00A0', ' '),
+            album: '',
+            durationMs: (raw['duration'] as num?)?.toInt() ?? 0,
+            artSmall: coverSmall,
+            artMedium: coverMedium,
+            isLocal: false,
+          ),
+        );
+      }
+      return ApiPage(
+        items: out,
+        hasMore: false,
+        rawCount: rawList.length,
+        total: out.length,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<ApiPage<Track>> savedTracks({int limit = 50, int offset = 0}) async {
     final j = await _request('GET', '/me/tracks',
         query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
     final raw = (j['items'] as List<dynamic>?) ?? const [];
+    final items = raw
+        .whereType<Map<String, dynamic>>()
+        .map((it) => Track.fromJson(
+            (it['track'] ?? it['item']) as Map<String, dynamic>?))
+        .whereType<Track>()
+        .toList();
+    catalog.registrarTodas(items);
     return ApiPage(
-      items: raw
-          .whereType<Map<String, dynamic>>()
-          .map((it) => Track.fromJson(
-              (it['track'] ?? it['item']) as Map<String, dynamic>?))
-          .whereType<Track>()
-          .toList(),
+      items: items,
       hasMore: j['next'] != null,
       rawCount: raw.length,
       total: (j['total'] as num?)?.toInt(),
@@ -474,10 +651,12 @@ class SpotifyApi {
     int limit = 20,
   }) async {
     final j = await _listaConTope('/me/top/tracks', limit, {'time_range': timeRange});
-    return ((j['items'] as List<dynamic>?) ?? const [])
+    final items = ((j['items'] as List<dynamic>?) ?? const [])
         .map((t) => Track.fromJson(t as Map<String, dynamic>?))
         .whereType<Track>()
         .toList();
+    catalog.registrarTodas(items);
+    return items;
   }
 
   Future<List<Artist>> topArtists({
@@ -607,6 +786,7 @@ class SpotifyApi {
         if (t != null) resultado.add(t);
       }
     }
+    catalog.registrarTodas(resultado);
     return resultado;
   }
 
@@ -633,7 +813,7 @@ class SpotifyApi {
     final artMedium = pickImage(images, 300);
     final tracksObj = j['tracks'] as Map<String, dynamic>?;
     final raw = (tracksObj?['items'] as List<dynamic>?) ?? (j['items'] as List<dynamic>?) ?? const [];
-    return raw.map((t) {
+    final out = raw.map((t) {
       final track = Track.fromJson(t as Map<String, dynamic>?);
       if (track == null) return null;
       return track.copyWith(
@@ -642,6 +822,8 @@ class SpotifyApi {
         artMedium: track.artMedium ?? artMedium,
       );
     }).whereType<Track>().toList();
+    catalog.registrarTodas(out);
+    return out;
   }
 
   Future<List<Album>> newReleases({int limit = 20}) async {
@@ -663,6 +845,7 @@ class SpotifyApi {
       if (t == null || !vistas.add(t.uri)) continue;
       out.add(t);
     }
+    catalog.registrarTodas(out);
     return out;
   }
 
@@ -685,11 +868,13 @@ class SpotifyApi {
     if (j.containsKey('tracks') && j['tracks'] is Map<String, dynamic>) {
       final tracks = j['tracks'] as Map<String, dynamic>;
       final raw = (tracks['items'] as List<dynamic>?) ?? const [];
+      final items = raw
+          .map((t) => Track.fromJson(t as Map<String, dynamic>?))
+          .whereType<Track>()
+          .toList();
+      catalog.registrarTodas(items);
       trackPage = ApiPage(
-        items: raw
-            .map((t) => Track.fromJson(t as Map<String, dynamic>?))
-            .whereType<Track>()
-            .toList(),
+        items: items,
         hasMore: tracks['next'] != null,
         rawCount: raw.length,
         total: (tracks['total'] as num?)?.toInt(),
@@ -775,12 +960,14 @@ class SpotifyApi {
             )
             as Map<String, dynamic>;
     final raw = page['items'] as List<dynamic>? ?? const [];
+    final eps = raw
+        .whereType<Map<String, dynamic>>()
+        .map(PodcastEpisode.fromJson)
+        .where((episode) => episode.track.isEpisode)
+        .toList();
+    catalog.registrarTodas(eps.map((e) => e.track));
     return ApiPage(
-      items: raw
-          .whereType<Map<String, dynamic>>()
-          .map(PodcastEpisode.fromJson)
-          .where((episode) => episode.track.isEpisode)
-          .toList(),
+      items: eps,
       hasMore: page['next'] != null && raw.isNotEmpty,
       rawCount: raw.length,
       total: (page['total'] as num?)?.toInt(),

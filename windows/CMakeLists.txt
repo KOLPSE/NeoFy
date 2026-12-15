@@ -112,6 +112,16 @@ else()
   message(WARNING "No se encuentra metadata-sidecar.exe; compilalo con: cargo build --release --manifest-path tool/metadata-sidecar/Cargo.toml")
 endif()
 
+# audio-fallback-sidecar.exe: motor de audio ligero para cuentas Free y respaldo.
+set(AUDIO_FALLBACK_SIDECAR_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../tool/audio-fallback-sidecar/target/release/audio-fallback-sidecar.exe")
+if(EXISTS "${AUDIO_FALLBACK_SIDECAR_EXE}")
+  install(PROGRAMS "${AUDIO_FALLBACK_SIDECAR_EXE}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+else()
+  message(WARNING "No se encuentra audio-fallback-sidecar.exe; compilalo con: cargo build --release --manifest-path tool/audio-fallback-sidecar/Cargo.toml")
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

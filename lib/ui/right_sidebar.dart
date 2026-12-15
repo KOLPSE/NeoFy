@@ -107,6 +107,7 @@ class _RightSidebarState extends State<RightSidebar> {
   CreditosDePista? _creditos;
   CanvasDePista? _canvas;
   Track? _siguienteEnCola;
+  int _ultimaVersionCola = 0;
 
   bool _bioExpandida = false;
   bool _giraExpandida = false;
@@ -140,9 +141,17 @@ class _RightSidebarState extends State<RightSidebar> {
   }
 
   void _alCambiarEstadoReproductor() {
-    final uri = widget.player.state.track?.uri;
+    final track = widget.player.state.track;
+    final uri = track?.uri;
     if (uri != _trackUriCargada) {
       _cargarTodoParaPistaActual();
+      return;
+    }
+    if (track != null &&
+        widget.player.enModoFallback &&
+        widget.player.versionCola != _ultimaVersionCola) {
+      _ultimaVersionCola = widget.player.versionCola;
+      unawaited(_cargarSiguienteCola(track, _revision));
     }
   }
 
@@ -288,6 +297,21 @@ class _RightSidebarState extends State<RightSidebar> {
   }
 
   Future<void> _cargarSiguienteCola(Track track, int rev) async {
+    if (widget.player.enModoFallback) {
+      _ultimaVersionCola = widget.player.versionCola;
+      final cola = widget.player.colaFallback;
+      Track? siguiente;
+      for (final item in cola) {
+        if (item.uri != track.uri) {
+          siguiente = item;
+          break;
+        }
+      }
+      siguiente ??= cola.length > 1 ? cola[1] : cola.firstOrNull;
+      if (!mounted || rev != _revision) return;
+      setState(() => _siguienteEnCola = siguiente);
+      return;
+    }
     try {
       final cola = await widget.api.queue();
       if (!mounted || rev != _revision) return;
@@ -374,7 +398,7 @@ class _RightSidebarState extends State<RightSidebar> {
   Future<void> _anadirACola(Track track) async {
     if (track.uri.isEmpty) return;
     try {
-      await widget.api.addToQueue(track.uri);
+      await widget.player.addToQueue(track.uri, pista: track);
       _notificar('Añadida a la cola');
       unawaited(_cargarSiguienteCola(track, _revision));
     } catch (e) {

@@ -134,4 +134,38 @@ if ($env:CARGO_TARGET_DIR) {
 $sizeSidecar = [math]::Round((Get-Item $sidecar).Length / 1MB, 1)
 Write-Output "metadata-sidecar listo en $sidecar ($sizeSidecar MB)"
 Write-Output ""
+Write-Output "Compilando audio-fallback-sidecar..."
+
+$manifestFallback = Join-Path $root 'tool\audio-fallback-sidecar\Cargo.toml'
+$ErrorActionPreference = 'Continue'
+& cargo build --release --manifest-path $manifestFallback
+$codigoFallback = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($codigoFallback -ne 0) {
+  Limpiar-CacheCargo
+  $ErrorActionPreference = 'Continue'
+  & cargo build --release --manifest-path $manifestFallback
+  $codigoFallback = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($codigoFallback -ne 0) { throw "Falló cargo build audio-fallback-sidecar (código $codigoFallback)" }
+}
+
+$fallbackBuild = if ($env:CARGO_TARGET_DIR) {
+  Join-Path $env:CARGO_TARGET_DIR 'release\audio-fallback-sidecar.exe'
+} else {
+  Join-Path $root 'tool\audio-fallback-sidecar\target\release\audio-fallback-sidecar.exe'
+}
+if (-not (Test-Path $fallbackBuild)) {
+  throw "La compilacion termino pero no aparece $fallbackBuild"
+}
+
+$fallback = Join-Path $root 'tool\audio-fallback-sidecar\target\release\audio-fallback-sidecar.exe'
+if ($env:CARGO_TARGET_DIR) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fallback) | Out-Null
+  Copy-Item $fallbackBuild $fallback -Force
+}
+
+$sizeFallback = [math]::Round((Get-Item $fallback).Length / 1MB, 1)
+Write-Output "audio-fallback-sidecar listo en $fallback ($sizeFallback MB)"
+Write-Output ""
 Write-Output "Listo. Ahora: flutter build windows --release"

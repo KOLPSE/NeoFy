@@ -1,0 +1,798 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'app_config.dart';
+import 'audio_fallback_sidecar.dart';
+import 'audio_stream_resolver.dart';
+import 'models.dart';
+import 'playback_backend.dart';
+import 'spotify_api.dart';
+import 'track_catalog.dart';
+import 'track_matcher.dart';
+
+/// Motor de reproduccion local para cuentas Spotify Free y caducidad de Premium
+/// en caliente: empareja cada pista con YouTube Music y reproduce su audio
+/// mediante `audio-fallback-sidecar` manteniendo cola, shuffle, repeat, volumen
+/// y crossfade sin depender de `librespot`.
+class LocalFallbackBackend implements PlaybackBackend {
+  LocalFallbackBackend({
+    required this._api,
+    required this._config,
+    required this._catalog,
+    required this._matcher,
+    required this._streamResolver,
+    required this._sidecar,
+    required this._onEstado,
+    required this._onError,
+    this.onTrackStarted,
+  }) {
+    _sub = _sidecar.events.listen(_onSidecarEvent);
+  }
+
+  final SpotifyApi _api;
+  final AppConfig _config;
+  final TrackCatalog _catalog;
+  final TrackMatcher _matcher;
+  final AudioStreamResolver _streamResolver;
+  final AudioSidecarClient _sidecar;
+  final FallbackStateSink _onEstado;
+  final void Function(String message) _onError;
+  final void Function(Track track)? onTrackStarted;
+
+  final Random _random = Random();
+  late final StreamSubscription<AudioSidecarEvent> _sub;
+
+  List<Track> _originalContext = <Track>[];
+  List<Track> _contextTracks = <Track>[];
+  final List<Track> _userUpNext = <Track>[];
+  int _contextIndex = -1;
+  Track? _currentTrack;
+  String? _contextUri;
+
+  bool _isPlaying = false;
+  int _positionMs = 0;
+  int _durationMs = 0;
+  bool _shuffle = false;
+  bool _smartShuffle = false;
+  String _repeat = 'off';
+  int? _volumenAntesDeMutear;
+
+  int _playGeneration = 0;
+  String? _activeVideoId;
+  int _reintentosCuracion = 0;
+  bool _crossfadeDisparado = false;
+  String? _prefetchedTrackId;
+
+  @override
+  PlaybackMode get modo => PlaybackMode.fallback;
+
+  @override
+  List<Track> get upNextTracks {
+    final rest = _contextIndex >= 0 && _contextIndex + 1 < _contextTracks.length
+        ? _contextTracks.skip(_contextIndex + 1)
+        : const Iterable<Track>.empty();
+    return List<Track>.unmodifiable(<Track>[..._userUpNext, ...rest]);
+  }
+
+  @override
+  Future<void> playContext(
+    String contextUri, {
+    int? offset,
+    String? offsetUri,
+  }) async {
+    final gen = ++_playGeneration;
+    _contextUri = contextUri;
+    _userUpNext.clear();
+
+    final pistas = await _cargarContexto(
+      contextUri,
+      offset: offset,
+      offsetUri: offsetUri,
+    );
+    if (gen != _playGeneration) return;
+
+    if (pistas.isEmpty) {
+      _onError('No se encontraron pistas reproducibles en este contexto.');
+      return;
+    }
+    _catalog.registrarTodas(pistas);
+
+    var startIdx = 0;
+    if (offsetUri != null && offsetUri.isNotEmpty) {
+      final found = pistas.indexWhere((t) => t.uri == offsetUri);
+      if (found >= 0) startIdx = found;
+    } else if (offset != null && offset >= 0 && offset < pistas.length) {
+      startIdx = offset;
+    } else if (_shuffle) {
+      startIdx = _random.nextInt(pistas.length);
+    }
+
+    _originalContext = List<Track>.of(pistas);
+    if (_shuffle) {
+      _contextTracks = _barajarManteniendoPrimero(pistas, startIdx);
+      _contextIndex = 0;
+    } else {
+      _contextTracks = List<Track>.of(pistas);
+      _contextIndex = startIdx;
+    }
+    _currentTrack = _contextTracks[_contextIndex];
+
+    await _reproducirPistaActual(startMs: 0, gen: gen);
+  }
+
+  @override
+  Future<void> playLista(
+    List<String> uris, {
+    int desde = 0,
+    bool esInteligente = false,
+    int? posicionMs,
+    List<Track>? pistas,
+  }) async {
+    if (uris.isEmpty) return;
+    final gen = ++_playGeneration;
+    _contextUri = null;
+    _userUpNext.clear();
+    _smartShuffle = esInteligente;
+
+    final resueltas = await _catalog.resolverPorUris(
+      uris,
+      pistasDirectas: pistas,
+      fetchTracksByIds: _api.tracks,
+    );
+    if (gen != _playGeneration || resueltas.isEmpty) return;
+
+    final idx = desde.clamp(0, resueltas.length - 1);
+    _originalContext = List<Track>.of(resueltas);
+    if (_shuffle) {
+      _contextTracks = _barajarManteniendoPrimero(resueltas, idx);
+      _contextIndex = 0;
+    } else {
+      _contextTracks = List<Track>.of(resueltas);
+      _contextIndex = idx;
+    }
+    _currentTrack = _contextTracks[_contextIndex];
+
+    await _reproducirPistaActual(startMs: posicionMs ?? 0, gen: gen);
+  }
+
+  @override
+  Future<void> playTrack(String uri, {Track? pista}) async {
+    if (pista != null) _catalog.registrar(pista);
+    await playLista(
+      <String>[uri],
+      desde: 0,
+      pistas: pista == null ? null : <Track>[pista],
+    );
+  }
+
+  @override
+  Future<void> seedAndResume({
+    Track? track,
+    int positionMs = 0,
+    String? contextUri,
+    List<Track> queue = const <Track>[],
+    bool autoPlay = false,
+    bool shuffle = false,
+    String repeat = 'off',
+    int? volume,
+  }) async {
+    final gen = ++_playGeneration;
+    _contextUri = contextUri;
+    _shuffle = shuffle;
+    _repeat = repeat;
+    _userUpNext.clear();
+    if (volume != null) {
+      _config.initialVolume = volume.clamp(0, 100);
+    }
+
+    final lista = <Track>[];
+    if (track != null) {
+      _catalog.registrar(track);
+      lista.add(track);
+    }
+    for (final q in queue) {
+      _catalog.registrar(q);
+      if (track == null || q.uri != track.uri) {
+        lista.add(q);
+      }
+    }
+
+    if (lista.isNotEmpty) {
+      _originalContext = List<Track>.of(lista);
+      _contextTracks = List<Track>.of(lista);
+      _contextIndex = 0;
+      _currentTrack = lista.first;
+      _positionMs = positionMs;
+      _durationMs = lista.first.durationMs;
+      _emitirEstado();
+
+      if (autoPlay) {
+        await _reproducirPistaActual(startMs: positionMs, gen: gen);
+      }
+    } else if (autoPlay && contextUri != null && contextUri.isNotEmpty) {
+      await playContext(contextUri);
+    }
+  }
+
+  @override
+  Future<void> togglePlay() async {
+    if (_isPlaying) {
+      await _sidecar.pause();
+      _isPlaying = false;
+      _emitirEstado();
+      return;
+    }
+
+    if (_currentTrack != null && _sidecar.isRunning) {
+      await _sidecar.resume();
+      _isPlaying = true;
+      _emitirEstado();
+      return;
+    }
+
+    if (_currentTrack != null) {
+      await _reproducirPistaActual(
+        startMs: _positionMs,
+        gen: ++_playGeneration,
+      );
+    }
+  }
+
+  @override
+  Future<void> pause() async {
+    if (!_isPlaying) return;
+    await _sidecar.pause();
+    _isPlaying = false;
+    _emitirEstado();
+  }
+
+  @override
+  Future<void> next() async {
+    final gen = ++_playGeneration;
+    if (!_avanzarPunteroSiguiente()) {
+      await _sidecar.stopPlayback();
+      _isPlaying = false;
+      _positionMs = 0;
+      _emitirEstado();
+      return;
+    }
+    await _reproducirPistaActual(startMs: 0, gen: gen);
+  }
+
+  @override
+  Future<void> previous() async {
+    if (_currentTrack != null && _positionMs > 3000) {
+      await seek(0);
+      return;
+    }
+    final gen = ++_playGeneration;
+    if (_contextIndex > 0) {
+      _contextIndex--;
+      _currentTrack = _contextTracks[_contextIndex];
+    } else if (_repeat == 'context' && _contextTracks.isNotEmpty) {
+      _contextIndex = _contextTracks.length - 1;
+      _currentTrack = _contextTracks[_contextIndex];
+    } else if (_currentTrack != null) {
+      await seek(0);
+      return;
+    } else {
+      return;
+    }
+    await _reproducirPistaActual(startMs: 0, gen: gen);
+  }
+
+  @override
+  Future<void> seek(int positionMs) async {
+    if (_currentTrack == null) return;
+    final clamped = _durationMs > 0
+        ? positionMs.clamp(0, _durationMs)
+        : (positionMs < 0 ? 0 : positionMs);
+    _positionMs = clamped;
+    _emitirEstado();
+    if (_sidecar.isRunning) {
+      await _sidecar.seek(clamped);
+    }
+  }
+
+  @override
+  Future<void> setVolume(int percent) async {
+    final clamped = percent.clamp(0, 100);
+    _config.initialVolume = clamped;
+    if (clamped > 0) _volumenAntesDeMutear = null;
+    await _sincronizarVolumenSidecar();
+    _emitirEstado();
+    unawaited(_config.save());
+  }
+
+  @override
+  void previsualizarVolumen(int percent) {
+    final clamped = percent.clamp(0, 100);
+    _config.initialVolume = clamped;
+    if (clamped > 0) _volumenAntesDeMutear = null;
+    unawaited(_sincronizarVolumenSidecar());
+    _emitirEstado();
+  }
+
+  @override
+  Future<void> alternarMute() async {
+    if (_volumenAntesDeMutear != null) {
+      final anterior = _volumenAntesDeMutear!;
+      _volumenAntesDeMutear = null;
+      await setVolume(anterior);
+      return;
+    }
+    if (_config.initialVolume <= 0) return;
+    _volumenAntesDeMutear = _config.initialVolume;
+    _config.initialVolume = 0;
+    await _sincronizarVolumenSidecar();
+    _emitirEstado();
+    unawaited(_config.save());
+  }
+
+  @override
+  Future<void> cycleRepeat() async {
+    _repeat = switch (_repeat) {
+      'off' => 'context',
+      'context' => 'track',
+      _ => 'off',
+    };
+    _emitirEstado();
+  }
+
+  @override
+  Future<void> setShuffle(bool on, {bool smart = false}) async {
+    _shuffle = on;
+    _smartShuffle = on && smart;
+    if (_originalContext.isNotEmpty) {
+      final actual = _currentTrack;
+      if (on) {
+        final anchorIdx = actual == null
+            ? 0
+            : _originalContext.indexWhere((t) => t.uri == actual.uri);
+        _contextTracks = _barajarManteniendoPrimero(
+          _originalContext,
+          anchorIdx >= 0 ? anchorIdx : 0,
+        );
+        _contextIndex = 0;
+      } else {
+        _contextTracks = List<Track>.of(_originalContext);
+        final found = actual == null
+            ? 0
+            : _contextTracks.indexWhere((t) => t.uri == actual.uri);
+        _contextIndex = found >= 0 ? found : 0;
+      }
+    }
+    _emitirEstado();
+  }
+
+  @override
+  Future<void> addToQueue(String uri, {Track? pista}) async {
+    if (pista != null) {
+      _catalog.registrar(pista);
+      _userUpNext.add(pista);
+    } else {
+      final resueltas = await _catalog.resolverPorUris(
+        <String>[uri],
+        fetchTracksByIds: _api.tracks,
+      );
+      if (resueltas.isNotEmpty) {
+        _userUpNext.add(resueltas.first);
+      }
+    }
+    _precargarSiguienteSiExiste();
+    _emitirEstado();
+  }
+
+  @override
+  Future<void> updateTransitionConfig({
+    required ModoTransicion modo,
+    required int crossfadeSegundos,
+  }) async {
+    final enabled = modo == ModoTransicion.crossfade;
+    final durMs = enabled ? crossfadeSegundos * 1000 : 0;
+    await _sidecar.setCrossfade(enabled, durMs);
+  }
+
+  @override
+  Future<void> detener() async {
+    _playGeneration++;
+    _isPlaying = false;
+    _activeVideoId = null;
+    await _sidecar.stopPlayback();
+    await _sidecar.stop();
+  }
+
+  @override
+  void dispose() {
+    _playGeneration++;
+    unawaited(_sub.cancel());
+    unawaited(_sidecar.stop());
+  }
+
+  Future<void> _sincronizarVolumenSidecar() async {
+    final muteado = _volumenAntesDeMutear != null || _config.initialVolume <= 0;
+    await _sidecar.setVolume(
+      volume: muteado ? 0 : _config.initialVolume,
+      muted: muteado,
+    );
+  }
+
+  Future<List<Track>> _cargarContexto(
+    String contextUri, {
+    int? offset,
+    String? offsetUri,
+  }) async {
+    try {
+      if (contextUri.startsWith('spotify:playlist:')) {
+        final id = contextUri.substring('spotify:playlist:'.length);
+        try {
+          final todas = await _paginarPistas(
+            limitePorPagina: 100,
+            offsetObjetivo: offset,
+            uriObjetivo: offsetUri,
+            pedirPagina: (off, lim) =>
+                _api.playlistItems(id, limit: lim, offset: off),
+          );
+          if (todas.isNotEmpty) return todas;
+        } on ApiException catch (e) {
+          if (!e.isForbidden) rethrow;
+        }
+        final embed = await _api.playlistItemsEmbed(id);
+        return embed?.items ?? const <Track>[];
+      }
+      if (contextUri.startsWith('spotify:album:')) {
+        final id = contextUri.substring('spotify:album:'.length);
+        return await _api.albumTracks(id);
+      }
+      if (contextUri.startsWith('spotify:artist:')) {
+        final id = contextUri.substring('spotify:artist:'.length);
+        return await _api.artistTopTracks(id);
+      }
+      if (contextUri.startsWith('spotify:show:')) {
+        final id = contextUri.substring('spotify:show:'.length);
+        return await _paginarPistas(
+          limitePorPagina: 20,
+          offsetObjetivo: offset,
+          uriObjetivo: offsetUri,
+          pedirPagina: (off, _) async {
+            final page = await _api.podcastEpisodes(id, offset: off);
+            return ApiPage<Track>(
+              items: page.items.map((e) => e.track).toList(),
+              hasMore: page.hasMore,
+              rawCount: page.rawCount,
+              total: page.total,
+            );
+          },
+        );
+      }
+      if (contextUri.contains(':collection')) {
+        return await _paginarPistas(
+          limitePorPagina: 50,
+          offsetObjetivo: offset,
+          uriObjetivo: offsetUri,
+          pedirPagina: (off, lim) =>
+              _api.savedTracks(limit: lim, offset: off),
+        );
+      }
+    } catch (_) {}
+    return const <Track>[];
+  }
+
+  Future<List<Track>> _paginarPistas({
+    required int limitePorPagina,
+    required Future<ApiPage<Track>> Function(int offset, int limit) pedirPagina,
+    int? offsetObjetivo,
+    String? uriObjetivo,
+  }) async {
+    const maxPistasBase = 500;
+    const maxPistasDuro = 2000;
+    final acumulado = <Track>[];
+    var offsetActual = 0;
+    var encontradaUriObjetivo = uriObjetivo == null || uriObjetivo.isEmpty;
+
+    while (acumulado.length < maxPistasDuro) {
+      final page = await pedirPagina(offsetActual, limitePorPagina);
+      if (page.items.isNotEmpty) {
+        acumulado.addAll(page.items);
+        if (!encontradaUriObjetivo &&
+            page.items.any((t) => t.uri == uriObjetivo)) {
+          encontradaUriObjetivo = true;
+        }
+      }
+      final paso = page.rawCount > 0 ? page.rawCount : page.items.length;
+      if (!page.hasMore || paso <= 0) break;
+      offsetActual += paso;
+
+      final cubiertoOffset =
+          offsetObjetivo == null || acumulado.length > offsetObjetivo;
+      if (acumulado.length >= maxPistasBase &&
+          cubiertoOffset &&
+          encontradaUriObjetivo) {
+        break;
+      }
+    }
+    return acumulado;
+  }
+
+  List<Track> _barajarManteniendoPrimero(List<Track> source, int anchorIdx) {
+    if (source.length <= 1) return List<Track>.of(source);
+    final idx = anchorIdx.clamp(0, source.length - 1);
+    final primero = source[idx];
+    final resto = <Track>[
+      for (var i = 0; i < source.length; i++)
+        if (i != idx) source[i],
+    ]..shuffle(_random);
+    return <Track>[primero, ...resto];
+  }
+
+  bool _avanzarPunteroSiguiente() {
+    if (_userUpNext.isNotEmpty) {
+      _currentTrack = _userUpNext.removeAt(0);
+      return true;
+    }
+    if (_contextIndex + 1 < _contextTracks.length) {
+      _contextIndex++;
+      _currentTrack = _contextTracks[_contextIndex];
+      return true;
+    }
+    if (_repeat == 'context' && _contextTracks.isNotEmpty) {
+      _contextIndex = 0;
+      _currentTrack = _contextTracks[0];
+      return true;
+    }
+    return false;
+  }
+
+  Track? _peekSiguiente({bool incluirRepeatTrack = false}) {
+    if (incluirRepeatTrack && _repeat == 'track') return _currentTrack;
+    if (_userUpNext.isNotEmpty) return _userUpNext.first;
+    if (_contextIndex + 1 < _contextTracks.length) {
+      return _contextTracks[_contextIndex + 1];
+    }
+    if (_repeat == 'context' && _contextTracks.isNotEmpty) {
+      return _contextTracks.first;
+    }
+    return null;
+  }
+
+  Future<void> _reproducirPistaActual({
+    required int startMs,
+    required int gen,
+    bool esCrossfade = false,
+  }) async {
+    if (_currentTrack == null &&
+        _contextIndex >= 0 &&
+        _contextIndex < _contextTracks.length) {
+      _currentTrack = _contextTracks[_contextIndex];
+    }
+    final track = _currentTrack;
+    if (track == null) return;
+
+    _reintentosCuracion = 0;
+    _crossfadeDisparado = false;
+    _prefetchedTrackId = null;
+    _activeVideoId = null;
+    _positionMs = startMs;
+    _durationMs = track.durationMs;
+    if (!esCrossfade) {
+      _isPlaying = false;
+    }
+    _emitirEstado();
+
+    final preparada = await _resolverPistaYStream(track);
+    if (gen != _playGeneration) return;
+    if (preparada == null) {
+      _onError('No se encontró una fuente de audio para «${track.name}».');
+      await _saltarTrasFalloPista(gen);
+      return;
+    }
+
+    _activeVideoId = preparada.match.videoId;
+    if (track.durationMs <= 0 && (preparada.stream.durationMs ?? 0) > 0) {
+      _durationMs = preparada.stream.durationMs!;
+      _currentTrack = track.copyWith(durationMs: _durationMs);
+      _catalog.registrar(_currentTrack!);
+      _emitirEstado();
+    }
+
+    final ok = await _sidecar.ensureStarted();
+    if (gen != _playGeneration) return;
+    if (!ok) {
+      _onError('El motor de audio alternativo no pudo iniciarse.');
+      return;
+    }
+
+    await _sincronizarVolumenSidecar();
+    await updateTransitionConfig(
+      modo: _config.modoTransicion,
+      crossfadeSegundos: _config.crossfadeSegundos,
+    );
+
+    final crossfadeMs = _config.modoTransicion == ModoTransicion.crossfade
+        ? _config.crossfadeSegundos * 1000
+        : 0;
+    final iniciado = esCrossfade && crossfadeMs >= 1000
+        ? await _sidecar.crossfade(
+            url: preparada.stream.url,
+            trackId: track.id,
+            startMs: startMs,
+            durationMs: crossfadeMs,
+            userAgent: preparada.stream.userAgent,
+            mimeType: preparada.stream.mimeType,
+          )
+        : await _sidecar.play(
+            url: preparada.stream.url,
+            trackId: track.id,
+            startMs: startMs,
+            userAgent: preparada.stream.userAgent,
+            mimeType: preparada.stream.mimeType,
+          );
+
+    if (gen != _playGeneration || !iniciado) return;
+    _isPlaying = true;
+    onTrackStarted?.call(track);
+    _emitirEstado();
+    _precargarSiguienteSiExiste();
+  }
+
+  Future<({MatchEntry match, ResolvedAudioStream stream})?>
+      _resolverPistaYStream(
+    Track track, {
+    bool bypassMatchCache = false,
+    bool forceStreamRefresh = false,
+  }) async {
+    final match = await _matcher.resolveTrack(
+      track,
+      bypassCache: bypassMatchCache,
+    );
+    if (match == null) return null;
+    final stream = await _streamResolver.resolve(
+      match.videoId,
+      forceRefresh: forceStreamRefresh,
+    );
+    if (stream == null) return null;
+    return (match: match, stream: stream);
+  }
+
+  void _precargarSiguienteSiExiste() {
+    final sig = _peekSiguiente();
+    if (sig == null || sig.id == _prefetchedTrackId) return;
+    _prefetchedTrackId = sig.id;
+    unawaited(() async {
+      final match = await _matcher.resolveTrack(sig);
+      if (match != null) {
+        _streamResolver.precache(match.videoId);
+      }
+    }());
+  }
+
+  void _onSidecarEvent(AudioSidecarEvent ev) {
+    final track = _currentTrack;
+    switch (ev) {
+      case AudioReadyEvent():
+        break;
+      case AudioStateEvent():
+        if (track == null || ev.trackId != track.id) return;
+        _isPlaying = ev.status == 'playing';
+        _positionMs = ev.positionMs;
+        if (ev.durationMs > 0) {
+          _durationMs = ev.durationMs;
+          if (track.durationMs <= 0) {
+            _currentTrack = track.copyWith(durationMs: ev.durationMs);
+            _catalog.registrar(_currentTrack!);
+          }
+        }
+        _emitirEstado();
+
+        // Precarga con 25s de margen y crossfade automatico cuando toque.
+        if (_isPlaying && _durationMs > 0) {
+          final restante = _durationMs - _positionMs;
+          if (restante <= 25000) _precargarSiguienteSiExiste();
+
+          final fadeMs = _config.modoTransicion == ModoTransicion.crossfade
+              ? _config.crossfadeSegundos * 1000
+              : 0;
+          if (fadeMs >= 1000 &&
+              !_crossfadeDisparado &&
+              _repeat != 'track' &&
+              _durationMs > fadeMs + 2500 &&
+              restante <= fadeMs &&
+              _peekSiguiente() != null) {
+            _crossfadeDisparado = true;
+            if (_avanzarPunteroSiguiente()) {
+              unawaited(
+                _reproducirPistaActual(
+                  startMs: 0,
+                  gen: ++_playGeneration,
+                  esCrossfade: true,
+                ),
+              );
+            }
+          }
+        }
+      case AudioEndedEvent():
+        if (track != null && ev.trackId.isNotEmpty && ev.trackId != track.id) {
+          return;
+        }
+        if (_repeat == 'track' && _currentTrack != null) {
+          unawaited(
+            _reproducirPistaActual(startMs: 0, gen: ++_playGeneration),
+          );
+          return;
+        }
+        unawaited(next());
+      case AudioErrorEvent():
+        if (track == null) return;
+        if (ev.trackId.isNotEmpty && ev.trackId != track.id) return;
+        unawaited(_manejarErrorDeAudio(ev, track));
+    }
+  }
+
+  Future<void> _manejarErrorDeAudio(AudioErrorEvent ev, Track track) async {
+    final gen = _playGeneration;
+    if (_reintentosCuracion < 2 &&
+        (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {
+      _reintentosCuracion++;
+      final segundoIntento = _reintentosCuracion >= 2;
+      if (_activeVideoId != null) {
+        _streamResolver.invalidate(_activeVideoId!);
+      }
+      if (segundoIntento) {
+        await _matcher.invalidateTrack(track.id);
+      }
+
+      final reintento = await _resolverPistaYStream(
+        track,
+        bypassMatchCache: segundoIntento,
+        forceStreamRefresh: true,
+      );
+      if (gen != _playGeneration) return;
+      if (reintento != null) {
+        _activeVideoId = reintento.match.videoId;
+        final ok = await _sidecar.play(
+          url: reintento.stream.url,
+          trackId: track.id,
+          startMs: _positionMs,
+          userAgent: reintento.stream.userAgent,
+          mimeType: reintento.stream.mimeType,
+        );
+        if (ok) return;
+      }
+    }
+
+    _isPlaying = false;
+    _onError('No se pudo reproducir «${track.name}»: ${ev.message}');
+    await _saltarTrasFalloPista(gen);
+  }
+
+  Future<void> _saltarTrasFalloPista(int gen) async {
+    if (gen != _playGeneration) return;
+    if (_peekSiguiente() != null) {
+      await next();
+    } else {
+      _emitirEstado();
+    }
+  }
+
+  void _emitirEstado() {
+    final current = _currentTrack;
+    final hasNext = _peekSiguiente() != null;
+    final hasPrev = _contextIndex > 0 ||
+        (_repeat == 'context' && _contextTracks.isNotEmpty);
+    _onEstado(
+      track: current,
+      limpiarTrack: current == null,
+      isPlaying: _isPlaying,
+      progressMs: _positionMs,
+      shuffle: _shuffle,
+      smartShuffle: _smartShuffle,
+      repeat: _repeat,
+      contextUri: _contextUri,
+      limpiarContextUri: _contextUri == null,
+      canSkipNext: hasNext,
+      canSkipPrevious: hasPrev,
+      volume: _config.initialVolume,
+      queue: upNextTracks,
+    );
+  }
+}

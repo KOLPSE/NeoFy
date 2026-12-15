@@ -131,15 +131,19 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         offset: _offset,
       );
     } on ApiException catch (e) {
-      if (!e.isForbidden || !widget.sidecar.puedeUsarse) rethrow;
-      if (!await widget.sidecar.asegurarListo()) rethrow;
-      final page = await widget.sidecar.playlistItems(
-        widget.playlist.id,
-        offset: _offset,
-        limit: 50,
-      );
-      if (mounted) setState(() => _viaSidecar = true);
-      return page;
+      if (!e.isForbidden) rethrow;
+      if (widget.sidecar.puedeUsarse && await widget.sidecar.asegurarListo()) {
+        final page = await widget.sidecar.playlistItems(
+          widget.playlist.id,
+          offset: _offset,
+          limit: 50,
+        );
+        if (mounted) setState(() => _viaSidecar = true);
+        return page;
+      }
+      final embed = await widget.api.playlistItemsEmbed(widget.playlist.id);
+      if (embed != null && embed.items.isNotEmpty) return embed;
+      rethrow;
     }
   }
 

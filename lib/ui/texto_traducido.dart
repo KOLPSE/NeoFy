@@ -195,6 +195,9 @@ class CampoTextoTraducido extends StatefulWidget {
     this.helperMaxLines,
     this.helperStyle,
     this.prefixIcon,
+    this.suffixIcon,
+    this.errorText,
+    this.autofocus = false,
     this.onSubmitted,
     this.isDense = true,
     this.border = const OutlineInputBorder(),
@@ -208,6 +211,9 @@ class CampoTextoTraducido extends StatefulWidget {
   final int? helperMaxLines;
   final TextStyle? helperStyle;
   final Widget? prefixIcon;
+  final Widget? suffixIcon;
+  final String? errorText;
+  final bool autofocus;
   final ValueChanged<String>? onSubmitted;
   final bool isDense;
   final InputBorder border;
@@ -288,6 +294,7 @@ class _CampoTextoTraducidoState extends State<CampoTextoTraducido> {
     return TextField(
       controller: widget.controller,
       focusNode: widget.focusNode,
+      autofocus: widget.autofocus,
       decoration: InputDecoration(
         labelText: label.isEmpty ? null : label,
         hintText: hint,
@@ -295,6 +302,8 @@ class _CampoTextoTraducidoState extends State<CampoTextoTraducido> {
         helperMaxLines: widget.helperMaxLines,
         helperStyle: widget.helperStyle,
         prefixIcon: widget.prefixIcon,
+        suffixIcon: widget.suffixIcon,
+        errorText: widget.errorText,
         isDense: widget.isDense,
         border: widget.border,
       ),

@@ -350,7 +350,12 @@ class _HomeScreenState extends State<HomeScreen> {
         // tardíos): dispara la carga que initState no pudo hacer. Si ya
         // falló, no insistir en cada rebuild — el botón de actualizar sí.
         if (!home.cargado && !home.cargando && home.error == null) {
-          unawaited(home.cargar());
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (!home.cargado && !home.cargando && home.error == null) {
+              unawaited(home.cargar());
+            }
+          });
         }
 
         if (experimental) {
@@ -380,19 +385,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     if (home.error != null && home.vacio) {
-      return ColoredBox(
-        color: fondoBase,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              home.error!,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: colores.error),
-            ),
-          ),
-        ),
-      );
+      return _estadoError(context, theme, home, fondo: fondoBase);
     }
 
     final soloMusica = _filtro == 'musica';
@@ -825,16 +818,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (home.error != null && home.vacio) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            home.error!,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: theme.colorScheme.error),
-          ),
-        ),
-      );
+      return _estadoError(context, theme, home);
     }
 
     return ListView(
@@ -1040,6 +1024,45 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ],
     );
+  }
+
+  Widget _estadoError(
+    BuildContext context,
+    ThemeData theme,
+    HomeStore home, {
+    Color? fondo,
+  }) {
+    final colores = theme.colorScheme;
+    final contenido = Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                home.error!,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colores.error,
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                onPressed: home.cargando
+                    ? null
+                    : () => unawaited(home.cargar(forzar: true)),
+                icon: const Icon(Icons.refresh),
+                label: const T('Reintentar'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (fondo != null) return ColoredBox(color: fondo, child: contenido);
+    return contenido;
   }
 
   Widget _avisoPermisos(ThemeData theme) {

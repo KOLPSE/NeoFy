@@ -1,0 +1,91 @@
+import 'models.dart';
+
+/// Cache ligero y acotado de metadatos de pistas vistas en la sesion para
+/// evitar llamadas redundantes a `GET /v1/tracks` en cuentas Free o sin cuota.
+class TrackCatalog {
+  TrackCatalog({this._maxEntries = 500});
+
+  final int _maxEntries;
+  final Map<String, Track> _porUri = <String, Track>{};
+
+  int get length => _porUri.length;
+
+  void registrar(Track track) {
+    final uri = track.uri.isNotEmpty
+        ? track.uri
+        : (track.id.isNotEmpty ? 'spotify:track:${track.id}' : '');
+    if (uri.isEmpty) return;
+
+    if (_porUri.length >= _maxEntries && !_porUri.containsKey(uri)) {
+      _porUri.remove(_porUri.keys.first);
+    }
+    _porUri[uri] = track.uri.isNotEmpty ? track : track.copyWith(uri: uri);
+  }
+
+  void registrarTodas(Iterable<Track> tracks) {
+    for (final t in tracks) {
+      registrar(t);
+    }
+  }
+
+  Track? buscarPorUri(String uri) {
+    final directo = _porUri[uri];
+    if (directo != null) return directo;
+    if (!uri.startsWith('spotify:')) {
+      return _porUri['spotify:track:$uri'];
+    }
+    return null;
+  }
+
+  Future<List<Track>> resolverPorUris(
+    List<String> uris, {
+    List<Track>? pistasDirectas,
+    Future<List<Track>> Function(List<String> ids)? fetchTracksByIds,
+  }) async {
+    if (pistasDirectas != null) {
+      registrarTodas(pistasDirectas);
+    }
+
+    final faltantes = <String>[];
+    for (final uri in uris) {
+      if (buscarPorUri(uri) == null && uri.startsWith('spotify:track:')) {
+        faltantes.add(uri.substring('spotify:track:'.length));
+      }
+    }
+
+    if (faltantes.isNotEmpty && fetchTracksByIds != null) {
+      try {
+        final descargadas = await fetchTracksByIds(faltantes);
+        registrarTodas(descargadas);
+      } catch (_) {}
+    }
+
+    final salida = <Track>[];
+    for (final uri in uris) {
+      final encontrada = buscarPorUri(uri);
+      if (encontrada != null) {
+        salida.add(encontrada);
+      } else {
+        final id = uri.startsWith('spotify:track:')
+            ? uri.substring('spotify:track:'.length)
+            : uri;
+        salida.add(
+          Track(
+            id: id,
+            uri: uri,
+            name: 'Canción',
+            artists: '',
+            album: '',
+            artSmall: null,
+            artMedium: null,
+            durationMs: 0,
+            isLocal: false,
+          ),
+        );
+      }
+    }
+    return salida;
+  }
+
+  void limpiar() => _porUri.clear();
+}

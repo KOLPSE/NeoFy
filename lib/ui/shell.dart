@@ -318,9 +318,18 @@ class _AppShellState extends State<AppShell> {
       albumOrigin: albumOrigin,
       podcast: podcast,
     );
-    if (_ruta == ruta && !_letraAbierta) return;
+    final mismaRuta = _ruta == ruta;
+    if (mismaRuta) {
+      if (vista == _View.home &&
+          (widget.home.error != null ||
+              (!widget.home.cargado && !widget.home.cargando) ||
+              widget.home.cargaIncompleta)) {
+        unawaited(widget.home.cargar(forzar: true));
+      }
+      if (!_letraAbierta) return;
+    }
     setState(() {
-      if (_ruta != ruta) {
+      if (!mismaRuta) {
         _historial.add(_ruta);
         if (_historial.length > 30) {
           _historial.removeRange(0, _historial.length - 30);
@@ -565,7 +574,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _ajustarVolumen(int delta) {
-    if (!widget.player.isPremium) return;
+    if (!widget.player.puedeReproducir) return;
     final nuevo = (widget.player.volumeShown + delta).clamp(0, 100);
     widget.player.previsualizarVolumen(nuevo);
     unawaited(widget.player.setVolume(nuevo));
@@ -1671,10 +1680,10 @@ class _AppShellState extends State<AppShell> {
   Widget _content(bool nocturno) {
     switch (_view) {
       case _View.settings:
-        return _SelectorDeReproductor<bool>(
+        return _SelectorDeReproductor<({bool isPremium, bool puedeReproducir})>(
           player: widget.player,
-          selector: (p) => p.isPremium,
-          builder: (context, isPremium) {
+          selector: (p) => (isPremium: p.isPremium, puedeReproducir: p.puedeReproducir),
+          builder: (context, datos) {
             return PanelAjustes(
               monitor: widget.ram,
               settings: widget.settings,
@@ -1687,11 +1696,12 @@ class _AppShellState extends State<AppShell> {
                 BotonDeIdioma(settings: widget.settings),
               ],
               audio: [
-                if (isPremium) ...[
+                if (datos.isPremium)
                   CalidadDeAudio(
                     settings: widget.settings,
                     onReiniciar: widget.onReiniciarAudio,
                   ),
+                if (datos.puedeReproducir) ...[
                   ConfiguracionDeTransiciones(settings: widget.settings),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                 ],
@@ -2562,7 +2572,7 @@ class _Sidebar extends StatelessWidget {
           BotonDeIdioma(settings: settings),
         ],
         audio: [
-          if (player.isPremium) ...[
+          if (player.puedeReproducir) ...[
             ConfiguracionDeTransiciones(settings: settings),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
           ],

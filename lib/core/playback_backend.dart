@@ -1,0 +1,91 @@
+import 'app_config.dart';
+import 'models.dart';
+
+/// Modo activo de reproducción de NeoFy.
+enum PlaybackMode {
+  spotifyConnect,
+  fallback,
+}
+
+/// Callback para sincronizar el estado de reproducción local hacia
+/// [PlayerController] y la interfaz.
+typedef FallbackStateSink = void Function({
+  Track? track,
+  bool limpiarTrack,
+  bool? isPlaying,
+  int? progressMs,
+  bool? shuffle,
+  bool? smartShuffle,
+  String? repeat,
+  String? contextUri,
+  bool limpiarContextUri,
+  bool? canSkipNext,
+  bool? canSkipPrevious,
+  int? volume,
+  List<Track>? queue,
+});
+
+/// Contrato de reproducción desacoplado bajo [PlayerController].
+abstract interface class PlaybackBackend {
+  PlaybackMode get modo;
+
+  List<Track> get upNextTracks;
+
+  Future<void> playContext(
+    String contextUri, {
+    int? offset,
+    String? offsetUri,
+  });
+
+  Future<void> playLista(
+    List<String> uris, {
+    int desde = 0,
+    bool esInteligente = false,
+    int? posicionMs,
+    List<Track>? pistas,
+  });
+
+  Future<void> playTrack(String uri, {Track? pista});
+
+  Future<void> togglePlay();
+
+  Future<void> pause();
+
+  Future<void> next();
+
+  Future<void> previous();
+
+  Future<void> seek(int positionMs);
+
+  Future<void> setVolume(int percent);
+
+  void previsualizarVolumen(int percent);
+
+  Future<void> alternarMute();
+
+  Future<void> cycleRepeat();
+
+  Future<void> setShuffle(bool on, {bool smart = false});
+
+  Future<void> addToQueue(String uri, {Track? pista});
+
+  Future<void> updateTransitionConfig({
+    required ModoTransicion modo,
+    required int crossfadeSegundos,
+  });
+
+  Future<void> seedAndResume({
+    Track? track,
+    int positionMs = 0,
+    String? contextUri,
+    List<Track> queue = const <Track>[],
+    bool autoPlay = false,
+    bool shuffle = false,
+    String repeat = 'off',
+    int? volume,
+  });
+
+  Future<void> detener();
+
+  void dispose();
+}

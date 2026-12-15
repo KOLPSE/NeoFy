@@ -94,8 +94,10 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         final duracion = track?.durationMs ?? 0;
         final cuota = widget.player.api.avisoDeCuota;
         if (cuota == null) _cuotaIgnorada = false;
+        final avisoFallback = widget.player.avisoModoFallback;
         final status = _statusMessage(cuota);
-        final sePuedeIgnorar = cuota != null && status?.mensaje == cuota;
+        final sePuedeIgnorar = (cuota != null && status?.mensaje == cuota) ||
+            (avisoFallback != null && status?.mensaje == avisoFallback);
 
         return Material(
           color: estilo.hayCristal
@@ -111,7 +113,14 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                   message: status.mensaje,
                   traducir: status.traducir,
                   onIgnorar: sePuedeIgnorar
-                      ? () => setState(() => _cuotaIgnorada = true)
+                      ? () {
+                          if (avisoFallback != null &&
+                              status.mensaje == avisoFallback) {
+                            widget.player.limpiarAvisoModoFallback();
+                          } else {
+                            setState(() => _cuotaIgnorada = true);
+                          }
+                        }
                       : null,
                 ),
               Padding(
@@ -134,14 +143,14 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.player.isPremium)
+                                if (widget.player.puedeReproducir)
                                   ControlesDeTransporte(
                                     player: widget.player,
                                     likes: widget.likes,
                                     home: widget.home,
                                     mostrarPunto: experimental,
                                   ),
-                                if (widget.player.isPremium)
+                                if (widget.player.puedeReproducir)
                                   BarraProgresoPista(
                                     player: widget.player,
                                     durationMs: duracion,
@@ -293,7 +302,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                       _BotonDispositivosConnect(
                                         player: widget.player,
                                       ),
-                                    if (widget.player.isPremium)
+                                    if (widget.player.puedeReproducir)
                                       Flexible(
                                         child: ControlDeVolumen(
                                           player: widget.player,
@@ -354,13 +363,13 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.player.isPremium)
+                                if (widget.player.puedeReproducir)
                                   ControlesDeTransporte(
                                     player: widget.player,
                                     likes: widget.likes,
                                     home: widget.home,
                                   ),
-                                if (widget.player.isPremium)
+                                if (widget.player.puedeReproducir)
                                   BarraProgresoPista(
                                     player: widget.player,
                                     durationMs: duracion,
@@ -369,7 +378,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          if (widget.player.isPremium)
+                          if (widget.player.puedeReproducir)
                             ControlDeVolumen(player: widget.player),
                         ],
                       ),
@@ -521,7 +530,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         likes: widget.likes,
         incluirReproducir: false,
         actions: TrackActions(
-          onQueue: widget.player.isPremium && track.uri.isNotEmpty
+          onQueue: widget.player.puedeReproducir && track.uri.isNotEmpty
               ? () {
                   unawaited(widget.player.addToQueue(track.uri));
                   if (!context.mounted) return;
@@ -557,10 +566,21 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
     if (cuota != null && !_cuotaIgnorada) {
       return _MensajeDeEstado(cuota, traducir: true);
     }
-    if (!widget.player.isPremium) {
+    final avisoFallback = widget.player.avisoModoFallback;
+    if (avisoFallback != null) {
+      return _MensajeDeEstado(avisoFallback, traducir: true);
+    }
+    if (!widget.player.puedeReproducir) {
       return const _MensajeDeEstado(
         'La reproducción en NeoFy requiere Spotify Premium.',
       );
+    }
+    if (widget.player.enModoFallback) {
+      final err = widget.player.lastError;
+      if (err != null && !_esAvisoDeCuota(err)) {
+        return _MensajeDeEstado(err, traducir: false);
+      }
+      return null;
     }
     if (widget.librespot.status == LibrespotStatus.failed) {
       final err = widget.librespot.lastError;

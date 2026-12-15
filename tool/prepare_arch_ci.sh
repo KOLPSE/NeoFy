@@ -9,7 +9,7 @@ fi
 
 packages=(
   clang cmake ninja pkgconf gcc git curl unzip zip xz file python rust \
-  gtk3 mesa libepoxy libayatana-appindicator ayatana-ido \
+  gtk3 mesa libepoxy libayatana-appindicator ayatana-ido webkit2gtk-4.1 \
   libpulse openssl xorg-server-xvfb xorg-xauth dbus
 )
 

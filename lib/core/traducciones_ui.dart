@@ -303,6 +303,16 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Buscar en tu biblioteca': 'Search in your library',
     'Abrir Canciones que te gustan': 'Open Liked Songs',
     'Música': 'Music',
+    // Modo Free (claves de login previas arriba)
+    'Para cuentas Spotify Free puedes entrar directamente sin Client ID.':
+        'For Spotify Free accounts you can log in directly without a Client ID.',
+    'Entrar con Spotify Free (sin Client ID)':
+        'Log in with Spotify Free (no Client ID)',
+    'Con Spotify Premium se usa reproducción oficial directa; con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus pistas.':
+        'With Spotify Premium, playback uses direct official streaming. With Spotify Free, NeoFy keeps your library and plays your tracks.',
+    '32 caracteres, letras y números': '32 characters, letters and numbers',
+    'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
+        'Your Premium subscription has ended · Playing in Free mode',
   },
   'fr': {
     'Inicio': 'Accueil',
@@ -388,6 +398,19 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Canción': 'Titre',
     'Álbum': 'Album',
     'Duración': 'Durée',
+    'Iniciar sesión con Spotify': 'Se connecter avec Spotify',
+    'Esperando al navegador…': 'En attente du navigateur…',
+    'Solo la primera vez pide enlazar dos veces.':
+        'Seule la première connexion demande de lier deux fois.',
+    'Para cuentas Spotify Free puedes entrar directamente sin Client ID.':
+        'Pour les comptes Spotify Free, connectez-vous directement sans Client ID.',
+    'Entrar con Spotify Free (sin Client ID)':
+        'Entrer avec Spotify Free (sans Client ID)',
+    'Con Spotify Premium se usa reproducción oficial directa; con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus pistas.':
+        'Avec Spotify Premium, la lecture est officielle et directe ; avec Spotify Free, NeoFy conserve votre bibliothèque et lit vos titres.',
+    '32 caracteres, letras y números': '32 caractères, lettres et chiffres',
+    'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
+        'Votre abonnement Premium est terminé · Lecture en mode Free',
   },
   'de': {
     'Inicio': 'Start',
@@ -473,6 +496,19 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Canción': 'Titel',
     'Álbum': 'Album',
     'Duración': 'Dauer',
+    'Iniciar sesión con Spotify': 'Mit Spotify anmelden',
+    'Esperando al navegador…': 'Warte auf Browser…',
+    'Solo la primera vez pide enlazar dos veces.':
+        'Nur beim ersten Mal wird zweimal um Verknüpfung gebeten.',
+    'Para cuentas Spotify Free puedes entrar directamente sin Client ID.':
+        'Mit einem Spotify Free-Konto kannst du dich direkt ohne Client ID anmelden.',
+    'Entrar con Spotify Free (sin Client ID)':
+        'Mit Spotify Free anmelden (ohne Client ID)',
+    'Con Spotify Premium se usa reproducción oficial directa; con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus pistas.':
+        'Mit Spotify Premium erfolgt die Wiedergabe direkt offiziell; mit Spotify Free behält NeoFy deine Bibliothek und spielt deine Titel ab.',
+    '32 caracteres, letras y números': '32 Zeichen, Buchstaben und Zahlen',
+    'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
+        'Dein Premium-Abo ist abgelaufen · Wiedergabe im Free-Modus',
   },
   'pt': {
     'Inicio': 'Início',
@@ -558,6 +594,19 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Canción': 'Música',
     'Álbum': 'Álbum',
     'Duración': 'Duração',
+    'Iniciar sesión con Spotify': 'Entrar com o Spotify',
+    'Esperando al navegador…': 'Aguardando o navegador…',
+    'Solo la primera vez pide enlazar dos veces.':
+        'Apenas na primeira vez pede para vincular duas vezes.',
+    'Para cuentas Spotify Free puedes entrar directamente sin Client ID.':
+        'Para contas Spotify Free você pode entrar direto sem Client ID.',
+    'Entrar con Spotify Free (sin Client ID)':
+        'Entrar com Spotify Free (sem Client ID)',
+    'Con Spotify Premium se usa reproducción oficial directa; con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus pistas.':
+        'Com Spotify Premium a reprodução é oficial direta; com Spotify Free, o NeoFy mantém sua biblioteca e reproduz suas faixas.',
+    '32 caracteres, letras y números': '32 caracteres, letras e números',
+    'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
+        'Sua assinatura Premium terminou · Reproduzindo no modo Free',
   },
   'it': {
     'Inicio': 'Home',
@@ -643,6 +692,19 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     'Canción': 'Brano',
     'Álbum': 'Album',
     'Duración': 'Durata',
+    'Iniciar sesión con Spotify': 'Accedi con Spotify',
+    'Esperando al navegador…': 'In attesa del browser…',
+    'Solo la primera vez pide enlazar dos veces.':
+        'Solo la prima volta chiede di collegare due volte.',
+    'Para cuentas Spotify Free puedes entrar directamente sin Client ID.':
+        'Per gli account Spotify Free puoi accedere direttamente senza Client ID.',
+    'Entrar con Spotify Free (sin Client ID)':
+        'Accedi con Spotify Free (senza Client ID)',
+    'Con Spotify Premium se usa reproducción oficial directa; con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus pistas.':
+        'Con Spotify Premium la riproduzione è ufficiale diretta; con Spotify Free, NeoFy conserva la tua libreria e riproduce i tuoi brani.',
+    '32 caracteres, letras y números': '32 caratteri, lettere e numeri',
+    'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
+        'Il tuo abbonamento Premium è terminato · Riproduzione in modalità Free',
   },
 };
 

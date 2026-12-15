@@ -1,0 +1,447 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+/// Stream de audio directo resuelto y listo para el sidecar Rust.
+@immutable
+class ResolvedAudioStream {
+  const ResolvedAudioStream({
+    required this.videoId,
+    required this.url,
+    required this.mimeType,
+    required this.bitrate,
+    required this.expiresAt,
+    required this.userAgent,
+    required this.clientName,
+    this.contentLength,
+    this.durationMs,
+  });
+
+  final String videoId;
+  final String url;
+  final String mimeType;
+  final int bitrate;
+  final int? contentLength;
+  final int? durationMs;
+  final DateTime expiresAt;
+  final String userAgent;
+  final String clientName;
+
+  bool get isExpired => DateTime.now().isAfter(expiresAt);
+}
+
+@immutable
+class _InnertubePlayerClient {
+  const _InnertubePlayerClient({
+    required this.name,
+    required this.version,
+    required this.userAgent,
+    required this.timeout,
+    required this.clientPayload,
+  });
+
+  final String name;
+  final String version;
+  final String userAgent;
+  final Duration timeout;
+  final Map<String, dynamic> clientPayload;
+}
+
+typedef InnertubePlayerPostFn = Future<Map<String, dynamic>?> Function(
+  String videoId,
+  String clientName,
+  Map<String, dynamic> body,
+  Map<String, String> headers,
+  Duration timeout,
+);
+
+/// Resuelve URLs directas de audio AAC/M4A desde YouTube sin dependencias de
+/// navegador ni `libmpv`.
+///
+/// Usa la cascada Innertube `/youtubei/v1/player`:
+/// `ANDROID_VR` -> `VISIONOS` -> `ANDROID`, con `visitorData` cacheado desde
+/// `/sw.js_data` (tope de 120 ms la primera vez) y respaldo opcional de
+/// `yt-dlp` del sistema si estuviera instalado.
+class AudioStreamResolver {
+  AudioStreamResolver({
+    http.Client? httpClient,
+    this._playerPostFn,
+    this._enableYtDlpFallback = true,
+  })  : _http = httpClient ?? http.Client(),
+        _ownsHttp = httpClient == null;
+
+  final http.Client _http;
+  final bool _ownsHttp;
+  final InnertubePlayerPostFn? _playerPostFn;
+  final bool _enableYtDlpFallback;
+
+  final Map<String, ResolvedAudioStream> _cache =
+      <String, ResolvedAudioStream>{};
+  final Map<String, Future<ResolvedAudioStream?>> _enVuelo =
+      <String, Future<ResolvedAudioStream?>>{};
+
+  String? _visitorData;
+  Future<void>? _visitorFuture;
+
+  static const int _kMaxCacheEntries = 64;
+
+  static const List<_InnertubePlayerClient> _clientes = <_InnertubePlayerClient>[
+    _InnertubePlayerClient(
+      name: 'ANDROID_VR',
+      version: '1.60.19',
+      userAgent:
+          'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      timeout: Duration(milliseconds: 1400),
+      clientPayload: <String, dynamic>{
+        'clientName': 'ANDROID_VR',
+        'clientVersion': '1.60.19',
+        'deviceMake': 'Oculus',
+        'deviceModel': 'Quest 3',
+        'osName': 'Android',
+        'osVersion': '12L',
+        'androidSdkVersion': 32,
+        'hl': 'es',
+        'gl': 'ES',
+      },
+    ),
+    _InnertubePlayerClient(
+      name: 'VISIONOS',
+      version: '0.1',
+      userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      timeout: Duration(milliseconds: 1500),
+      clientPayload: <String, dynamic>{
+        'clientName': 'VISIONOS',
+        'clientVersion': '0.1',
+        'deviceMake': 'Apple',
+        'deviceModel': 'RealityDevice14,1',
+        'osName': 'visionOS',
+        'osVersion': '1.3.21O771',
+        'hl': 'es',
+        'gl': 'ES',
+      },
+    ),
+    _InnertubePlayerClient(
+      name: 'ANDROID',
+      version: '20.10.38',
+      userAgent:
+          'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+      timeout: Duration(milliseconds: 2500),
+      clientPayload: <String, dynamic>{
+        'clientName': 'ANDROID',
+        'clientVersion': '20.10.38',
+        'deviceMake': 'Google',
+        'deviceModel': 'Pixel 7',
+        'osName': 'Android',
+        'osVersion': '14',
+        'androidSdkVersion': 34,
+        'hl': 'es',
+        'gl': 'ES',
+      },
+    ),
+  ];
+
+  void dispose() {
+    if (_ownsHttp) _http.close();
+  }
+
+  ResolvedAudioStream? cached(String videoId) {
+    final item = _cache[videoId];
+    if (item == null || item.isExpired) {
+      if (item != null) _cache.remove(videoId);
+      return null;
+    }
+    return item;
+  }
+
+  void invalidate(String videoId) {
+    _cache.remove(videoId);
+  }
+
+  void clearCache() {
+    _cache.clear();
+  }
+
+  void precache(String videoId) {
+    if (videoId.isEmpty) return;
+    if (cached(videoId) != null) return;
+    unawaited(resolve(videoId).catchError((_) => null));
+  }
+
+  Future<ResolvedAudioStream?> resolve(
+    String videoId, {
+    bool forceRefresh = false,
+  }) async {
+    if (videoId.isEmpty) return null;
+    if (forceRefresh) {
+      _cache.remove(videoId);
+    } else {
+      final hit = cached(videoId);
+      if (hit != null) return hit;
+    }
+
+    final activa = _enVuelo[videoId];
+    if (activa != null) return activa;
+
+    final futura = _resolverInterno(videoId);
+    _enVuelo[videoId] = futura;
+    try {
+      return await futura;
+    } finally {
+      if (identical(_enVuelo[videoId], futura)) {
+        _enVuelo.remove(videoId);
+      }
+    }
+  }
+
+  Future<ResolvedAudioStream?> _resolverInterno(String videoId) async {
+    if (_playerPostFn == null) {
+      await _asegurarVisitorDataConTope();
+    }
+
+    for (final cliente in _clientes) {
+      final stream = await _consultarCliente(videoId, cliente);
+      if (stream != null) {
+        _guardarEnCache(stream);
+        return stream;
+      }
+    }
+
+    if (_enableYtDlpFallback && _playerPostFn == null) {
+      final ytdlp = await _resolverConYtDlpSistema(videoId);
+      if (ytdlp != null) {
+        _guardarEnCache(ytdlp);
+        return ytdlp;
+      }
+    }
+    return null;
+  }
+
+  void _guardarEnCache(ResolvedAudioStream stream) {
+    if (_cache.length >= _kMaxCacheEntries && !_cache.containsKey(stream.videoId)) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[stream.videoId] = stream;
+  }
+
+  Future<void> _asegurarVisitorDataConTope() async {
+    if (_visitorData != null) return;
+    _visitorFuture ??= _cargarSwJsData();
+    try {
+      await _visitorFuture!.timeout(const Duration(milliseconds: 120));
+    } catch (_) {
+      // No bloquear la reproduccion mas de 120 ms la primera vez.
+    }
+  }
+
+  Future<void> _cargarSwJsData() async {
+    try {
+      final resp = await _http
+          .get(
+            Uri.https('www.youtube.com', '/sw.js_data'),
+            headers: const <String, String>{
+              'User-Agent':
+                  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+            },
+          )
+          .timeout(const Duration(seconds: 3));
+      if (resp.statusCode != 200) return;
+      final match = RegExp(r'"(Cg[A-Za-z0-9_-]{8,})"').firstMatch(resp.body);
+      if (match != null) {
+        _visitorData = match.group(1);
+      }
+    } catch (_) {}
+  }
+
+  Future<ResolvedAudioStream?> _consultarCliente(
+    String videoId,
+    _InnertubePlayerClient cliente,
+  ) async {
+    final clientMap = Map<String, dynamic>.from(cliente.clientPayload);
+    if (_visitorData != null && _visitorData!.isNotEmpty) {
+      clientMap['visitorData'] = _visitorData;
+    }
+
+    final body = <String, dynamic>{
+      'context': <String, dynamic>{'client': clientMap},
+      'videoId': videoId,
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+    };
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'User-Agent': cliente.userAgent,
+      if (_visitorData != null && _visitorData!.isNotEmpty)
+        'X-Goog-Visitor-Id': _visitorData!,
+    };
+
+    final json = _playerPostFn != null
+        ? await _playerPostFn(
+            videoId,
+            cliente.name,
+            body,
+            headers,
+            cliente.timeout,
+          )
+        : await _postPlayer(body, headers, cliente.timeout);
+
+    if (json == null) return null;
+
+    final playability = json['playabilityStatus'];
+    if (playability is Map) {
+      final status = playability['status']?.toString();
+      if (status == 'LOGIN_REQUIRED' ||
+          status == 'UNPLAYABLE' ||
+          status == 'ERROR') {
+        return null;
+      }
+    }
+
+    return selectBestAudioFormat(
+      videoId: videoId,
+      json: json,
+      userAgent: cliente.userAgent,
+      clientName: cliente.name,
+    );
+  }
+
+  Future<Map<String, dynamic>?> _postPlayer(
+    Map<String, dynamic> body,
+    Map<String, String> headers,
+    Duration timeout,
+  ) async {
+    try {
+      final resp = await _http
+          .post(
+            Uri.https('www.youtube.com', '/youtubei/v1/player', const {
+              'prettyPrint': 'false',
+            }),
+            headers: headers,
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      return decoded is Map<String, dynamic>
+          ? decoded
+          : (decoded is Map ? decoded.cast<String, dynamic>() : null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Elige el mejor formato directo de `streamingData.adaptiveFormats`
+  /// compatible con decodificacion pura en Rust (`symphonia`: `audio/mp4` AAC
+  /// o `audio/webm` Vorbis, priorizando AAC/M4A por compatibilidad y bitrate).
+  static ResolvedAudioStream? selectBestAudioFormat({
+    required String videoId,
+    required Map<String, dynamic> json,
+    required String userAgent,
+    required String clientName,
+  }) {
+    final streaming = json['streamingData'];
+    if (streaming is! Map) return null;
+    final adaptive = streaming['adaptiveFormats'];
+    if (adaptive is! List) return null;
+
+    final expiresInSec = int.tryParse(
+          streaming['expiresInSeconds']?.toString() ?? '',
+        ) ??
+        21600;
+    final ttl = Duration(
+      seconds: (expiresInSec - 600).clamp(300, 2700),
+    );
+    final expiresAt = DateTime.now().add(ttl);
+
+    Map<String, dynamic>? mejorMp4;
+    var mejorBitrateMp4 = -1;
+    Map<String, dynamic>? mejorVorbis;
+    var mejorBitrateVorbis = -1;
+
+    for (final raw in adaptive) {
+      if (raw is! Map) continue;
+      final f = raw.cast<String, dynamic>();
+      final url = f['url']?.toString();
+      if (url == null || url.isEmpty) continue;
+      final mime = (f['mimeType']?.toString() ?? '').toLowerCase();
+      if (!mime.startsWith('audio/')) continue;
+
+      // Penalizamos variantes DRC/dobladas si ya existe una pista estandar.
+      final audioTrack = f['audioTrack'];
+      if (audioTrack is Map &&
+          audioTrack['audioIsDefault'] == false &&
+          mejorMp4 != null) {
+        continue;
+      }
+
+      final bitrate = (f['averageBitrate'] as num?)?.toInt() ??
+          (f['bitrate'] as num?)?.toInt() ??
+          0;
+      if (mime.contains('audio/mp4') || mime.contains('mp4a')) {
+        if (bitrate > mejorBitrateMp4) {
+          mejorBitrateMp4 = bitrate;
+          mejorMp4 = f;
+        }
+      } else if (mime.contains('vorbis')) {
+        if (bitrate > mejorBitrateVorbis) {
+          mejorBitrateVorbis = bitrate;
+          mejorVorbis = f;
+        }
+      }
+    }
+
+    final elegido = mejorMp4 ?? mejorVorbis;
+    if (elegido == null) return null;
+
+    return ResolvedAudioStream(
+      videoId: videoId,
+      url: elegido['url'] as String,
+      mimeType: elegido['mimeType']?.toString() ?? 'audio/mp4',
+      bitrate: (elegido['averageBitrate'] as num?)?.toInt() ??
+          (elegido['bitrate'] as num?)?.toInt() ??
+          128000,
+      contentLength: int.tryParse(elegido['contentLength']?.toString() ?? ''),
+      durationMs: int.tryParse(elegido['approxDurationMs']?.toString() ?? ''),
+      expiresAt: expiresAt,
+      userAgent: userAgent,
+      clientName: clientName,
+    );
+  }
+
+  Future<ResolvedAudioStream?> _resolverConYtDlpSistema(String videoId) async {
+    try {
+      final result = await Process.run(
+        'yt-dlp',
+        <String>[
+          '--no-playlist',
+          '--no-warnings',
+          '-f',
+          'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]',
+          '-g',
+          'https://music.youtube.com/watch?v=$videoId',
+        ],
+      ).timeout(const Duration(seconds: 7));
+      if (result.exitCode != 0) return null;
+      final url = (result.stdout as String)
+          .split('\n')
+          .map((l) => l.trim())
+          .firstWhere((l) => l.startsWith('http'), orElse: () => '');
+      if (url.isEmpty) return null;
+      return ResolvedAudioStream(
+        videoId: videoId,
+        url: url,
+        mimeType: 'audio/mp4',
+        bitrate: 128000,
+        expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+        userAgent:
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        clientName: 'YTDLP',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}

@@ -40,14 +40,12 @@ Name: "startup"; Description: "Iniciar NeoFy al encender el equipo"; GroupDescri
 
 [Files]
 Source: "..\tool\librespot\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-librespot"; Flags: ignoreversion
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "yt-dlp.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll,desktop_webview_window_plugin.dll,Webview2Loader.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "yt-dlp.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: files; Name: "{app}\yt-dlp.exe"
 Type: files; Name: "{app}\libmpv-2.dll"
 Type: files; Name: "{app}\media_kit_libs_windows_audio_plugin.dll"
-Type: files; Name: "{app}\desktop_webview_window_plugin.dll"
-Type: files; Name: "{app}\Webview2Loader.dll"
 
 [Icons]
 Name: "{group}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"
@@ -63,6 +61,7 @@ Filename: "{app}\{#Ejecutable}"; Flags: nowait runasoriginaluser; Check: WizardS
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM neofy.exe"; Flags: runhidden; RunOnceId: "MatarApp"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM librespot.exe"; Flags: runhidden; RunOnceId: "MatarAudio"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM metadata-sidecar.exe"; Flags: runhidden; RunOnceId: "MatarMeta"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM audio-fallback-sidecar.exe"; Flags: runhidden; RunOnceId: "MatarFallbackAudio"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\neofy\art"
@@ -111,10 +110,13 @@ begin
        SW_HIDE, ewWaitUntilTerminated, Codigo);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM metadata-sidecar.exe', '',
        SW_HIDE, ewWaitUntilTerminated, Codigo);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM audio-fallback-sidecar.exe', '',
+       SW_HIDE, ewWaitUntilTerminated, Codigo);
 
   EsperarAQueMuera('neofy.exe', 40);
   EsperarAQueMuera('librespot.exe', 40);
   EsperarAQueMuera('metadata-sidecar.exe', 40);
+  EsperarAQueMuera('audio-fallback-sidecar.exe', 40);
   Result := True;
 end;
 
@@ -156,11 +158,11 @@ begin
   PaginaClientId := CreateInputQueryPage(
     wpSelectTasks,
     'Conectar con tu cuenta de Spotify',
-    'NeoFy necesita una app de Spotify propia, y se crea en dos minutos.',
-    'Spotify solo permite que una aplicación de terceros funcione para los usuarios' + #13#10 +
-    'que su creador da de alta a mano, así que NeoFy no puede traer una configurada.' + #13#10 +
-    'Créate la tuya (es gratis) y pega aquí su Client ID.' + #13#10 + #13#10 +
-    'Puedes dejarlo en blanco y hacerlo más tarde desde la propia aplicación.');
+    'Opcional para cuentas Free; recomendado para Spotify Premium.',
+    'Si tienes cuenta Spotify Premium y quieres reproducción oficial directa,' + #13#10 +
+    'crea tu app gratuita de Spotify y pega aquí su Client ID.' + #13#10 + #13#10 +
+    'Si usas Spotify Free, deja este campo en blanco e inicia sesión' + #13#10 +
+    'directamente dentro de NeoFy sin crear ninguna app.');
 
   PaginaClientId.Add('Client ID:', False);
   if ExpandConstant('{param:clientid|}') <> '' then
@@ -205,8 +207,8 @@ begin
   Etiqueta.WordWrap := True;
   Etiqueta.Caption :=
     '3. Copia el Client ID de la app y pégalo arriba.' + #13#10 + #13#10 +
-    'Ten en cuenta que hace falta una cuenta Spotify Premium: es la propia ' +
-    'API de Spotify la que lo exige para controlar la reproducción.';
+    'Con Spotify Premium la reproducción usa el protocolo oficial directo; ' +
+    'con Spotify Free, NeoFy conserva tu biblioteca y reproduce tus canciones igualmente.';
 end;
 
 function NextButtonClick(PageID: Integer): Boolean;

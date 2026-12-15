@@ -622,7 +622,7 @@ class _PantallaCompletaNowPlayingState
       context,
     ).textTheme.bodySmall?.copyWith(color: Colors.white70);
 
-    final Widget? progreso = widget.player.isPremium
+    final Widget? progreso = widget.player.puedeReproducir
         ? Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 920),
@@ -638,7 +638,7 @@ class _PantallaCompletaNowPlayingState
           )
         : null;
 
-    final Widget? transporte = widget.player.isPremium
+    final Widget? transporte = widget.player.puedeReproducir
         ? ControlesDeTransporte(
             player: widget.player,
             likes: widget.likes,
@@ -650,7 +650,7 @@ class _PantallaCompletaNowPlayingState
           )
         : null;
 
-    final Widget? volumen = widget.player.isPremium
+    final Widget? volumen = widget.player.puedeReproducir
         ? ControlDeVolumen(
             player: widget.player,
             compacto: true,

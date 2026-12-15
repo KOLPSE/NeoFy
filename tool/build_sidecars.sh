@@ -36,4 +36,12 @@ sidecar="$raiz/tool/metadata-sidecar/target/release/metadata-sidecar"
 echo "metadata-sidecar listo en $sidecar ($(du -h "$sidecar" | cut -f1))"
 
 echo
+echo "Compilando el sidecar de audio fallback..."
+cargo build --release --manifest-path "$raiz/tool/audio-fallback-sidecar/Cargo.toml"
+
+fallback="$raiz/tool/audio-fallback-sidecar/target/release/audio-fallback-sidecar"
+[ -x "$fallback" ] || { echo "La compilacion termino pero no aparece $fallback" >&2; exit 1; }
+echo "audio-fallback-sidecar listo en $fallback ($(du -h "$fallback" | cut -f1))"
+
+echo
 echo "Listo. Ahora: flutter build linux --release"

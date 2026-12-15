@@ -15,6 +15,7 @@ depends=(
   'libayatana-appindicator'
   'libpulse'
   'openssl'
+  'webkit2gtk-4.1'
 )
 optdepends=(
   'gnome-shell-extension-appindicator: icono de bandeja en GNOME'
@@ -35,6 +36,9 @@ package() {
   install -Dm755 neofy "$pkgdir/opt/$_pkgname/neofy"
   install -Dm755 librespot "$pkgdir/opt/$_pkgname/librespot"
   install -Dm755 metadata-sidecar "$pkgdir/opt/$_pkgname/metadata-sidecar"
+  if [ -f audio-fallback-sidecar ]; then
+    install -Dm755 audio-fallback-sidecar "$pkgdir/opt/$_pkgname/audio-fallback-sidecar"
+  fi
 
   install -dm755 "$pkgdir/usr/bin"
   ln -s "/opt/$_pkgname/neofy" "$pkgdir/usr/bin/$_pkgname"

@@ -45,6 +45,18 @@ class LibrespotManager extends ChangeNotifier {
   static final _reOAuthUrl = RegExp(r'https://accounts\.spotify\.com/\S+');
 
   void Function(String linea)? onFalloDeAudio;
+  void Function(String linea)? onCuentaSinPremium;
+
+  static bool esErrorSinPremium(String linea) {
+    final lower = linea.toLowerCase();
+    return lower.contains('premiumaccountrequired') ||
+        lower.contains('premium_required') ||
+        lower.contains('notavailableforfree') ||
+        lower.contains('productrequirement') ||
+        lower.contains('requires a spotify premium') ||
+        lower.contains('user is not premium') ||
+        lower.contains('free users are not allowed');
+  }
 
   final List<String> logTail = [];
 
@@ -177,6 +189,7 @@ class LibrespotManager extends ChangeNotifier {
     logTail.add(line);
     if (logTail.length > 200) logTail.removeAt(0);
 
+    if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
 
     final match = _reOAuthUrl.firstMatch(line);
