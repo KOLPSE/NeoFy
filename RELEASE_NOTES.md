@@ -1,5 +1,9 @@
 ## Features
 
+- **Selectores y controles rediseñados:** nuevos selectores unificados con la identidad de NeoFy (`controles_neofy`) en ajustes, idiomas, temas y transiciones.
+- **Nuevo onboarding de Client ID:** validación en directo del Client ID y guía integrada en la pantalla de acceso.
+- **Instalador Windows renovado:** nueva estética con identidad NeoFy, recursos gráficos adaptados y página propia para configurar el Client ID.
+
 - **Modo Spotify Free y cambio automático sin cortes:** acceso con cuentas Spotify Free mediante inicio de sesión integrado (sin necesidad de Client ID) y nuevo motor de audio ligero para reproducir tu biblioteca cuando Spotify Connect no está disponible, manteniendo intacto el modo oficial para cuentas Premium.
 
 - Añadido el tema seleccionable **NeoFy Experimental** en **Ajustes -> Apariencia e idioma -> Temas** (aislado de `NeoFy Nocturno` y `NeoFy Claro`) con el bloque de 15 mejoras de interfaz y experiencia 1:1.
@@ -10,6 +14,8 @@
 - Mantiene **AutoMix** junto a **Crossfade** (hasta 12 segundos) sobre Spotify Connect.
 
 ## Fixes
+
+- **9 correcciones para cuentas Spotify Free:** contador real de canciones en playlists, creación/seguimiento/baja de playlists, navegación correcta en «Ir al álbum» y listas >500 temas, ficha de artista completa, separación de «Vuelve a escuchar» y duraciones en Inicio, Top 50 en Buscar, reproducción y descripción completa de pódcasts, detección de cuentas Premium en inicio web y traducciones de avisos Free.
 
 - **Inicio de sesión web Spotify Free en Windows WebView2:** lectura directa de cookies evitando el bloqueo en «Conectando...», captura autenticada de sesión web con refresco TOTP y prevención del arranque/banner de `librespot` en cuentas Free o sin perfil Premium.
 
