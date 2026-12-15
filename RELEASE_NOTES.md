@@ -11,6 +11,8 @@
 
 ## Fixes
 
+- **Corrección de error `403` en cuentas Spotify Free:** soporte automático mediante sesión web para cargar Inicio, biblioteca, playlists, «Me gusta», álbumes, artistas y búsqueda sin afectar a cuentas Premium, con acción **Conectar sesión web** en la interfaz.
+
 - **Inicio sin errores 503:** unificado el refresco de sesión, añadidos reintentos automáticos ante errores temporales de red o servidor y carga independiente por secciones con botón de reintento y recarga desde el icono de Inicio.
 - Traducido y actualizado el texto de ayuda del campo Client ID en la pantalla de acceso y el instalador para reflejar que es opcional en cuentas Free.
 
