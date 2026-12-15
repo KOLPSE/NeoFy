@@ -26,12 +26,22 @@ import 'package:neofy/ui/shell.dart' show ListaArtistasFavoritos;
 
 import 'soporte/free_web.dart';
 
+Future<void> _borrarDirTemp(Directory dir) async {
+  for (var intento = 0; intento < 5; intento++) {
+    if (!await dir.exists()) return;
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 void main() {
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('neofy_reg_free_'));
-  tearDown(() {
-    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
-  });
+  tearDown(() async => _borrarDirTemp(tmp));
 
   group('P0#1 · total de canciones de playlists', () {
     test('Pathfinder no manda total en libraryV3: no se inventa "0 canciones"', () async {
