@@ -11,6 +11,8 @@
 
 ## Fixes
 
+- **Inicio de sesión web Spotify Free en Windows WebView2:** lectura directa de cookies evitando el bloqueo en «Conectando...», captura autenticada de sesión web con refresco TOTP y prevención del arranque/banner de `librespot` en cuentas Free o sin perfil Premium.
+
 - **Corrección de error `403` en cuentas Spotify Free:** soporte automático mediante sesión web para cargar Inicio, biblioteca, playlists, «Me gusta», álbumes, artistas y búsqueda sin afectar a cuentas Premium, con acción **Conectar sesión web** en la interfaz.
 
 - **Inicio sin errores 503:** unificado el refresco de sesión, añadidos reintentos automáticos ante errores temporales de red o servidor y carga independiente por secciones con botón de reintento y recarga desde el icono de Inicio.
