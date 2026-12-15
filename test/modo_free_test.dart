@@ -1043,6 +1043,91 @@ void main() {
       expect(sidecar.ultimoTrackId, 'lik_t_60');
     });
 
+    test('P0#3 playLista descarta pistas sin metadatos y no busca "Canción" en YouTube Music', () async {
+      final config = _ConfigPrueba();
+      final api = SpotifyApi(
+        _AuthPrueba(config),
+        cliente: MockClient((req) async => http.Response('{}', 404)),
+      );
+      final sidecar = _FakeSidecarClient();
+      addTearDown(sidecar.dispose);
+      final consultas = <String>[];
+      final matcher = TrackMatcher(
+        cache: MatchCache(cacheDirResolver: () => tmpDir),
+        searchFn: (query, {params}) async {
+          consultas.add(query);
+          return _respuestaWebRemix(
+            filas: <Map<String, dynamic>>[
+              _filaWebRemix(
+                videoId: 'yt_real',
+                titulo: 'Real',
+                artista: 'Artista',
+                artistaId: 'UCa',
+                album: 'Album',
+                duracion: '3:00',
+              ),
+            ],
+          );
+        },
+      );
+      addTearDown(matcher.dispose);
+      final resolver = AudioStreamResolver(
+        enableYtDlpFallback: false,
+        playerPostFn: (videoId, clientName, body, headers, timeout) async =>
+            _respuestaPlayer(),
+      );
+      addTearDown(resolver.dispose);
+      final backend = LocalFallbackBackend(
+        api: api,
+        config: config,
+        catalog: api.catalog,
+        matcher: matcher,
+        streamResolver: resolver,
+        sidecar: sidecar,
+        onEstado: ({
+          Track? track,
+          bool limpiarTrack = false,
+          bool? isPlaying,
+          int? progressMs,
+          bool? shuffle,
+          bool? smartShuffle,
+          String? repeat,
+          String? contextUri,
+          bool limpiarContextUri = false,
+          bool? canSkipNext,
+          bool? canSkipPrevious,
+          int? volume,
+          List<Track>? queue,
+        }) {},
+        onError: (_) {},
+      );
+      addTearDown(backend.dispose);
+
+      // Nada resuelto: no suena ni se busca nada.
+      await backend.playLista(<String>['spotify:track:desconocida_1']);
+      expect(sidecar.ultimoTrackId, isNull);
+      expect(consultas, isEmpty);
+
+      // Mezcla: solo suena la pista con metadatos reales.
+      const real = Track(
+        id: 'real_1',
+        uri: 'spotify:track:real_1',
+        name: 'Real',
+        artists: 'Artista',
+        album: 'Album',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 180000,
+        isLocal: false,
+      );
+      await backend.playLista(
+        <String>['spotify:track:desconocida_2', real.uri],
+        pistas: <Track>[real],
+      );
+      expect(sidecar.ultimoTrackId, 'real_1');
+      expect(consultas.every((q) => !q.contains('Canción')), isTrue);
+    });
+
     test('AudioFallbackSidecar mata proceso huerfano si stop ocurre durante arranque y dispose no lanza StateError',
         () async {
       final startCompleter = Completer<Process>();

@@ -151,8 +151,12 @@ class _LikedScreenState extends State<LikedScreen> {
       final fin = (desde + maxUris > likes.biblioteca.length)
           ? likes.biblioteca.length
           : desde + maxUris;
-      final uris = [for (var i = desde; i < fin; i++) likes.biblioteca[i].uri];
-      await widget.player.playLista(uris, desde: 0);
+      final pistas = likes.biblioteca.sublist(desde, fin);
+      await widget.player.playLista(
+        [for (final t in pistas) t.uri],
+        desde: 0,
+        pistas: pistas,
+      );
       return;
     }
     _toast('Todavía no sé el id de tu cuenta; espera un momento.');
@@ -192,8 +196,14 @@ class _LikedScreenState extends State<LikedScreen> {
         } else {
           final fin =
               (i + 100 > visibles.length) ? visibles.length : i + 100;
-          final uris = [for (var k = i; k < fin; k++) visibles[k].uri];
-          unawaited(widget.player.playLista(uris, desde: 0));
+          final pistas = visibles.sublist(i, fin);
+          unawaited(
+            widget.player.playLista(
+              [for (final t in pistas) t.uri],
+              desde: 0,
+              pistas: pistas,
+            ),
+          );
         }
       },
       onPause: () => unawaited(widget.player.togglePlay()),

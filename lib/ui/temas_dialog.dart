@@ -6,6 +6,7 @@ import '../core/app_config.dart';
 import '../core/settings.dart';
 import '../core/tema_store.dart';
 import '../core/temas_incluidos.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 class BotonDeTemas extends StatelessWidget {
@@ -36,33 +37,27 @@ class BotonDeTemas extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            SegmentedButton<String>(
-              showSelectedIcon: false,
-              emptySelectionAllowed: true,
-              segments: const [
-                ButtonSegment<String>(
-                  value: kIdTemaDelSistema,
-                  icon: Icon(Icons.brightness_auto_outlined, size: 18),
-                  label: T('Automático'),
+            SegmentadoNeoFy<String>(
+              segmentos: const [
+                SegmentoNeoFy(
+                  valor: kIdTemaDelSistema,
+                  icono: Icons.brightness_auto_outlined,
+                  etiqueta: 'Automático',
                 ),
-                ButtonSegment<String>(
-                  value: kIdTemaClaro,
-                  icon: Icon(Icons.light_mode_outlined, size: 18),
-                  label: T('Claro'),
+                SegmentoNeoFy(
+                  valor: kIdTemaClaro,
+                  icono: Icons.light_mode_outlined,
+                  etiqueta: 'Claro',
                 ),
-                ButtonSegment<String>(
-                  value: kIdTemaNocturno,
-                  icon: Icon(Icons.dark_mode_outlined, size: 18),
-                  label: T('Oscuro'),
+                SegmentoNeoFy(
+                  valor: kIdTemaNocturno,
+                  icono: Icons.dark_mode_outlined,
+                  etiqueta: 'Oscuro',
                 ),
               ],
-              selected: seleccionado == kIdTemaExperimental
-                  ? const <String>{}
-                  : {seleccionado},
-              onSelectionChanged: (sel) {
-                if (sel.isEmpty) return;
-                unawaited(temas.seleccionar(sel.first));
-              },
+              seleccion:
+                  seleccionado == kIdTemaExperimental ? null : seleccionado,
+              onChanged: (valor) => unawaited(temas.seleccionar(valor)),
             ),
             const SizedBox(height: 10),
             _TarjetaTemaExperimental(
@@ -72,18 +67,13 @@ class BotonDeTemas extends StatelessWidget {
             const SizedBox(height: 10),
             ValueListenableBuilder<bool>(
               valueListenable: menusEnElemento,
-              builder: (context, activo, _) => SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: activo,
+              builder: (context, activo, _) => FilaInterruptorNeoFy(
+                valor: activo,
                 onChanged: (v) => unawaited(settings.setMenusEnElemento(v)),
-                title: const T('Menús dentro del elemento'),
-                subtitle: T(
-                  'Los menús se despliegan ocupando el hueco del propio '
-                  'elemento en vez de flotar encima.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                titulo: 'Menús dentro del elemento',
+                subtitulo:
+                    'Los menús se despliegan ocupando el hueco del propio '
+                    'elemento en vez de flotar encima.',
               ),
             ),
           ],

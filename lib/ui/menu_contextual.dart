@@ -60,13 +60,7 @@ Future<void> mostrarMenuContextual(
   final indice = await showMenu<int>(
     context: context,
     position: rect,
-    color: colores.surfaceContainerHigh,
-    surfaceTintColor: Colors.transparent,
-    elevation: modoRendimiento.value ? 2 : 10,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
-      side: BorderSide(color: colores.outlineVariant),
-    ),
+    elevation: modoRendimiento.value ? 2 : 8,
     items: [
       for (var i = 0; i < opciones.length; i++)
         PopupMenuItem<int>(

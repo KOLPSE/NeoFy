@@ -46,13 +46,17 @@ class LetrasService {
     final artista = track.listaDeArtistas.firstOrNull?.name ?? track.artists;
     final duracion = (track.durationMs / 1000).round();
     final campos = {'track_name': track.name, 'artist_name': artista};
-    var data =
-        await _pedir('/api/get-cached', {
-              ...campos,
-              'album_name': track.album,
-              'duration': '$duracion',
-            })
-            as Map<String, dynamic>?;
+    // Sin duración (pistas de Inicio en Free) no se manda `duration=0`: LRCLIB
+    // no lo encontraría; se busca solo por título y artista.
+    final sinDuracion = track.durationMs <= 0;
+    var data = sinDuracion
+        ? null
+        : await _pedir('/api/get-cached', {
+                ...campos,
+                'album_name': track.album,
+                'duration': '$duracion',
+              })
+              as Map<String, dynamic>?;
     if (data == null) {
       final candidatos = await _pedir('/api/search', campos) as List<dynamic>?;
       final tituloBuscado = _normalizar(track.name);
@@ -64,8 +68,9 @@ class LetrasService {
             (item) =>
                 _normalizar(item['trackName']) == tituloBuscado &&
                 _normalizar(item['artistName']) == artistaBuscado &&
-                item['duration'] is num &&
-                ((item['duration'] as num) - duracion).abs() <= 3,
+                (sinDuracion ||
+                    (item['duration'] is num &&
+                        ((item['duration'] as num) - duracion).abs() <= 3)),
           )
           .toList();
       data =

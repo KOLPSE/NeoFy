@@ -40,6 +40,14 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+typedef _Perfil = ({
+  Artist? artist,
+  List<Track> topTracks,
+  List<Album> albums,
+  List<Artist> relacionados,
+  List<Album> apareceEn,
+});
+
 class SpotifyApi {
   SpotifyApi(
     this.auth, {
@@ -79,6 +87,29 @@ class SpotifyApi {
       );
 
   bool get _usarWebDirecto => auth.isWebSession;
+
+  final Map<String, ({DateTime en, Future<_Perfil> futuro})> _perfilesArtista =
+      {};
+
+  /// La página de artista pide perfil, populares, discos, singles, "aparece en"
+  /// y relacionados: todo sale de la misma consulta, así que se hace una vez.
+  Future<_Perfil> _perfilDeArtista(String id) {
+    final previo = _perfilesArtista[id];
+    if (previo != null &&
+        DateTime.now().difference(previo.en) < const Duration(minutes: 5)) {
+      return previo.futuro;
+    }
+    final futuro = _pathfinder.artistOverview(id);
+    _perfilesArtista[id] = (en: DateTime.now(), futuro: futuro);
+    // Un fallo no se queda en caché: el siguiente intento vuelve a consultar.
+    futuro.then<void>((_) {}, onError: (Object _) {
+      if (_perfilesArtista[id]?.futuro == futuro) _perfilesArtista.remove(id);
+    });
+    if (_perfilesArtista.length > 40) {
+      _perfilesArtista.remove(_perfilesArtista.keys.first);
+    }
+    return futuro;
+  }
 
   void limpiarCacheHomeWeb() {
     _homeCache = null;
@@ -381,13 +412,22 @@ class SpotifyApi {
         return j;
       } on ApiException catch (e) {
         if (!e.isForbidden) rethrow;
-        return _pathfinder.meProfile();
+        return _perfilWeb();
       }
     }
     return _conRespaldoWeb(
       rest: () async => (await _request('GET', '/me')) as Map<String, dynamic>,
-      pathfinder: () => _pathfinder.meProfile(),
+      pathfinder: _perfilWeb,
     );
+  }
+
+  /// Perfil por Pathfinder. Si no trae el plan, se pregunta aparte a
+  /// `accountAttributes`; si tampoco lo dice, el perfil va sin `product`.
+  Future<Map<String, dynamic>> _perfilWeb() async {
+    final perfil = await _pathfinder.meProfile();
+    if (perfil['product'] != null) return perfil;
+    final producto = await _pathfinder.productoDeCuenta();
+    return producto == null ? perfil : {...perfil, 'product': producto};
   }
 
   Future<Playback?> playbackState() async {
@@ -717,23 +757,68 @@ class SpotifyApi {
         pathfinder: () => _pathfinder.removeFromPlaylist(id, uris),
       );
 
-  Future<Playlist> createPlaylist(String name, {bool public = false}) async {
-    final j = await _request('POST', '/me/playlists',
-        body: {'name': name, 'public': public}) as Map<String, dynamic>;
-    return Playlist.fromJson(j);
+  /// Usuario de la sesión web (necesario para editar la biblioteca vía spclient).
+  Future<({String id, String nombre})> _usuarioWeb() async {
+    final cached = _usuarioWebCache;
+    if (cached != null) return cached;
+    final perfil = await _pathfinder.meProfile();
+    final id = perfil['id']?.toString() ?? '';
+    if (id.isEmpty) {
+      throw ApiException(401, 'No se pudo identificar la cuenta de Spotify.');
+    }
+    return _usuarioWebCache = (
+      id: id,
+      nombre: perfil['display_name']?.toString() ?? id,
+    );
   }
 
-  Future<void> unfollowPlaylist(String id) =>
-      _request('DELETE', '/playlists/$id/followers');
+  ({String id, String nombre})? _usuarioWebCache;
 
-  Future<void> followPlaylist(String id) =>
-      _request('PUT', '/playlists/$id/followers');
+  Future<Playlist> createPlaylist(String name, {bool public = false}) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _request('POST', '/me/playlists',
+              body: {'name': name, 'public': public}) as Map<String, dynamic>;
+          return Playlist.fromJson(j);
+        },
+        pathfinder: () async {
+          final u = await _usuarioWeb();
+          return _pathfinder.createPlaylist(
+            name,
+            username: u.id,
+            ownerName: u.nombre,
+          );
+        },
+      );
 
-  Future<bool> isFollowingPlaylist(String id, String userId) async {
-    final j = await _request('GET', '/playlists/$id/followers/contains',
-        query: {'ids': userId}) as List<dynamic>;
-    return j.isNotEmpty && j.first == true;
-  }
+  Future<void> unfollowPlaylist(String id) => _conRespaldoWeb(
+        rest: () => _request('DELETE', '/playlists/$id/followers'),
+        pathfinder: () async => _pathfinder.unfollowPlaylist(
+          id,
+          username: (await _usuarioWeb()).id,
+        ),
+      );
+
+  Future<void> followPlaylist(String id) => _conRespaldoWeb(
+        rest: () => _request('PUT', '/playlists/$id/followers'),
+        pathfinder: () async => _pathfinder.followPlaylist(
+          id,
+          username: (await _usuarioWeb()).id,
+        ),
+      );
+
+  Future<bool> isFollowingPlaylist(String id, String userId) =>
+      // Comprobación pasiva al abrir una lista: un 403 aquí no debe pedir
+      // «Conectar sesión web» (p. ej. Premium con Client ID restringido).
+      _conRespaldoWeb(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final j = await _request('GET', '/playlists/$id/followers/contains',
+              query: {'ids': userId}) as List<dynamic>;
+          return j.isNotEmpty && j.first == true;
+        },
+        pathfinder: () => _pathfinder.isFollowingPlaylist(id),
+      );
 
   Future<({List<Artist> items, String? nextAfter})> followedArtists({
     int limit = 50,
@@ -852,11 +937,12 @@ class SpotifyApi {
           return items;
         },
         pathfinder: () async {
-          final h = await _obtenerHomePathfinder();
-          if (h.tracks.isNotEmpty) return h.tracks.take(limit).toList();
+          // "Lo que más escuchas" no puede ser la misma lista que "Recientes"
+          // (que sale de Inicio): se usan los Me gusta más recientes.
           final fav = await _pathfinder.savedTracks(limit: limit, offset: 0);
           catalog.registrarTodas(fav.items);
-          return fav.items;
+          if (fav.items.isNotEmpty) return fav.items;
+          return const <Track>[];
         },
       );
 
@@ -897,7 +983,7 @@ class SpotifyApi {
             );
       },
       pathfinder: () async {
-        final res = await _pathfinder.artistOverview(artistId);
+        final res = await _perfilDeArtista(artistId);
         return res.artist ??
             Artist(
               id: artistId,
@@ -941,11 +1027,19 @@ class SpotifyApi {
         return salida;
       },
       pathfinder: () async {
-        final res = await _pathfinder.artistOverview(artistId);
+        final res = await _perfilDeArtista(artistId);
         final wanted = includeGroups.split(',').toSet();
+        if (wanted.contains('appears_on') && wanted.length == 1) {
+          return res.apareceEn.take(max).toList();
+        }
+        // En el catálogo web los EP vienen como "ep": cuentan como single.
         final filtrados = [
           for (final a in res.albums)
-            if (a.albumGroup.isEmpty || wanted.contains(a.albumGroup)) a,
+            if (a.albumGroup.isEmpty ||
+                wanted.contains(a.albumGroup) ||
+                (a.albumGroup == 'ep' && wanted.contains('single')))
+              a,
+          if (wanted.contains('appears_on')) ...res.apareceEn,
         ];
         return filtrados.take(max).toList();
       },
@@ -953,8 +1047,14 @@ class SpotifyApi {
   }
 
   Future<List<Artist>> relatedArtists(String id) async {
-    if (_usarWebDirecto) return const [];
     final artistId = id.startsWith('spotify:artist:') ? id.substring(15) : id;
+    if (_usarWebDirecto) {
+      try {
+        return (await _perfilDeArtista(artistId)).relacionados;
+      } on SpotifyPathfinderException {
+        return const [];
+      }
+    }
     try {
       final j = await _request('GET', '/artists/$artistId/related-artists')
           as Map<String, dynamic>;
@@ -963,14 +1063,24 @@ class SpotifyApi {
           .whereType<Artist>()
           .toList();
     } on ApiException catch (e) {
-      if (e.isForbidden || e.status == 404) return const [];
+      if (e.isForbidden || e.status == 404) {
+        // Sin /related-artists (Modo Desarrollo): sale del catálogo web.
+        if (e.isForbidden && (auth.hasWebCatalog)) {
+          try {
+            return (await _perfilDeArtista(artistId)).relacionados;
+          } on SpotifyPathfinderException {
+            return const [];
+          }
+        }
+        return const [];
+      }
       rethrow;
     }
   }
 
   Future<List<Track>> artistTopTracks(String id, {int discosDeRespaldo = 6}) async {
     Future<List<Track>> viaPathfinder() async {
-      final res = await _pathfinder.artistOverview(id);
+      final res = await _perfilDeArtista(id);
       catalog.registrarTodas(res.topTracks);
       return res.topTracks;
     }
@@ -1036,33 +1146,79 @@ class SpotifyApi {
   Future<List<Track>> tracks(List<String> ids) async {
     if (ids.isEmpty) return const [];
     final idsLimpios = ids.map((id) => id.startsWith('spotify:track:') ? id.substring(14) : id).toList();
-    final resultado = <Track>[];
-
-    for (var i = 0; i < idsLimpios.length; i += 50) {
-      final lote = idsLimpios.sublist(i, i + 50 > idsLimpios.length ? idsLimpios.length : i + 50);
-      final j = await _request('GET', '/tracks', query: {'ids': lote.join(',')}) as Map<String, dynamic>?;
-      if (j == null) continue;
-      final raw = (j['tracks'] as List<dynamic>?) ?? const [];
-      for (final item in raw) {
-        final t = Track.fromJson(item as Map<String, dynamic>?);
-        if (t != null) resultado.add(t);
-      }
-    }
+    final resultado = await _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final out = <Track>[];
+        for (var i = 0; i < idsLimpios.length; i += 50) {
+          final lote = idsLimpios.sublist(i, i + 50 > idsLimpios.length ? idsLimpios.length : i + 50);
+          final j = await _request('GET', '/tracks', query: {'ids': lote.join(',')}) as Map<String, dynamic>?;
+          if (j == null) continue;
+          final raw = (j['tracks'] as List<dynamic>?) ?? const [];
+          for (final item in raw) {
+            final t = Track.fromJson(item as Map<String, dynamic>?);
+            if (t != null) out.add(t);
+          }
+        }
+        return out;
+      },
+      pathfinder: () async {
+        // Pathfinder resuelve de una en una: se limita la concurrencia.
+        final out = <Track>[];
+        const paralelo = 6;
+        // La primera va sola: así el token de cliente se pide una única vez.
+        try {
+          final primera = await _pathfinder.trackDetails(idsLimpios.first);
+          if (primera != null) out.add(primera.track);
+        } on SpotifyPathfinderException catch (e) {
+          // Un fallo puntual no aborta el lote; solo se propaga si pide login.
+          if (e.requiereLoginWeb) rethrow;
+        }
+        for (var i = 1; i < idsLimpios.length; i += paralelo) {
+          final lote = idsLimpios.skip(i).take(paralelo);
+          final detalles = await Future.wait([
+            for (final id in lote)
+              _pathfinder.trackDetails(id).then<Track?>(
+                    (d) => d?.track,
+                    onError: (Object e) =>
+                        e is SpotifyPathfinderException && e.requiereLoginWeb
+                            ? throw e
+                            : null,
+                  ),
+          ]);
+          out.addAll(detalles.whereType<Track>());
+        }
+        return out;
+      },
+    );
     catalog.registrarTodas(resultado);
     return resultado;
   }
 
-  Future<({String album, String pista})?> contextoDePista(String uri) async {
-    if (!uri.startsWith('spotify:track:')) return null;
-    final id = Uri.encodeComponent(uri.substring('spotify:track:'.length));
-    final pista = await _request('GET', '/tracks/$id') as Map<String, dynamic>?;
-    if (pista == null || pista['is_playable'] == false) return null;
-    final album = pista['album'] as Map<String, dynamic>?;
-    final albumUri = album?['uri'];
-    if (albumUri is! String || !albumUri.startsWith('spotify:album:')) {
-      return null;
-    }
-    return (album: albumUri, pista: pista['uri'] as String? ?? uri);
+  Future<({String album, String pista})?> contextoDePista(String uri) {
+    if (!uri.startsWith('spotify:track:')) return Future.value(null);
+    final id = uri.substring('spotify:track:'.length);
+    return _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final pista = await _request('GET', '/tracks/${Uri.encodeComponent(id)}')
+            as Map<String, dynamic>?;
+        if (pista == null || pista['is_playable'] == false) return null;
+        final album = pista['album'] as Map<String, dynamic>?;
+        final albumUri = album?['uri'];
+        if (albumUri is! String || !albumUri.startsWith('spotify:album:')) {
+          return null;
+        }
+        return (album: albumUri, pista: pista['uri'] as String? ?? uri);
+      },
+      pathfinder: () async {
+        final d = await _pathfinder.trackDetails(id);
+        final albumUri = d?.albumUri;
+        if (d == null || albumUri == null) return null;
+        catalog.registrar(d.track);
+        return (album: albumUri, pista: d.track.uri);
+      },
+    );
   }
 
   Future<List<Track>> albumTracks(String id) {
@@ -1117,9 +1273,73 @@ class SpotifyApi {
         },
         pathfinder: () async {
           final h = await _obtenerHomePathfinder(allowAnonymousFallback: true);
-          return h.albums.take(limit).toList();
+          return _completarFechas(h.albums.take(limit).toList());
         },
       );
+
+  final Map<String, String?> _fechasAlbum = {};
+
+  /// `home` no trae la duración de las pistas: se completa con `getTrack`
+  /// (en el catálogo si ya se conocía) para que no salgan como 0:00.
+  Future<List<Track>> _completarDuraciones(List<Track> pistas) async {
+    final salida = List<Track>.of(pistas);
+    final pendientes = <int>[];
+    for (var i = 0; i < salida.length; i++) {
+      if (salida[i].durationMs > 0) continue;
+      final conocida = catalog.buscarPorUri(salida[i].uri);
+      if (conocida != null && conocida.durationMs > 0) {
+        salida[i] = salida[i].copyWith(durationMs: conocida.durationMs);
+      } else {
+        pendientes.add(i);
+      }
+    }
+    for (var k = 0; k < pendientes.length; k += 6) {
+      await Future.wait([
+        for (final i in pendientes.skip(k).take(6))
+          () async {
+            try {
+              final d = await _pathfinder.trackDetails(salida[i].uri);
+              final ms = d?.track.durationMs ?? 0;
+              if (ms > 0) salida[i] = salida[i].copyWith(durationMs: ms);
+            } catch (_) {}
+          }(),
+      ]);
+    }
+    catalog.registrarTodas(salida);
+    return salida;
+  }
+
+  /// `home` tampoco manda la fecha de los álbumes: se pide una vez por álbum.
+  Future<List<Album>> _completarFechas(List<Album> albumes) async {
+    final salida = List<Album>.of(albumes);
+    final pendientes = [
+      for (var i = 0; i < salida.length; i++)
+        if (salida[i].releaseDate == null) i,
+    ];
+    for (final i in pendientes) {
+      if (_fechasAlbum.containsKey(salida[i].id)) {
+        salida[i] = salida[i].conFecha(_fechasAlbum[salida[i].id]);
+      }
+    }
+    final faltan = [
+      for (final i in pendientes)
+        if (!_fechasAlbum.containsKey(salida[i].id)) i,
+    ];
+    for (var k = 0; k < faltan.length; k += 6) {
+      await Future.wait([
+        for (final i in faltan.skip(k).take(6))
+          () async {
+            try {
+              final d = await _pathfinder.albumDetails(salida[i].id, limit: 1);
+              final fecha = d.album?.releaseDate;
+              _fechasAlbum[salida[i].id] = fecha;
+              if (fecha != null) salida[i] = salida[i].conFecha(fecha);
+            } catch (_) {}
+          }(),
+      ]);
+    }
+    return salida;
+  }
 
   Future<List<Track>> recentlyPlayed({int limit = 20}) => _conRespaldoWeb(
         rest: () async {
@@ -1138,7 +1358,9 @@ class SpotifyApi {
         },
         pathfinder: () async {
           final h = await _obtenerHomePathfinder();
-          if (h.tracks.isNotEmpty) return h.tracks.take(limit).toList();
+          if (h.tracks.isNotEmpty) {
+            return _completarDuraciones(h.tracks.take(limit).toList());
+          }
           // Si las secciones principales del usuario muestran playlists o mixes
           // recientes sin pistas sueltas, extraer de las primeras playlists.
           final out = <Track>[];
@@ -1279,6 +1501,16 @@ class SpotifyApi {
       ),
     );
   }
+
+  /// Ficha de un pódcast con su descripción.
+  Future<Podcast?> podcast(String id) => _conRespaldoWeb(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final j = await _request('GET', '/shows/$id') as Map<String, dynamic>?;
+          return j == null ? null : Podcast.fromJson(j);
+        },
+        pathfinder: () => _pathfinder.podcastMetadata(id),
+      );
 
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
     String showId, {

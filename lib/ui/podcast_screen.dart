@@ -34,11 +34,25 @@ class _PodcastScreenState extends State<PodcastScreen> {
   var _loading = false;
   var _hasMore = true;
   String? _error;
+  String _descripcion = '';
 
   @override
   void initState() {
     super.initState();
+    _descripcion = widget.podcast.description;
     unawaited(_load());
+    if (_descripcion.isEmpty) unawaited(_cargarDescripcion());
+  }
+
+  /// La búsqueda no devuelve la descripción del pódcast: se pide aparte.
+  Future<void> _cargarDescripcion() async {
+    try {
+      final ficha = await widget.api.podcast(widget.podcast.id);
+      if (!mounted || ficha == null || ficha.description.isEmpty) return;
+      setState(() => _descripcion = ficha.description);
+    } catch (_) {
+      // La descripción es opcional: sin ella la pantalla sigue igual.
+    }
   }
 
   Future<void> _load() async {
@@ -134,10 +148,10 @@ class _PodcastScreenState extends State<PodcastScreen> {
                       ),
                     ],
                   ),
-                if (podcast.description.isNotEmpty) ...[
+                if (_descripcion.isNotEmpty) ...[
                   if (!nocturno) const SizedBox(height: 16),
                   Text(
-                    podcast.description,
+                    _descripcion,
                     maxLines: 5,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -176,9 +190,13 @@ class _PodcastScreenState extends State<PodcastScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (episode.playable && widget.player.puedeReproducir)
+                      // En Free no hay audio directo del episodio: emparejarlo
+                      // con YouTube Music reproduciría otra cosa.
+                      if (episode.playable &&
+                          widget.player.puedeReproducir &&
+                          !widget.player.enModoFallback)
                         FilledButton.tonalIcon(
-                          onPressed: () => widget.player.playTrack(track.uri),
+                          onPressed: () => widget.player.playTrack(track.uri, pista: track),
                           icon: const Icon(Icons.play_arrow),
                           label: const T('Reproducir aquí'),
                         ),

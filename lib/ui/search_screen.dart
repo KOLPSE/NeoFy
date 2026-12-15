@@ -18,6 +18,7 @@ import 'artist_favorite_button.dart';
 import 'home_screen.dart';
 import 'menu_contextual.dart';
 import 'playlist_follow_button.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -159,7 +160,10 @@ class _SearchScreenState extends State<SearchScreen> {
   void _alCambiarSidecar() {
     // El sidecar se arranca en paralelo al login; cuando queda listo ya
     // se pueden pedir los éxitos.
-    if (widget.sidecar.ready && _top50 == null && mounted) _asegurarTop50();
+    if (!widget.sidecar.ready || !mounted) return;
+    // Un Top 50 vacío vino del respaldo de la API: con el sidecar se reintenta.
+    if (_top50 != null && _top50!.isEmpty) _top50 = null;
+    if (_top50 == null) _asegurarTop50();
   }
 
   void _reiniciarResultados() {
@@ -199,32 +203,30 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _asegurarTop50() async {
-    if (!mounted ||
-        !widget.sidecar.puedeUsarse ||
-        _top50 != null ||
-        _cargandoTop50) {
-      return;
-    }
+    if (!mounted || _top50 != null || _cargandoTop50) return;
     setState(() {
       _cargandoTop50 = true;
       _errorTop50 = null;
     });
     final locale = widget.localeEfectivo;
+    final conSidecar = widget.sidecar.puedeUsarse;
+    // Free no arranca el sidecar de metadatos: el Top 50 sale de la API
+    // (Pathfinder lo lee también sin cuenta).
+    Future<ApiPage<Track>> pedir(String id) => conSidecar
+        ? widget.sidecar.playlistItems(id, limit: 50)
+        : widget.api.playlistItems(id, limit: 50);
     try {
-      if (!await widget.sidecar.asegurarListo()) {
+      if (conSidecar && !await widget.sidecar.asegurarListo()) {
         if (mounted) setState(() => _cargandoTop50 = false);
         return;
       }
       ApiPage<Track> pagina;
       try {
-        pagina = await widget.sidecar.playlistItems(
-          playlistTop50ParaLocale(locale),
-          limit: 50,
-        );
+        pagina = await pedir(playlistTop50ParaLocale(locale));
       } catch (_) {
         // Si la editorial del país falla (id retirado, región sin lista),
         // queda el global.
-        pagina = await widget.sidecar.playlistItems(kTop50Global, limit: 50);
+        pagina = await pedir(kTop50Global);
       }
       if (!mounted) return;
       setState(() {
@@ -232,7 +234,17 @@ class _SearchScreenState extends State<SearchScreen> {
         _localeDelTop50 = locale;
       });
     } catch (e) {
-      if (mounted) setState(() => _errorTop50 = '$e');
+      if (!mounted) return;
+      // Sin sidecar un fallo no es accionable para la persona: se queda la
+      // pantalla de búsqueda normal en vez de un error técnico.
+      if (conSidecar) {
+        setState(() => _errorTop50 = '$e');
+      } else {
+        setState(() {
+          _top50 = const [];
+          _localeDelTop50 = locale;
+        });
+      }
     } finally {
       if (mounted) setState(() => _cargandoTop50 = false);
     }
@@ -354,7 +366,11 @@ class _SearchScreenState extends State<SearchScreen> {
             _hasMore = res.podcasts.hasMore;
           case SearchFilter.masEscuchadas:
             _tracks.addAll(res.tracks.items);
-            _tracks.sort((a, b) => b.popularity.compareTo(a.popularity));
+            // Pathfinder no da popularidad (todo 0): se respeta el orden de
+            // Spotify en vez de reordenar al azar.
+            if (_tracks.any((t) => t.popularity > 0)) {
+              _tracks.sort((a, b) => b.popularity.compareTo(a.popularity));
+            }
             _offset += res.tracks.rawCount;
             _hasMore = res.tracks.hasMore;
         }
@@ -673,18 +689,8 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   /// Con la caja vacía y "Más escuchadas" activo: el Top 50 del país del
-  /// idioma, pedido al sidecar. Sin sidecar, la pantalla clásica.
+  /// idioma, por el sidecar o, en Free, por la API web.
   Widget _cuerpoTop50(ThemeData theme) {
-    if (!widget.sidecar.puedeUsarse) {
-      return Center(
-        child: T(
-          'Escribe para buscar en NeoFy.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
-    }
     if (_errorTop50 != null) {
       return Center(
         child: Column(
@@ -985,7 +991,6 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _cuerpoVacioExperimental(ThemeData theme) {
     final recientes = widget.settings?.busquedasRecientes ?? const [];
     final tieneTop = _filter == SearchFilter.masEscuchadas &&
-        widget.sidecar.puedeUsarse &&
         (_top50 != null || _cargandoTop50 || _errorTop50 != null);
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1169,11 +1174,10 @@ class _SearchScreenState extends State<SearchScreen> {
                     (filter != SearchFilter.albumes || experimental))
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: experimental ? const StadiumBorder() : null,
-                      label: T(filter.label),
-                      selected: _filter == filter,
+                    child: FiltroNeoFy(
+                      forma: experimental ? const StadiumBorder() : null,
+                      etiqueta: filter.label,
+                      seleccionado: _filter == filter,
                       onSelected: (selected) {
                         if (selected && _filter != filter) {
                           _cambiarFiltro(filter);

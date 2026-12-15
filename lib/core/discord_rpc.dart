@@ -281,7 +281,13 @@ class DiscordRpc {
       'state': stateStr,
       if (!track.isLocal && track.id.isNotEmpty) 'sync_id': track.id,
       if (!track.isLocal && track.id.isNotEmpty) 'flags': 48,
-      if (sonando) 'timestamps': {'start': startEpoch, 'end': endEpoch},
+      // Sin duración conocida solo se manda el inicio: con `end == start`
+      // Discord enseñaría la barra rota en 0:00.
+      if (sonando)
+        'timestamps': {
+          'start': startEpoch,
+          if (track.durationMs > 0) 'end': endEpoch,
+        },
       'assets': {
         'large_image': caratula ?? 'logo',
         'large_text': track.album.isNotEmpty ? track.album : 'NeoFy',

@@ -135,9 +135,10 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (widget.likes.biblioteca.isNotEmpty) {
+      final pistas = widget.likes.biblioteca.take(100).toList();
       await widget.player.playLista([
-        for (final t in widget.likes.biblioteca.take(100)) t.uri,
-      ]);
+        for (final t in pistas) t.uri,
+      ], pistas: pistas);
       return;
     }
     if (widget.likes.urisGuardadas.isNotEmpty) {
@@ -455,6 +456,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPlay: (i) => widget.player.playLista(
                   [for (final t in recientes) t.uri],
                   desde: i,
+                  pistas: recientes,
                 ),
                 onQueue: _anadirACola,
                 onIrAlbum: widget.onAbrirAlbumDePista,
@@ -469,6 +471,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPlay: (i) => widget.player.playLista(
                   [for (final t in paraTi) t.uri],
                   desde: i,
+                  pistas: paraTi,
                 ),
                 onQueue: _anadirACola,
                 onIrAlbum: widget.onAbrirAlbumDePista,
@@ -503,6 +506,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPlay: (i) => widget.player.playLista(
                   [for (final t in masEscuchadas) t.uri],
                   desde: i,
+                  pistas: masEscuchadas,
                 ),
                 onQueue: _anadirACola,
                 onIrAlbum: widget.onAbrirAlbumDePista,
@@ -554,6 +558,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPlay: (i) => widget.player.playLista(
                       [for (final e in episodiosRecientes) e.uri],
                       desde: i,
+                      pistas: episodiosRecientes,
                     ),
                     onQueue: _anadirACola,
                   ),
@@ -627,6 +632,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPlay: (i) => widget.player.playLista(
                       [for (final t in recientes) t.uri],
                       desde: i,
+                      pistas: recientes,
                     ),
                     onQueue: _anadirACola,
                     onIrAlbum: widget.onAbrirAlbumDePista,
@@ -647,6 +653,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPlay: (i) => widget.player.playLista(
                       [for (final t in paraTi) t.uri],
                       desde: i,
+                      pistas: paraTi,
                     ),
                     onQueue: _anadirACola,
                     onIrAlbum: widget.onAbrirAlbumDePista,
@@ -700,6 +707,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPlay: (i) => widget.player.playLista(
                       [for (final t in masEscuchadas) t.uri],
                       desde: i,
+                      pistas: masEscuchadas,
                     ),
                     onQueue: _anadirACola,
                     onIrAlbum: widget.onAbrirAlbumDePista,
@@ -836,6 +844,7 @@ class _HomeScreenState extends State<HomeScreen> {
     Future<void> reproducirReciente(int indice) => widget.player.playLista(
       [for (final t in home.recientes) t.uri],
       desde: indice,
+      pistas: home.recientes,
     );
 
     if (home.cargando && home.vacio) {
@@ -945,6 +954,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onPlay: (i) => widget.player.playLista(
               [for (final t in home.paraTi) t.uri],
               desde: i,
+              pistas: home.paraTi,
             ),
             onQueue: _anadirACola,
             onIrAlbum: widget.onAbrirAlbumDePista,
@@ -1012,6 +1022,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         onPlay: () => widget.player.playLista(
                           [for (final t in home.masEscuchadas) t.uri],
                           desde: i,
+                          pistas: home.masEscuchadas,
                         ),
                         onPause: () => unawaited(widget.player.togglePlay()),
                         onQueue: () => unawaited(

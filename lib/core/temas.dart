@@ -924,20 +924,38 @@ ThemeData construirThemeData(Tema tema) {
       ),
     ),
     popupMenuTheme: base.popupMenuTheme.copyWith(
+      color: esquema.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      textStyle: texto.bodyMedium?.copyWith(color: esquema.onSurface),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(formas.pequeno),
+        side: BorderSide(color: esquema.outlineVariant),
       ),
     ),
     menuTheme: MenuThemeData(
       style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(esquema.surfaceContainerHigh),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(formas.pequeno),
+            side: BorderSide(color: esquema.outlineVariant),
           ),
         ),
       ),
     ),
     chipTheme: base.chipTheme.copyWith(
+      showCheckmark: false,
+      backgroundColor: esquema.surfaceContainerHigh,
+      selectedColor: esquema.primary,
+      disabledColor: esquema.onSurface.withValues(alpha: 0.12),
+      side: BorderSide(color: esquema.outlineVariant),
+      labelStyle: texto.labelLarge?.copyWith(color: esquema.onSurface),
+      secondaryLabelStyle: texto.labelLarge?.copyWith(
+        color: pulgarEncendido,
+        fontWeight: FontWeight.w700,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(formas.pequeno),
       ),
@@ -1012,9 +1030,18 @@ ThemeData construirThemeData(Tema tema) {
       }),
     ),
     sliderTheme: base.sliderTheme.copyWith(
+      trackHeight: 4,
       activeTrackColor: esquema.primary,
       thumbColor: esquema.primary,
       inactiveTrackColor: esquema.outlineVariant,
+      overlayColor: esquema.primary.withValues(alpha: 0.14),
+      activeTickMarkColor: Colors.transparent,
+      inactiveTickMarkColor: Colors.transparent,
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+      valueIndicatorColor: esquema.surfaceContainerHighest,
+      valueIndicatorTextStyle: TextStyle(color: esquema.onSurface),
     ),
     snackBarTheme: base.snackBarTheme.copyWith(
       backgroundColor: esquema.surfaceContainerHighest,

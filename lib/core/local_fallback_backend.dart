@@ -134,14 +134,25 @@ class LocalFallbackBackend implements PlaybackBackend {
     _userUpNext.clear();
     _smartShuffle = esInteligente;
 
-    final resueltas = await _catalog.resolverPorUris(
+    final todas = await _catalog.resolverPorUris(
       uris,
       pistasDirectas: pistas,
       fetchTracksByIds: _api.tracks,
     );
-    if (gen != _playGeneration || resueltas.isEmpty) return;
-
-    final idx = desde.clamp(0, resueltas.length - 1);
+    if (gen != _playGeneration) return;
+    // Sin metadatos no se puede emparejar audio: se descartan los rellenos
+    // y el índice de inicio se recoloca sobre las pistas válidas.
+    final inicio = desde.clamp(0, todas.length - 1);
+    final resueltas = [
+      for (final t in todas)
+        if (!TrackCatalog.esMarcador(t)) t,
+    ];
+    if (resueltas.isEmpty) return;
+    final idx = todas
+        .take(inicio)
+        .where((t) => !TrackCatalog.esMarcador(t))
+        .length
+        .clamp(0, resueltas.length - 1);
     _originalContext = List<Track>.of(resueltas);
     if (_shuffle) {
       _contextTracks = _barajarManteniendoPrimero(resueltas, idx);
@@ -375,7 +386,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         <String>[uri],
         fetchTracksByIds: _api.tracks,
       );
-      if (resueltas.isNotEmpty) {
+      if (resueltas.isNotEmpty && !TrackCatalog.esMarcador(resueltas.first)) {
         _userUpNext.add(resueltas.first);
       }
     }
@@ -388,7 +399,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     required ModoTransicion modo,
     required int crossfadeSegundos,
   }) async {
-    final enabled = modo == ModoTransicion.crossfade;
+    // AutoMix es de librespot: en el respaldo degrada a Crossfade.
+    final enabled = modo != ModoTransicion.desactivado;
     final durMs = enabled ? crossfadeSegundos * 1000 : 0;
     await _sidecar.setCrossfade(enabled, durMs);
   }

@@ -62,6 +62,8 @@ class SpotifyWebMetadata {
         'eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7',
     'profileAttributes':
         '08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0',
+    'accountAttributes':
+        'be4ce359daee01463ddb8e77536220e108e3d28105e12199f244d7a5954e9d14',
     'areEntitiesInLibrary':
         '134337999233cc6fdd6b1e6dbf94841409f04a946c5c7b744b09ba0dfe5a85ed',
     'addToLibrary':
@@ -72,6 +74,8 @@ class SpotifyWebMetadata {
         'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
     'removeFromPlaylist':
         'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
+    'getTrack':
+        'e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b',
     'queryShowMetadataV2':
         '7bf63b90dd8f0390e0973bf9ad40ee340732153ee45d942d251183aaa35d4714',
     'queryPodcastEpisodes':
@@ -228,6 +232,31 @@ class SpotifyWebMetadata {
     return null;
   }
 
+  /// Máximo de chunks de rutas extra que se leen al buscar hashes que no
+  /// están en el bundle principal.
+  static const int maxChunksExtra = 24;
+
+  /// URLs de todos los chunks `xpui-routes-*` que declara el bundle principal.
+  static List<String> extractChunkUrls(String mainJs) {
+    final nombres = <String, String>{};
+    for (final m in RegExp(
+      r'''(\d+)\s*:\s*["'](xpui-routes-[a-z0-9-]+)["']''',
+    ).allMatches(mainJs)) {
+      nombres[m.group(1)!] = m.group(2)!;
+    }
+    final urls = <String>[];
+    for (final e in nombres.entries) {
+      final h = RegExp(
+        r'\b' + RegExp.escape(e.key) + r'''\s*:\s*["']([0-9a-f]{8,16})["']''',
+      ).firstMatch(mainJs)?.group(1);
+      if (h == null) continue;
+      urls.add(
+        'https://open.spotifycdn.com/cdn/build/web-player/${e.value}.$h.js',
+      );
+    }
+    return urls;
+  }
+
   Future<void> cargarCacheDiscoSiExiste() async {
     if (_cacheLeida || disableRemoteRefresh) return;
     _cacheLeida = true;
@@ -322,21 +351,39 @@ class SpotifyWebMetadata {
               totpRawSecret = totp.secret;
               totpVersion = totp.version;
             }
-            hashes.addAll(extractHashesFromBundleJs(jsRes.body));
+            final hallados = extractHashesFromBundleJs(jsRes.body);
+            hashes.addAll(hallados);
 
-            final searchUrl = extractSearchChunkUrl(jsRes.body);
-            if (searchUrl != null) {
+            Future<void> leerChunk(String url) async {
               try {
-                final sRes = await client
+                final res = await client
                     .get(
-                      Uri.parse(searchUrl),
+                      Uri.parse(url),
                       headers: const {'User-Agent': webUserAgent},
                     )
                     .timeout(const Duration(seconds: 10));
-                if (sRes.statusCode == 200) {
-                  hashes.addAll(extractHashesFromBundleJs(sRes.body));
-                }
+                if (res.statusCode != 200) return;
+                final delChunk = extractHashesFromBundleJs(res.body);
+                hashes.addAll(delChunk);
+                hallados.addAll(delChunk);
               } catch (_) {}
+            }
+
+            final searchUrl = extractSearchChunkUrl(jsRes.body);
+            if (searchUrl != null) await leerChunk(searchUrl);
+
+            // Si Spotify mueve operaciones a otros chunks de rutas, se
+            // buscan allí (solo cuando falta alguna: lo normal es no pedir
+            // ninguno más).
+            if (defaultHashes.keys.any((op) => !hallados.containsKey(op))) {
+              final otros = extractChunkUrls(jsRes.body)
+                  .where((u) => u != searchUrl)
+                  .take(maxChunksExtra)
+                  .toList();
+              for (var i = 0; i < otros.length; i += 4) {
+                await Future.wait(otros.skip(i).take(4).map(leerChunk));
+                if (defaultHashes.keys.every(hallados.containsKey)) break;
+              }
             }
           }
         }
@@ -677,6 +724,17 @@ class SpotifyPathfinderClient {
         }
       }
 
+      // Spotify responde 412 «Invalid query hash» cuando el hash persistido
+      // ya no existe: equivale a PERSISTED_QUERY_NOT_FOUND.
+      if (res.statusCode == 412 &&
+          !retriedHash &&
+          !metadata.disableRemoteRefresh &&
+          res.body.contains('Invalid query hash')) {
+        retriedHash = true;
+        await metadata.refreshFromWeb(client, force: true);
+        continue;
+      }
+
       if (res.statusCode < 200 || res.statusCode >= 300) {
         throw SpotifyPathfinderException(
           res.statusCode,
@@ -781,13 +839,62 @@ class SpotifyPathfinderClient {
     final name = profile['name']?.toString() ?? username;
     final avatarSources =
         (profile['avatar'] as Map?)?['sources'] as List<dynamic>? ?? const [];
+    // Solo se informa el plan si la cuenta lo dice: antes se fijaba 'free' y
+    // una cuenta Premium que entrase por el botón web quedaba mal etiquetada.
+    final producto = productoDeAtributos(me);
     return {
       'id': username.isNotEmpty ? username : idDeSpotify(uri),
       'display_name': name.isNotEmpty ? name : username,
-      'product': 'free',
+      'product': ?producto,
       'uri': uri,
       'images': avatarSources,
     };
+  }
+
+  /// Plan de la cuenta (`accountAttributes`); `null` si Spotify no lo indica o
+  /// la consulta falla (el plan nunca debe impedir iniciar sesión).
+  Future<String?> productoDeCuenta() async {
+    try {
+      final data = await query('accountAttributes', const {});
+      return productoDeAtributos(data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Busca en una respuesta GraphQL el plan: claves `catalogue`/`product`, ya
+  /// sea como mapa o como lista `{key, value}`. Devuelve `premium`, `free` o `null`.
+  static String? productoDeAtributos(Object? nodo, [int profundidad = 0]) {
+    if (profundidad > 6) return null;
+    String? normalizar(Object? v) {
+      final t = v?.toString().toLowerCase().trim() ?? '';
+      if (t.isEmpty) return null;
+      if (t == 'premium') return 'premium';
+      if (t == 'free' || t == 'open' || t == 'basic-desktop') return 'free';
+      return null;
+    }
+
+    if (nodo is Map) {
+      for (final clave in const ['catalogue', 'product']) {
+        final directo = normalizar(nodo[clave]);
+        if (directo != null) return directo;
+      }
+      final k = nodo['key']?.toString();
+      if ((k == 'catalogue' || k == 'product')) {
+        final v = normalizar(nodo['value']);
+        if (v != null) return v;
+      }
+      for (final hijo in nodo.values) {
+        final r = productoDeAtributos(hijo, profundidad + 1);
+        if (r != null) return r;
+      }
+    } else if (nodo is List) {
+      for (final hijo in nodo) {
+        final r = productoDeAtributos(hijo, profundidad + 1);
+        if (r != null) return r;
+      }
+    }
+    return null;
   }
 
   Map<String, dynamic> _requireLibraryV3(Map<String, dynamic> data) {
@@ -1064,7 +1171,15 @@ class SpotifyPathfinderClient {
     return (album: album, tracks: tracks);
   }
 
-  Future<({Artist? artist, List<Track> topTracks, List<Album> albums})>
+  Future<
+    ({
+      Artist? artist,
+      List<Track> topTracks,
+      List<Album> albums,
+      List<Artist> relacionados,
+      List<Album> apareceEn,
+    })
+  >
       artistOverview(String id) async {
     final data = await query('queryArtistOverview', {
       'uri': 'spotify:artist:$id',
@@ -1076,6 +1191,8 @@ class SpotifyPathfinderClient {
         artist: null,
         topTracks: const <Track>[],
         albums: const <Album>[],
+        relacionados: const <Artist>[],
+        apareceEn: const <Album>[],
       );
     }
     final artist = _parseArtist(union, fallbackUri: 'spotify:artist:$id');
@@ -1083,12 +1200,19 @@ class SpotifyPathfinderClient {
 
     final topRaw =
         (disc['topTracks'] as Map?)?['items'] as List<dynamic>? ?? const [];
-    final topTracks = <Track>[];
+    var topTracks = <Track>[];
+    // La lista de populares trae solo `albumOfTrack.uri`: el nombre se
+    // completa después con los discos de la propia discografía.
+    final albumDeCancion = <String, String>{};
     for (final raw in topRaw) {
       if (raw is! Map) continue;
       final tData = (raw['track'] as Map?) ?? raw;
-      final t = _parseTrack(tData.cast<String, dynamic>());
-      if (t != null) topTracks.add(t);
+      final mapa = tData.cast<String, dynamic>();
+      final t = _parseTrack(mapa);
+      if (t == null) continue;
+      topTracks.add(t);
+      final albumUri = (mapa['albumOfTrack'] as Map?)?['uri']?.toString();
+      if (albumUri != null) albumDeCancion[t.uri] = albumUri;
     }
 
     final albums = <Album>[];
@@ -1126,7 +1250,58 @@ class SpotifyPathfinderClient {
     addReleasesFromGroup('singles', 'single');
     addReleasesFromGroup('compilations', 'compilation');
 
-    return (artist: artist, topTracks: topTracks, albums: albums);
+    if (topTracks.any((t) => t.album.isEmpty)) {
+      final nombrePorUri = {for (final a in albums) a.uri: a.name};
+      // Los populares suelen ser discos que no salen en los grupos de arriba.
+      for (final raw
+          in (disc['popularReleasesAlbums'] as Map?)?['items'] as List? ??
+              const []) {
+        if (raw is! Map) continue;
+        final uri = raw['uri']?.toString();
+        final nombre = raw['name']?.toString();
+        if (uri != null && nombre != null && nombre.isNotEmpty) {
+          nombrePorUri.putIfAbsent(uri, () => nombre);
+        }
+      }
+      topTracks = [
+        for (final t in topTracks)
+          t.album.isEmpty && nombrePorUri[albumDeCancion[t.uri]] != null
+              ? t.copyWith(album: nombrePorUri[albumDeCancion[t.uri]])
+              : t,
+      ];
+    }
+
+    final related = union['relatedContent'] as Map? ?? const {};
+    final relacionados = <Artist>[
+      for (final raw
+          in (related['relatedArtists'] as Map?)?['items'] as List? ?? const [])
+        if (raw is Map)
+          ?_parseArtist(raw.cast<String, dynamic>()),
+    ];
+    final apareceEn = <Album>[];
+    final vistosAparece = <String>{};
+    for (final grupo
+        in (related['appearsOn'] as Map?)?['items'] as List? ?? const []) {
+      if (grupo is! Map) continue;
+      for (final rel in (grupo['releases'] as Map?)?['items'] as List? ?? const []) {
+        if (rel is! Map) continue;
+        final al = _parseAlbum(
+          rel.cast<String, dynamic>(),
+          fallbackGroup: 'appears_on',
+        );
+        if (al != null && vistosAparece.add(al.id)) {
+          apareceEn.add(al.conGrupo('appears_on'));
+        }
+      }
+    }
+
+    return (
+      artist: artist,
+      topTracks: topTracks,
+      albums: albums,
+      relacionados: relacionados,
+      apareceEn: apareceEn,
+    );
   }
 
   /// Obtiene secciones de la portada Inicio (`home`) y las descompone en pistas,
@@ -1386,34 +1561,276 @@ class SpotifyPathfinderClient {
 
   Future<void> removeFromPlaylist(String playlistId, List<String> uris) async {
     if (uris.isEmpty) return;
-    // Busca los uids reales de los items en la playlist antes de mutar.
-    final data = await query('fetchPlaylist', {
-      'uri': 'spotify:playlist:$playlistId',
-      'offset': 0,
-      'limit': 250,
-      'enableWatchFeedEntrypoint': false,
-    });
-    final rawItems =
-        ((data['playlistV2'] as Map?)?['content'] as Map?)?['items']
-            as List<dynamic>? ??
-        const [];
-    final targets = uris.toSet();
+    // Busca los uids reales de los items antes de mutar. Se recorre la lista
+    // por páginas hasta encontrar todos los URIs: antes solo se miraban los
+    // primeros 250 y en listas mayores no se borraba nada.
+    const pagina = 250;
+    final pendientes = uris.toSet();
     final uids = <String>[];
-    for (final raw in rawItems) {
-      if (raw is! Map) continue;
-      final uid = raw['uid']?.toString() ?? '';
-      if (uid.isEmpty) continue;
-      final itemV2 = raw['itemV2'] as Map?;
-      final tUri =
-          ((itemV2?['data'] as Map?)?['uri'] ?? itemV2?['_uri'])?.toString() ??
-          '';
-      if (targets.contains(tUri)) uids.add(uid);
+    var offset = 0;
+    while (pendientes.isNotEmpty) {
+      final data = await query('fetchPlaylist', {
+        'uri': 'spotify:playlist:$playlistId',
+        'offset': offset,
+        'limit': pagina,
+        'enableWatchFeedEntrypoint': false,
+      });
+      final content = (data['playlistV2'] as Map?)?['content'] as Map?;
+      final rawItems = content?['items'] as List<dynamic>? ?? const [];
+      for (final raw in rawItems) {
+        if (raw is! Map) continue;
+        final uid = raw['uid']?.toString() ?? '';
+        if (uid.isEmpty) continue;
+        final itemV2 = raw['itemV2'] as Map?;
+        final tUri =
+            ((itemV2?['data'] as Map?)?['uri'] ?? itemV2?['_uri'])
+                ?.toString() ??
+            '';
+        // Se borra cada URI solo en su primera aparición: al sacarlo de los
+        // pendientes, las repeticiones posteriores se ignoran.
+        if (pendientes.remove(tUri)) uids.add(uid);
+      }
+      offset += rawItems.length;
+      final total = (content?['totalCount'] as num?)?.toInt();
+      final fin = rawItems.isEmpty ||
+          (total != null ? offset >= total : rawItems.length < pagina);
+      if (fin) break;
     }
-    if (uids.isEmpty) return;
+    if (uids.isEmpty) {
+      throw SpotifyPathfinderException(
+        404,
+        'No se encontraron esas canciones en la playlist.',
+      );
+    }
     await query('removeFromPlaylist', {
       'playlistUri': 'spotify:playlist:$playlistId',
       'uids': uids,
     });
+  }
+
+  /// Metadatos de una pista (`getTrack`): sirve sin Web API de Spotify y trae
+  /// el álbum al que pertenece. Devuelve `null` si Spotify no la conoce.
+  Future<({Track track, String? albumUri})?> trackDetails(String id) async {
+    final limpio = id.startsWith('spotify:track:') ? id.substring(14) : id;
+    if (limpio.isEmpty) return null;
+    final data = await query('getTrack', {
+      'uri': 'spotify:track:$limpio',
+    }, allowAnonymousFallback: true);
+    final node = data['trackUnion'];
+    if (node is! Map) return null;
+    final map = node.cast<String, dynamic>();
+    final track = _parseTrack(map, fallbackUri: 'spotify:track:$limpio');
+    if (track == null) return null;
+    final albumUri = (map['albumOfTrack'] as Map?)?['uri']?.toString();
+    return (
+      track: track,
+      albumUri: albumUri != null && albumUri.startsWith('spotify:album:')
+          ? albumUri
+          : null,
+    );
+  }
+
+  // ── Escritura de playlists vía spclient (mismo protocolo que open.spotify.com) ──
+
+  static const _hostSpclient = 'spclient.wg.spotify.com';
+
+  /// POST JSON a `spclient.wg.spotify.com/playlist/v2/...` con las mismas
+  /// credenciales web que Pathfinder (token de usuario + client-token).
+  Future<Map<String, dynamic>> _spclientPost(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    var userToken = await getUserWebToken(forceRefresh: false);
+    if (userToken == null || userToken.isEmpty) {
+      throw SpotifyPathfinderException(
+        403,
+        'Se requiere sesion web de Spotify para editar playlists.',
+        requiereLoginWeb: true,
+      );
+    }
+    var clientToken = await _ensureClientToken();
+    var reintentoAuth = false;
+    var reintentoClientToken = false;
+    while (true) {
+      final res = await client
+          .post(
+            Uri.https(_hostSpclient, path),
+            headers: {
+              'Authorization': 'Bearer $userToken',
+              'app-platform': 'WebPlayer',
+              'spotify-app-version': _effectiveClientVersion,
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'User-Agent': SpotifyWebMetadata.webUserAgent,
+              if (clientToken != null && clientToken.isNotEmpty)
+                'client-token': clientToken,
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && !reintentoAuth) {
+        reintentoAuth = true;
+        final nuevo = await getUserWebToken(forceRefresh: true);
+        if (nuevo != null && nuevo.isNotEmpty) {
+          userToken = nuevo;
+          continue;
+        }
+      }
+      if ((res.statusCode == 401 || res.statusCode == 403) &&
+          !reintentoClientToken) {
+        reintentoClientToken = true;
+        final nuevo = await _ensureClientToken(forceRefresh: true);
+        if (nuevo != null && nuevo.isNotEmpty) {
+          clientToken = nuevo;
+          continue;
+        }
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw SpotifyPathfinderException(
+          res.statusCode,
+          res.body.isNotEmpty ? res.body : 'HTTP ${res.statusCode}',
+          requiereLoginWeb: res.statusCode == 401 || res.statusCode == 403,
+        );
+      }
+      if (res.body.trim().isEmpty) return const {};
+      final decoded = jsonDecode(res.body);
+      return decoded is Map ? decoded.cast<String, dynamic>() : const {};
+    }
+  }
+
+  static Map<String, dynamic> _cambiosRootlist(Map<String, dynamic> op) => {
+    'deltas': [
+      {
+        'ops': [op],
+        'info': {
+          'source': {'client': 'WEBPLAYER'},
+        },
+      },
+    ],
+    'wantResultingRevisions': false,
+    'wantSyncResult': false,
+    'nonces': const <Object>[],
+  };
+
+  Future<void> _rootlistAnadir(String username, String uri) async {
+    await _spclientPost(
+      '/playlist/v2/user/${Uri.encodeComponent(username)}/rootlist/changes',
+      _cambiosRootlist({
+        'kind': 'ADD',
+        'add': {
+          'addFirst': true,
+          'items': [
+            {
+              'uri': uri,
+              'attributes': {
+                'timestamp': '${DateTime.now().millisecondsSinceEpoch}',
+                'formatAttributes': const <Object>[],
+                'availableSignals': const <Object>[],
+              },
+            },
+          ],
+        },
+      }),
+    );
+  }
+
+  Future<void> _rootlistQuitar(String username, String uri) async {
+    await _spclientPost(
+      '/playlist/v2/user/${Uri.encodeComponent(username)}/rootlist/changes',
+      _cambiosRootlist({
+        'kind': 'REM',
+        'rem': {
+          'itemsAsKey': true,
+          'items': [
+            {'uri': uri},
+          ],
+        },
+      }),
+    );
+  }
+
+  /// Crea una playlist propia y la añade a la biblioteca (rootlist).
+  Future<Playlist> createPlaylist(
+    String name, {
+    required String username,
+    String ownerName = '',
+  }) async {
+    final res = await _spclientPost('/playlist/v2/playlist', {
+      'ops': [
+        {
+          'kind': 'UPDATE_LIST_ATTRIBUTES',
+          'updateListAttributes': {
+            'newAttributes': {
+              'values': {
+                'name': name,
+                'formatAttributes': const <Object>[],
+                'pictureSize': const <Object>[],
+              },
+              'noValue': const <Object>[],
+            },
+          },
+        },
+      ],
+      'info': {
+        'source': {'client': 'WEBPLAYER'},
+      },
+    });
+    final uri = res['uri']?.toString() ?? '';
+    if (uri.isEmpty) {
+      throw SpotifyPathfinderException(502, 'Spotify no devolvio la playlist creada.');
+    }
+    // Si falla el alta en la biblioteca se reintenta una vez: la playlist ya
+    // existe y, sin entrada en la rootlist, quedaría huérfana. Spotify no
+    // ofrece otro borrado que quitarla de la rootlist (no hay nada que quitar).
+    try {
+      await _rootlistAnadir(username, uri);
+    } catch (_) {
+      await _rootlistAnadir(username, uri);
+    }
+    return Playlist(
+      id: idDeSpotify(uri),
+      uri: uri,
+      name: name,
+      owner: ownerName.isNotEmpty ? ownerName : username,
+      ownerId: username,
+      art: null,
+      trackCount: 0,
+    );
+  }
+
+  Future<void> followPlaylist(String id, {required String username}) =>
+      _rootlistAnadir(username, 'spotify:playlist:$id');
+
+  Future<void> unfollowPlaylist(String id, {required String username}) =>
+      _rootlistQuitar(username, 'spotify:playlist:$id');
+
+  /// `fetchPlaylist` ya informa si la cuenta sigue la lista (`following`).
+  Future<bool> isFollowingPlaylist(String id) async {
+    final data = await query('fetchPlaylist', {
+      'uri': 'spotify:playlist:$id',
+      'offset': 0,
+      'limit': 1,
+      'enableWatchFeedEntrypoint': false,
+    }, allowAnonymousFallback: true);
+    return (data['playlistV2'] as Map?)?['following'] == true;
+  }
+
+  /// Ficha del pódcast (`queryShowMetadataV2`): la búsqueda no trae descripción.
+  Future<Podcast?> podcastMetadata(String showId) async {
+    final data = await query('queryShowMetadataV2', {
+      'uri': 'spotify:show:$showId',
+    }, allowAnonymousFallback: true);
+    final node = data['podcastUnionV2'];
+    if (node is! Map || node['__typename'] != 'Podcast') return null;
+    final map = node.cast<String, dynamic>();
+    final sources = (map['coverArt'] as Map?)?['sources'] as List<dynamic>?;
+    return Podcast(
+      id: showId,
+      name: map['name']?.toString() ?? '',
+      publisher: (map['publisher'] as Map?)?['name']?.toString() ?? '',
+      description: map['description']?.toString() ?? '',
+      art: _pickSource(sources, small: false),
+    );
   }
 
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
@@ -1531,9 +1948,15 @@ class SpotifyPathfinderClient {
 
   static List<ArtistaDePista> _parseTrackArtists(Map<String, dynamic> map) {
     final container = map['artists'] ?? map['firstArtist'];
-    final items = container is Map
+    var items = container is Map
         ? container['items'] as List<dynamic>?
         : container as List<dynamic>?;
+    if (map['artists'] == null && map['otherArtists'] is Map) {
+      final otros = (map['otherArtists'] as Map)['items'];
+      if (otros is List && otros.isNotEmpty) {
+        items = [...?items, ...otros];
+      }
+    }
     final list = <ArtistaDePista>[];
     for (final raw in items ?? const []) {
       if (raw is! Map) continue;
@@ -1686,8 +2109,13 @@ class SpotifyPathfinderClient {
       releaseDate = '${dateNode!['year']}';
     }
 
-    final rawType = (map['type']?.toString() ?? fallbackGroup ?? '')
-        .toLowerCase();
+    // `home` manda `albumType`; el resto de operaciones, `type`.
+    final rawType =
+        (map['type']?.toString() ??
+                map['albumType']?.toString() ??
+                fallbackGroup ??
+                '')
+            .toLowerCase();
     final tracksTotal =
         ((map['tracksV2'] as Map?)?['totalCount'] as num?)?.toInt() ??
         ((map['tracks'] as Map?)?['totalCount'] as num?)?.toInt() ??
@@ -1730,6 +2158,10 @@ class SpotifyPathfinderClient {
             as List<dynamic>?;
     final followers =
         ((map['stats'] as Map?)?['followers'] as num?)?.toInt() ?? 0;
+    final oyentes =
+        ((map['stats'] as Map?)?['monthlyListeners'] as num?)?.toInt() ?? 0;
+    final bio = ((map['profile'] as Map?)?['biography'] as Map?)?['text']
+        ?.toString();
 
     return Artist(
       id: id,
@@ -1739,6 +2171,19 @@ class SpotifyPathfinderClient {
           _pickSource(sources, small: false),
       artGrande: _pickSource(sources, small: false),
       followers: followers,
+      oyentesMensuales: oyentes,
+      biografia: bio == null || bio.trim().isEmpty ? null : _limpiarBio(bio),
     );
   }
+
+  /// La biografía llega con HTML ligero (`<b>`, `<a>`, `<br>`) y párrafos
+  /// separados por varias líneas en blanco.
+  static String _limpiarBio(String bio) => bio
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
 }

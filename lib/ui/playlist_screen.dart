@@ -26,6 +26,7 @@ class PlaylistScreen extends StatefulWidget {
     required this.likes,
     required this.followed,
     this.onCambioSeguimiento,
+    this.onTotalConocido,
     this.onAbrirArtista,
     this.onAbrirAlbumDePista,
   });
@@ -37,6 +38,9 @@ class PlaylistScreen extends StatefulWidget {
   final LikedStore likes;
   final FollowedPlaylistsStore followed;
   final void Function(Playlist, bool)? onCambioSeguimiento;
+
+  /// Avisa del total real de pistas cuando la lista no lo traía (Free web).
+  final void Function(Playlist, int)? onTotalConocido;
   final void Function(Artist)? onAbrirArtista;
   final void Function(Track)? onAbrirAlbumDePista;
 
@@ -57,8 +61,20 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   String? _error;
 
   int _offset = 0;
+  int? _total;
 
   bool _viaSidecar = false;
+
+  /// "Dueño · N canciones"; omite el número mientras no se conozca.
+  String _detalleConteo({String extra = ''}) {
+    final n = _total ?? (widget.playlist.trackCount > 0 ? widget.playlist.trackCount : null);
+    final conteo = n == null ? null : (n == 1 ? '1 canción' : '$n canciones');
+    final partes = [
+      if (widget.playlist.owner.isNotEmpty) widget.playlist.owner,
+      ?conteo,
+    ];
+    return '${partes.join(' · ')}$extra';
+  }
 
   @override
   void initState() {
@@ -97,6 +113,13 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         _offset += page.rawCount;
         _hasMore = page.hasMore;
         _error = null;
+        final total = page.total;
+        if (total != null && total != _total) {
+          _total = total;
+          if (total != widget.playlist.trackCount) {
+            widget.onTotalConocido?.call(widget.playlist, total);
+          }
+        }
       });
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -271,9 +294,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   portada: widget.playlist.art,
                   etiquetaTipo: 'Playlist',
                   titulo: Text(widget.playlist.name),
-                  detalle: T(
-                    '${widget.playlist.owner} · ${widget.playlist.trackCount} canciones',
-                  ),
+                  detalle: T(_detalleConteo()),
                   mostrarBarraAcciones: false,
                 ),
               ),
@@ -387,9 +408,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           CabeceraColeccion(
             portada: widget.playlist.art,
             titulo: Text(widget.playlist.name),
-            detalle: T(
-              '${widget.playlist.owner} · ${widget.playlist.trackCount} canciones',
-            ),
+            detalle: T(_detalleConteo()),
             onPlay: () => widget.player.playContext(widget.playlist.uri),
             acciones: [seguir],
           ),
@@ -414,8 +433,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       ),
                       const SizedBox(height: 4),
                       T(
-                        '${widget.playlist.owner} · ${widget.playlist.trackCount} canciones'
-                        '${_viaSidecar ? " · leída vía librespot" : ""}',
+                        _detalleConteo(
+                          extra: _viaSidecar ? ' · leída vía librespot' : '',
+                        ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),

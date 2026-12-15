@@ -3,10 +3,18 @@ import 'models.dart';
 /// Cache ligero y acotado de metadatos de pistas vistas en la sesion para
 /// evitar llamadas redundantes a `GET /v1/tracks` en cuentas Free o sin cuota.
 class TrackCatalog {
-  TrackCatalog({this._maxEntries = 500});
+  TrackCatalog({this._maxEntries = 5000});
 
   final int _maxEntries;
   final Map<String, Track> _porUri = <String, Track>{};
+
+  /// Nombre de la pista de relleno que se fabrica cuando no hay metadatos.
+  static const String nombreMarcador = 'Canción';
+
+  /// `true` si [t] es un relleno sin metadatos reales (no hay que buscarlo en
+  /// YouTube Music: se encontraría una pista cualquiera llamada "Canción").
+  static bool esMarcador(Track t) =>
+      t.name == nombreMarcador && t.artists.isEmpty && t.durationMs == 0;
 
   int get length => _porUri.length;
 
@@ -19,6 +27,8 @@ class TrackCatalog {
     if (_porUri.length >= _maxEntries && !_porUri.containsKey(uri)) {
       _porUri.remove(_porUri.keys.first);
     }
+    // Reinsertar mueve la entrada al final: se expulsa la menos usada.
+    _porUri.remove(uri);
     _porUri[uri] = track.uri.isNotEmpty ? track : track.copyWith(uri: uri);
   }
 
@@ -30,7 +40,11 @@ class TrackCatalog {
 
   Track? buscarPorUri(String uri) {
     final directo = _porUri[uri];
-    if (directo != null) return directo;
+    if (directo != null) {
+      _porUri.remove(uri);
+      _porUri[uri] = directo;
+      return directo;
+    }
     if (!uri.startsWith('spotify:')) {
       return _porUri['spotify:track:$uri'];
     }
@@ -73,7 +87,7 @@ class TrackCatalog {
           Track(
             id: id,
             uri: uri,
-            name: 'Canción',
+            name: nombreMarcador,
             artists: '',
             album: '',
             artSmall: null,

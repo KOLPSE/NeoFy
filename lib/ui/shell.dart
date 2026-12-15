@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -183,6 +183,7 @@ class _AppShellState extends State<AppShell> {
 
   final List<Album> _albumesBiblioteca = [];
   bool _cargandoAlbumes = false;
+  String? _errorAlbumes;
   bool _albumesCargados = false;
   String _filtroBiblioteca = 'todos';
   bool _busquedaBibliotecaAbierta = false;
@@ -229,6 +230,7 @@ class _AppShellState extends State<AppShell> {
   Future<void> _cargarAlbumesBiblioteca() async {
     if (_cargandoAlbumes) return;
     _cargandoAlbumes = true;
+    _errorAlbumes = null;
     if (mounted) setState(() {});
     try {
       final pagina = await widget.api.myAlbums(limit: 50);
@@ -239,8 +241,9 @@ class _AppShellState extends State<AppShell> {
           ..addAll(pagina.items);
         _albumesCargados = true;
       });
-    } catch (_) {
-      // Silencio intencionado si el token o mock aún no expone álbumes.
+    } catch (e) {
+      // Se guarda para ofrecer «Conectar sesión web» si fue un 403 (Free).
+      _errorAlbumes = '$e';
     } finally {
       _cargandoAlbumes = false;
       if (mounted) setState(() {});
@@ -816,6 +819,7 @@ class _AppShellState extends State<AppShell> {
                                     artistasPuedeLeer: widget.favoritos.canRead,
                                     artistasCargando: widget.favoritos.cargando,
                                     artistasError: widget.favoritos.error,
+                                    errorAlbumes: _errorAlbumes,
                                     onReautorizarArtistas: widget.onReauth,
                                     onReintentarArtistas: () => unawaited(
                                       widget.favoritos.cargar(forzar: true),
@@ -1210,6 +1214,17 @@ class _AppShellState extends State<AppShell> {
     if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(windowManager.setFullScreen(nuevo).catchError((_) {}));
     }
+  }
+
+  /// Spotify web no manda el total de pistas en la biblioteca: se completa
+  /// al abrir la lista y se refleja en la barra lateral.
+  void _alConocerTotalPlaylist(Playlist playlist, int total) {
+    if (!mounted) return;
+    setState(() {
+      final idx = _playlists.indexWhere((p) => p.id == playlist.id);
+      if (idx >= 0) _playlists[idx] = _playlists[idx].conTotal(total);
+      if (_selected?.id == playlist.id) _selected = _selected!.conTotal(total);
+    });
   }
 
   Future<void> _soltarPistaEnPlaylist(Track pista, Playlist playlist) async {
@@ -1770,7 +1785,10 @@ class _AppShellState extends State<AppShell> {
                     onReiniciar: widget.onReiniciarAudio,
                   ),
                 if (datos.puedeReproducir) ...[
-                  ConfiguracionDeTransiciones(settings: widget.settings),
+                  ConfiguracionDeTransiciones(
+                    settings: widget.settings,
+                    admiteAutomix: datos.isPremium,
+                  ),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                 ],
               ],
@@ -1871,6 +1889,7 @@ class _AppShellState extends State<AppShell> {
           likes: widget.likes,
           followed: widget.followed,
           onCambioSeguimiento: _alCambiarSeguimiento,
+          onTotalConocido: _alConocerTotalPlaylist,
           onAbrirArtista: _abrirArtista,
           onAbrirAlbumDePista: _abrirAlbumDePista,
         );
@@ -2363,6 +2382,7 @@ class _Sidebar extends StatelessWidget {
     required this.artistasPuedeLeer,
     required this.artistasCargando,
     required this.artistasError,
+    required this.errorAlbumes,
     required this.onReautorizarArtistas,
     required this.onReintentarArtistas,
     required this.artistasExpanded,
@@ -2424,9 +2444,7 @@ class _Sidebar extends StatelessWidget {
 
   bool get _esErrorWeb403 {
     if (webCatalogRequired) return true;
-    final err = error;
-    if (err == null || err.isEmpty) return false;
-    return err.contains('403') || err.toLowerCase().contains('forbidden');
+    return _esError403(error);
   }
   final _View view;
   final Playlist? selected;
@@ -2435,6 +2453,7 @@ class _Sidebar extends StatelessWidget {
   final bool artistasPuedeLeer;
   final bool artistasCargando;
   final String? artistasError;
+  final String? errorAlbumes;
   final Future<void> Function() onReautorizarArtistas;
   final VoidCallback onReintentarArtistas;
   final bool artistasExpanded;
@@ -2662,7 +2681,10 @@ class _Sidebar extends StatelessWidget {
         ],
         audio: [
           if (player.puedeReproducir) ...[
-            ConfiguracionDeTransiciones(settings: settings),
+            ConfiguracionDeTransiciones(
+              settings: settings,
+              admiteAutomix: player.isPremium,
+            ),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
           ],
         ],
@@ -2978,47 +3000,15 @@ class _Sidebar extends StatelessWidget {
             ],
           ),
         ),
-        if (_esErrorWeb403 &&
-            onConectarWebCatalogo != null &&
-            playlists.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colores.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    T(
-                      'Conecta la sesión web para tu biblioteca Free',
-                      style: tema.textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 6),
-                    FilledButton.tonalIcon(
-                      onPressed: conectandoWeb
-                          ? null
-                          : () => unawaited(onConectarWebCatalogo!()),
-                      icon: conectandoWeb
-                          ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.login, size: 15),
-                      label: T(
-                        conectandoWeb
-                            ? 'Conectando…'
-                            : 'Conectar sesión web',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+        if (onConectarWebCatalogo != null &&
+            ((_esErrorWeb403 && playlists.isEmpty) ||
+                (filtroBiblioteca == 'albumes' &&
+                    _esError403(errorAlbumes)) ||
+                (filtroBiblioteca == 'artistas' &&
+                    _esError403(artistasError))))
+          _TarjetaConectarWeb(
+            conectando: conectandoWeb,
+            onConectar: () => unawaited(onConectarWebCatalogo!()),
           )
         else if (error != null &&
             playlists.isEmpty &&
@@ -3685,11 +3675,13 @@ class _Sidebar extends StatelessWidget {
               recorteDirecto: EstiloNeoFy.de(context).usaInterfazNocturna,
               contenidoAbierto: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: tope),
-                child: _ListaArtistasFavoritos(
+                child: ListaArtistasFavoritos(
                   artistas: artistasFavoritos,
                   puedeLeer: artistasPuedeLeer,
                   cargando: artistasCargando,
                   error: artistasError,
+                  onConectarWeb: onConectarWebCatalogo,
+                  conectandoWeb: conectandoWeb,
                   seleccionado: artistaSeleccionado,
                   onSelect: onSelectArtista,
                   onReautorizar: onReautorizarArtistas,
@@ -4078,8 +4070,67 @@ class _EntradaPlaylist extends _EntradaSidebar {
   final bool indentada;
 }
 
-class _ListaArtistasFavoritos extends StatefulWidget {
-  const _ListaArtistasFavoritos({
+/// `true` si el texto de un error indica que Spotify negó el acceso (403).
+bool _esError403(String? err) {
+  if (err == null || err.isEmpty) return false;
+  return err.contains('403') || err.toLowerCase().contains('forbidden');
+}
+
+/// Aviso con el botón «Conectar sesión web» para las secciones de la
+/// biblioteca que en Spotify Free solo se leen con la sesión web.
+class _TarjetaConectarWeb extends StatelessWidget {
+  const _TarjetaConectarWeb({
+    required this.conectando,
+    required this.onConectar,
+    this.margen = const EdgeInsets.fromLTRB(10, 4, 10, 6),
+  });
+
+  final bool conectando;
+  final VoidCallback onConectar;
+  final EdgeInsets margen;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    return Padding(
+      padding: margen,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: tema.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              T(
+                'Conecta la sesión web para tu biblioteca Free',
+                style: tema.textTheme.labelMedium,
+              ),
+              const SizedBox(height: 6),
+              FilledButton.tonalIcon(
+                onPressed: conectando ? null : onConectar,
+                icon: conectando
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.login, size: 15),
+                label: T(conectando ? 'Conectando…' : 'Conectar sesión web'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+@visibleForTesting
+class ListaArtistasFavoritos extends StatefulWidget {
+  const ListaArtistasFavoritos({
     required this.artistas,
     required this.puedeLeer,
     required this.cargando,
@@ -4088,23 +4139,27 @@ class _ListaArtistasFavoritos extends StatefulWidget {
     required this.onSelect,
     required this.onReautorizar,
     required this.onReintentar,
+    this.onConectarWeb,
+    this.conectandoWeb = false,
   });
 
   final List<Artist> artistas;
   final bool puedeLeer;
   final bool cargando;
   final String? error;
+  final Future<void> Function()? onConectarWeb;
+  final bool conectandoWeb;
   final Artist? seleccionado;
   final void Function(Artist) onSelect;
   final Future<void> Function() onReautorizar;
   final VoidCallback onReintentar;
 
   @override
-  State<_ListaArtistasFavoritos> createState() =>
+  State<ListaArtistasFavoritos> createState() =>
       _ListaArtistasFavoritosState();
 }
 
-class _ListaArtistasFavoritosState extends State<_ListaArtistasFavoritos> {
+class _ListaArtistasFavoritosState extends State<ListaArtistasFavoritos> {
   final Set<String> _yaVistos = {};
   var _primeraPasada = true;
 
@@ -4118,7 +4173,7 @@ class _ListaArtistasFavoritosState extends State<_ListaArtistasFavoritos> {
   }
 
   @override
-  void didUpdateWidget(covariant _ListaArtistasFavoritos old) {
+  void didUpdateWidget(covariant ListaArtistasFavoritos old) {
     super.didUpdateWidget(old);
     final vivos = {for (final a in widget.artistas) a.id};
     _yaVistos.removeWhere((id) => !vivos.contains(id));
@@ -4157,6 +4212,18 @@ class _ListaArtistasFavoritosState extends State<_ListaArtistasFavoritos> {
       return const Padding(
         padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: LinearProgressIndicator(minHeight: 2),
+      );
+    }
+    if (widget.error != null &&
+        widget.artistas.isEmpty &&
+        widget.onConectarWeb != null &&
+        _esError403(widget.error)) {
+      return SingleChildScrollView(
+        child: _TarjetaConectarWeb(
+          conectando: widget.conectandoWeb,
+          onConectar: () => unawaited(widget.onConectarWeb!()),
+          margen: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        ),
       );
     }
     if (widget.error != null && widget.artistas.isEmpty) {
@@ -4681,9 +4748,10 @@ class _PlaylistTileState extends State<_PlaylistTile> {
               ],
               Expanded(
                 child: T(
-                  widget.playlist.trackCount == 1
-                      ? '1 canción'
-                      : '${widget.playlist.trackCount} canciones',
+                  widget.playlist.etiquetaConteo ??
+                      (widget.playlist.owner.isNotEmpty
+                          ? widget.playlist.owner
+                          : 'Playlist'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/settings.dart';
+import 'package:neofy/ui/controles_neofy.dart';
 import 'package:neofy/ui/transiciones_ajustes.dart';
 
 class _ConfigEnMemoria extends AppConfig {
@@ -25,19 +26,19 @@ void main() {
         ),
       );
 
-      Finder selector() => find.byType(DropdownButton<ModoTransicion>);
-      tester.widget<DropdownButton<ModoTransicion>>(selector()).onChanged!(
-        ModoTransicion.crossfade,
-      );
-      await tester.pumpAndSettle();
+      Future<void> elegir(String etiqueta) async {
+        await tester.tap(find.byType(SelectorNeoFy<ModoTransicion>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(MenuItemButton, etiqueta));
+        await tester.pumpAndSettle();
+      }
+
+      await elegir('Crossfade');
       tester.widget<Slider>(find.byType(Slider)).onChanged!(12);
       await tester.pumpAndSettle();
       expect(find.text('12 s'), findsOneWidget);
 
-      tester.widget<DropdownButton<ModoTransicion>>(selector()).onChanged!(
-        ModoTransicion.automix,
-      );
-      await tester.pumpAndSettle();
+      await elegir('AutoMix');
       expect(cambios, [
         (ModoTransicion.crossfade, 5),
         (ModoTransicion.crossfade, 12),

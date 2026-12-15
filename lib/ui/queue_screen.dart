@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/spotify_api.dart';
 import '../core/temas.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -313,16 +314,15 @@ class _QueueScreenState extends State<QueueScreen> {
         if (widget.home != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              selected: {_verRecientes},
-              onSelectionChanged: (seleccion) {
-                setState(() => _verRecientes = seleccion.single);
+            child: SegmentadoNeoFy<bool>(
+              seleccion: _verRecientes,
+              onChanged: (recientes) {
+                setState(() => _verRecientes = recientes);
                 if (_verRecientes) unawaited(widget.home!.cargar());
               },
-              segments: const [
-                ButtonSegment(value: false, label: T('A continuación')),
-                ButtonSegment(value: true, label: T('Recientes')),
+              segmentos: const [
+                SegmentoNeoFy(valor: false, etiqueta: 'A continuación'),
+                SegmentoNeoFy(valor: true, etiqueta: 'Recientes'),
               ],
             ),
           ),

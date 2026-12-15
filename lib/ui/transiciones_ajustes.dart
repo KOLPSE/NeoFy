@@ -2,12 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../core/app_config.dart';
 import '../core/settings.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 class ConfiguracionDeTransiciones extends StatelessWidget {
-  const ConfiguracionDeTransiciones({super.key, required this.settings});
+  const ConfiguracionDeTransiciones({
+    super.key,
+    required this.settings,
+    this.admiteAutomix = true,
+  });
 
   final Settings settings;
+
+  /// AutoMix lo aplica `librespot` (Premium). En Free el respaldo solo sabe
+  /// hacer Crossfade, así que no se ofrece.
+  final bool admiteAutomix;
 
   Future<void> _guardar(
     BuildContext context,
@@ -30,7 +39,12 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
     return ListenableBuilder(
       listenable: settings,
       builder: (context, _) {
-        final modo = settings.modoTransicion;
+        // Un AutoMix guardado de una sesión Premium se muestra y se aplica
+        // como Crossfade cuando no está disponible.
+        final modo =
+            !admiteAutomix && settings.modoTransicion == ModoTransicion.automix
+            ? ModoTransicion.crossfade
+            : settings.modoTransicion;
         final segundos = settings.crossfadeSegundos;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -42,25 +56,25 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
               subtitle: const T(
                 'Se aplican al reproducir en el dispositivo NeoFy.',
               ),
-              trailing: DropdownButton<ModoTransicion>(
-                value: modo,
-                items: const [
-                  DropdownMenuItem(
-                    value: ModoTransicion.desactivado,
-                    child: T('Desactivado'),
+              trailing: SelectorNeoFy<ModoTransicion>(
+                valor: modo,
+                etiquetaSemantica: 'Transiciones entre canciones',
+                opciones: [
+                  const OpcionSelector(
+                    valor: ModoTransicion.desactivado,
+                    etiqueta: 'Desactivado',
                   ),
-                  DropdownMenuItem(
-                    value: ModoTransicion.crossfade,
-                    child: T('Crossfade'),
+                  const OpcionSelector(
+                    valor: ModoTransicion.crossfade,
+                    etiqueta: 'Crossfade',
                   ),
-                  DropdownMenuItem(
-                    value: ModoTransicion.automix,
-                    child: T('AutoMix'),
-                  ),
+                  if (admiteAutomix)
+                    const OpcionSelector(
+                      valor: ModoTransicion.automix,
+                      etiqueta: 'AutoMix',
+                    ),
                 ],
-                onChanged: (valor) {
-                  if (valor != null) _guardar(context, valor, segundos);
-                },
+                onChanged: (valor) => _guardar(context, valor, segundos),
               ),
             ),
             if (modo == ModoTransicion.automix)
@@ -70,25 +84,15 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
               ),
             if (modo != ModoTransicion.desactivado) ...[
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: T(
-                      modo == ModoTransicion.automix
-                          ? 'Duración de respaldo'
-                          : 'Duración de Crossfade',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ),
-                  Text('$segundos s', style: theme.textTheme.labelMedium),
-                ],
-              ),
-              Slider(
-                value: segundos.toDouble(),
+              DeslizadorNeoFy(
+                etiqueta: modo == ModoTransicion.automix
+                    ? 'Duración de respaldo'
+                    : 'Duración de Crossfade',
+                textoValor: '$segundos s',
+                valor: segundos.toDouble(),
                 min: kCrossfadeMinSegundos.toDouble(),
                 max: kCrossfadeMaxSegundos.toDouble(),
-                divisions: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
-                label: '$segundos s',
+                divisiones: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
                 onChanged: (valor) => _guardar(context, modo, valor.round()),
               ),
             ],

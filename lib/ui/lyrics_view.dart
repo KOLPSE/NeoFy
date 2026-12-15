@@ -14,6 +14,7 @@ import '../core/sincronizacion_voz.dart';
 import 'art_image.dart';
 import 'letra_sincronizada.dart';
 import 'now_playing_bar.dart' show formatMs;
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 class LyricsView extends StatefulWidget {
@@ -587,13 +588,12 @@ class _LyricsViewState extends State<LyricsView>
                     : () => _previsualizarDesfase(_desfaseMs - 100),
               ),
               Expanded(
-                child: Slider(
-                  value: _desfaseMs.toDouble(),
+                child: DeslizadorNeoFy(
+                  valor: _desfaseMs.toDouble(),
                   min: -kLimiteDesfaseLetraMs.toDouble(),
                   max: kLimiteDesfaseLetraMs.toDouble(),
-                  divisions: 2 * kLimiteDesfaseLetraMs ~/ 100,
-                  label: '$signo$_desfaseMs ms',
-                  semanticFormatterCallback: (ms) => ms > 0
+                  divisiones: 2 * kLimiteDesfaseLetraMs ~/ 100,
+                  formatoSemantico: (ms) => ms > 0
                       ? 'Adelantar ${ms.round()} milisegundos'
                       : ms < 0
                       ? 'Retrasar ${ms.abs().round()} milisegundos'
@@ -627,33 +627,28 @@ class _LyricsViewState extends State<LyricsView>
                 children: [
                   T('Resaltado', style: theme.textTheme.bodyMedium),
                   const SizedBox(width: 10),
-                  SegmentedButton<ModoVisualizacionLetra>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(
-                        value: ModoVisualizacionLetra.letras,
-                        label: T('Por letras'),
+                  SegmentadoNeoFy<ModoVisualizacionLetra>(
+                    expandir: false,
+                    segmentos: const [
+                      SegmentoNeoFy(
+                        valor: ModoVisualizacionLetra.letras,
+                        etiqueta: 'Por letras',
                       ),
-                      ButtonSegment(
-                        value: ModoVisualizacionLetra.palabras,
-                        label: T('Por palabras'),
+                      SegmentoNeoFy(
+                        valor: ModoVisualizacionLetra.palabras,
+                        etiqueta: 'Por palabras',
                       ),
                     ],
-                    selected: {_modoLetra},
-                    onSelectionChanged: (sel) => _cambiarModoLetra(sel.first),
+                    seleccion: _modoLetra,
+                    onChanged: _cambiarModoLetra,
                   ),
                 ],
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Switch(
-                    value: _sincVoz,
-                    onChanged: _cambiarSincronizacionVoz,
-                  ),
-                  const SizedBox(width: 6),
-                  const T('Sincronizar con voz'),
-                ],
+              FilaInterruptorNeoFy(
+                compacto: true,
+                valor: _sincVoz,
+                onChanged: _cambiarSincronizacionVoz,
+                titulo: 'Sincronizar con voz',
               ),
               if (_sincVoz)
                 ValueListenableBuilder<EstadoVoz>(

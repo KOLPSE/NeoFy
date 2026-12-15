@@ -7,6 +7,7 @@ import '../core/resource_monitor.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import '../core/updater.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 Future<void> mostrarAjustes(
@@ -121,33 +122,22 @@ class PanelAjustes extends StatelessWidget {
           builder: (context, _) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: settings.performanceMode,
+              FilaInterruptorNeoFy(
+                valor: settings.performanceMode,
                 onChanged: (v) => unawaited(settings.setPerformanceMode(v)),
-                title: T('Modo rendimiento'),
-                subtitle: T(
-                  'Elimina las portadas por cuadrados de color',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                titulo: 'Modo rendimiento',
+                subtitulo: 'Elimina las portadas por cuadrados de color',
               ),
               if (nocturno)
                 const _TituloDeAjustes('Discord', Icons.chat_bubble_outline)
               else
                 const Divider(height: 12),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: settings.discordRpcEnabled,
+              FilaInterruptorNeoFy(
+                valor: settings.discordRpcEnabled,
                 onChanged: (v) => unawaited(settings.setDiscordRpcEnabled(v)),
-                title: T('Rich Presence'),
-                subtitle: T(
-                  'Muestra en tu perfil de Discord la canción que estás escuchando.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                titulo: 'Rich Presence',
+                subtitulo:
+                    'Muestra en tu perfil de Discord la canción que estás escuchando.',
               ),
               if (settings.discordRpcEnabled) ...[
                 const SizedBox(height: 8),
@@ -230,14 +220,19 @@ class CalidadDeAudio extends StatelessWidget {
       builder: (context, _) => ListTile(
         contentPadding: EdgeInsets.zero,
         title: const T('Calidad de streaming'),
-        trailing: DropdownButton<int>(
-          value: opciones.contains(settings.bitrate) ? settings.bitrate : null,
-          items: [
+        trailing: SelectorNeoFy<int>(
+          valor: opciones.contains(settings.bitrate) ? settings.bitrate : null,
+          etiquetaSemantica: 'Calidad de streaming',
+          opciones: [
             for (final bitrate in opciones)
-              DropdownMenuItem(value: bitrate, child: Text('$bitrate kbit/s')),
+              OpcionSelector(
+                valor: bitrate,
+                etiqueta: '$bitrate kbit/s',
+                traducir: false,
+              ),
           ],
           onChanged: (valor) async {
-            if (valor == null || valor == settings.bitrate) return;
+            if (valor == settings.bitrate) return;
             await settings.setBitrate(valor);
             await onReiniciar();
           },
@@ -502,24 +497,23 @@ class _Actualizaciones extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                SegmentedButton<CanalActualizacion>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment<CanalActualizacion>(
-                      value: CanalActualizacion.estable,
-                      label: T('Estable'),
+                SegmentadoNeoFy<CanalActualizacion>(
+                  segmentos: const [
+                    SegmentoNeoFy(
+                      valor: CanalActualizacion.estable,
+                      etiqueta: 'Estable',
                     ),
-                    ButtonSegment<CanalActualizacion>(
-                      value: CanalActualizacion.preview,
-                      label: Text('Preview'),
+                    SegmentoNeoFy(
+                      valor: CanalActualizacion.preview,
+                      etiqueta: 'Preview',
+                      traducir: false,
                     ),
                   ],
-                  selected: {canal},
-                  onSelectionChanged: updater.ocupado
+                  seleccion: canal,
+                  onChanged: updater.ocupado
                       ? null
-                      : (seleccion) => unawaited(
-                          settings.setCanalActualizacion(seleccion.first),
-                        ),
+                      : (valor) =>
+                            unawaited(settings.setCanalActualizacion(valor)),
                 ),
               ],
             ),

@@ -175,6 +175,14 @@ class _ArtistScreenState extends State<ArtistScreen> {
     });
   }
 
+  /// Seguidores y oyentes mensuales, solo los que se conocen.
+  List<String> get _cifrasArtista => [
+        if (_artista.followers > 0)
+          '${formatearCuenta(_artista.followers)} seguidores',
+        if (_artista.oyentesMensuales > 0)
+          '${formatearCuenta(_artista.oyentesMensuales)} oyentes mensuales',
+      ];
+
   Future<void> _cargarDeLaApi() async {
     try {
       final detalleF = widget.api.artist(widget.artist.id);
@@ -616,18 +624,26 @@ class _ArtistScreenState extends State<ArtistScreen> {
                         letterSpacing: -0.8,
                       ),
                     ),
-                    if (_artista.followers > 0 || generos.isNotEmpty) ...[
+                    if (_cifrasArtista.isNotEmpty || generos.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Row(
                         children: [
-                          if (_artista.followers > 0)
+                          for (var i = 0; i < _cifrasArtista.length; i++) ...[
+                            if (i > 0)
+                              Text(
+                                ' · ',
+                                style: tema.textTheme.bodyMedium?.copyWith(
+                                  color: colores.onSurfaceVariant,
+                                ),
+                              ),
                             T(
-                              '${formatearCuenta(_artista.followers)} seguidores',
+                              _cifrasArtista[i],
                               style: tema.textTheme.bodyMedium?.copyWith(
                                 color: colores.onSurfaceVariant,
                               ),
                             ),
-                          if (_artista.followers > 0 && generos.isNotEmpty)
+                          ],
+                          if (_cifrasArtista.isNotEmpty && generos.isNotEmpty)
                             Text(
                               ' · ',
                               style: tema.textTheme.bodyMedium?.copyWith(
@@ -797,14 +813,15 @@ class _ArtistScreenState extends State<ArtistScreen> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          if (_artista.followers > 0) ...[
+          if (_cifrasArtista.isNotEmpty) ...[
             const SizedBox(height: 6),
-            T(
-              '${formatearCuenta(_artista.followers)} seguidores',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            for (final cifra in _cifrasArtista)
+              T(
+                cifra,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
           if (generos.isNotEmpty) ...[
             const SizedBox(height: 4),

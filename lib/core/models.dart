@@ -574,6 +574,22 @@ class Playlist {
       trackCount: (counts?['total'] as num?)?.toInt() ?? 0,
     );
   }
+
+  Playlist conTotal(int total) => Playlist(
+    id: id,
+    uri: uri,
+    name: name,
+    owner: owner,
+    ownerId: ownerId,
+    art: art,
+    trackCount: total,
+  );
+
+  /// Texto "N canciones" o `null` si el total no se conoce: Spotify web no
+  /// incluye el total en biblioteca/búsqueda, y `0` no es fiable ahí.
+  String? get etiquetaConteo => trackCount <= 0
+      ? null
+      : (trackCount == 1 ? '1 canción' : '$trackCount canciones');
 }
 
 class Artist {
@@ -587,6 +603,9 @@ class Artist {
   final List<String> genres;
   final String? biografia;
 
+  /// Oyentes mensuales (solo los da el catálogo web; 0 si se desconoce).
+  final int oyentesMensuales;
+
   const Artist({
     required this.id,
     required this.uri,
@@ -597,6 +616,7 @@ class Artist {
     this.popularity = 0,
     this.genres = const [],
     this.biografia,
+    this.oyentesMensuales = 0,
   });
 
   Artist copyWith({
@@ -609,6 +629,7 @@ class Artist {
     int? popularity,
     List<String>? genres,
     String? biografia,
+    int? oyentesMensuales,
   }) =>
       Artist(
         id: id ?? this.id,
@@ -620,6 +641,7 @@ class Artist {
         popularity: popularity ?? this.popularity,
         genres: genres ?? this.genres,
         biografia: biografia ?? this.biografia,
+        oyentesMensuales: oyentesMensuales ?? this.oyentesMensuales,
       );
 
   Map<String, dynamic> aLocal() => {
@@ -632,6 +654,7 @@ class Artist {
         'popularity': popularity,
         'genres': genres,
         if (biografia != null && biografia!.isNotEmpty) 'biografia': biografia,
+        if (oyentesMensuales > 0) 'oyentesMensuales': oyentesMensuales,
       };
 
   static Artist? desdeLocal(Map<String, dynamic>? j) {
@@ -653,6 +676,7 @@ class Artist {
           if (g is String && g.isNotEmpty) g,
       ],
       biografia: j['biografia'] as String?,
+      oyentesMensuales: (j['oyentesMensuales'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -705,6 +729,30 @@ class Album {
     this.albumGroup = '',
     this.totalTracks = 0,
   });
+
+  Album conFecha(String? fecha) => Album(
+        id: id,
+        uri: uri,
+        name: name,
+        artists: artists,
+        listaDeArtistas: listaDeArtistas,
+        art: art,
+        releaseDate: fecha,
+        albumGroup: albumGroup,
+        totalTracks: totalTracks,
+      );
+
+  Album conGrupo(String grupo) => Album(
+        id: id,
+        uri: uri,
+        name: name,
+        artists: artists,
+        listaDeArtistas: listaDeArtistas,
+        art: art,
+        releaseDate: releaseDate,
+        albumGroup: grupo,
+        totalTracks: totalTracks,
+      );
 
   ArtistaDePista? get artistaPrincipal =>
       listaDeArtistas.isNotEmpty ? listaDeArtistas.first : null;

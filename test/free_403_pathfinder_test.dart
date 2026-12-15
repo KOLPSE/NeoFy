@@ -521,6 +521,58 @@ void main() {
       expect(me['display_name'], 'Usuario Free');
       expect(pathfinderAttempts, 2);
     });
+
+    test('trata HTTP 412 «Invalid query hash» como hash caducado y lo actualiza', () async {
+      final nuevoHash = 'f' * 64;
+      final jsBundle =
+          'new x.l("profileAttributes","query","$nuevoHash");';
+      final cfgB64 = base64Encode(
+        utf8.encode(jsonEncode({'clientVersion': '1.3.16.0.gnew'})),
+      );
+      final meta = SpotifyWebMetadata();
+      var pathfinderAttempts = 0;
+
+      final mock = MockClient((req) async {
+        if (req.url.host == 'open.spotify.com' && req.url.path == '/') {
+          return http.Response(
+            '<script id="appServerConfig">$cfgB64</script>'
+            '<script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.1234abcd.js"></script>',
+            200,
+          );
+        }
+        if (req.url.host == 'open.spotifycdn.com') {
+          return http.Response(jsBundle, 200);
+        }
+        if (req.url.host == 'api-partner.spotify.com') {
+          pathfinderAttempts++;
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final hash = ((body['extensions'] as Map)['persistedQuery']
+              as Map)['sha256Hash'];
+          if (pathfinderAttempts == 1) {
+            return http.Response('{"message":"Invalid query hash"}', 412);
+          }
+          expect(hash, nuevoHash);
+          return http.Response(
+            jsonEncode(_resolverPathfinderMock('profileAttributes', const {})),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final pf = SpotifyPathfinderClient(
+        client: mock,
+        getUserWebToken: ({bool forceRefresh = false}) async => 'tok_web',
+        getClientToken: () => 'ct_ok',
+        getClientTokenExpiresAt: () =>
+            DateTime.now().add(const Duration(hours: 2)),
+        saveClientToken: (_, _) {},
+        metadata: meta,
+      );
+      final me = await pf.meProfile();
+      expect(me['display_name'], 'Usuario Free');
+      expect(pathfinderAttempts, 2);
+    });
   });
 
   group('Camino B: Sesion Web Free sin Client ID usa Pathfinder sin 403', () {
@@ -592,7 +644,9 @@ void main() {
 
       final me = await api.me();
       expect(me['display_name'], 'Usuario Free');
-      expect(me['product'], 'free');
+      // El plan ya no se inventa: sin dato de Spotify no hay `product` y el
+      // arranque (main.dart) trata la sesión web como Free.
+      expect(me.containsKey('product'), isFalse);
 
       final playlists = await api.myPlaylists();
       expect(playlists.items.map((p) => p.name), ['Lista Free 1', 'Lista Free 2']);
