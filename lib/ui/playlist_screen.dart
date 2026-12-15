@@ -8,6 +8,7 @@ import '../core/metadata_sidecar.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/spotify_api.dart';
+import '../core/spotify_pathfinder.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'cabecera_coleccion.dart';
@@ -116,6 +117,24 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }
   }
 
+  Future<ApiPage<Track>> _cargarFallbackPlaylist(int errorStatus) async {
+    if (errorStatus != 403 && errorStatus != 401) {
+      throw ApiException(errorStatus, 'HTTP $errorStatus');
+    }
+    if (widget.sidecar.puedeUsarse && await widget.sidecar.asegurarListo()) {
+      final page = await widget.sidecar.playlistItems(
+        widget.playlist.id,
+        offset: _offset,
+        limit: 50,
+      );
+      if (mounted) setState(() => _viaSidecar = true);
+      return page;
+    }
+    final embed = await widget.api.playlistItemsEmbed(widget.playlist.id);
+    if (embed != null && embed.items.isNotEmpty) return embed;
+    throw ApiException(errorStatus, 'HTTP $errorStatus');
+  }
+
   Future<ApiPage<Track>> _pedirPagina() async {
     if (_viaSidecar) {
       return widget.sidecar.playlistItems(
@@ -132,18 +151,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       );
     } on ApiException catch (e) {
       if (!e.isForbidden) rethrow;
-      if (widget.sidecar.puedeUsarse && await widget.sidecar.asegurarListo()) {
-        final page = await widget.sidecar.playlistItems(
-          widget.playlist.id,
-          offset: _offset,
-          limit: 50,
-        );
-        if (mounted) setState(() => _viaSidecar = true);
-        return page;
-      }
-      final embed = await widget.api.playlistItemsEmbed(widget.playlist.id);
-      if (embed != null && embed.items.isNotEmpty) return embed;
-      rethrow;
+      return _cargarFallbackPlaylist(e.status);
+    } on SpotifyPathfinderException catch (e) {
+      if (e.status != 403 && e.status != 401) rethrow;
+      return _cargarFallbackPlaylist(403);
     }
   }
 

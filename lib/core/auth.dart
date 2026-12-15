@@ -4,11 +4,13 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_config.dart';
+import 'spotify_pathfinder.dart';
 import 'spotify_web_auth.dart';
 
 class AuthException implements Exception {
@@ -24,18 +26,22 @@ class SpotifyAuth {
     http.Client? cliente,
     Future<void> Function(Duration)? esperar,
     this.directorio,
+    SpotifyWebMetadata? webMetadata,
   })  : _http = cliente ?? http.Client(),
         _httpPropio = cliente == null,
-        _esperar = esperar ?? Future<void>.delayed;
+        _esperar = esperar ?? Future<void>.delayed,
+        _webMetadata = webMetadata ?? SpotifyWebMetadata();
 
   final AppConfig config;
   final http.Client _http;
   final bool _httpPropio;
   final Future<void> Function(Duration) _esperar;
   final Directory? directorio;
+  final SpotifyWebMetadata _webMetadata;
 
   void close() {
     if (_httpPropio) _http.close();
+    webCatalogRequired.dispose();
   }
 
   String? _accessToken;
@@ -45,9 +51,19 @@ class SpotifyAuth {
   String? _spDc;
   String? _webClientId;
   String? _clientToken;
+  DateTime? _clientTokenExpiresAt;
+  String? _clientVersion;
+  String? _webAccessToken;
+  DateTime _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   Set<String> _grantedScopes = const {};
   Future<void>? _refreshEnCurso;
+  Future<void>? _webCatalogRefreshEnCurso;
+  Future<void>? _webLoginEnCurso;
   int _generacion = 0;
+
+  /// Notifica cuando una sesion PKCE en cuenta Free/Dev Mode recibe HTTP 403
+  /// en lectura de biblioteca/portada y aun no tiene sesion Web vinculada.
+  final ValueNotifier<bool> webCatalogRequired = ValueNotifier<bool>(false);
 
   static const _esperasTransitorias = [
     Duration(milliseconds: 250),
@@ -56,7 +72,28 @@ class SpotifyAuth {
   ];
 
   bool get isWebSession => _mode == 'web';
+  bool get hasWebCatalog =>
+      isWebSession ||
+      (_webAccessToken != null && _webAccessToken!.isNotEmpty) ||
+      (_spDc != null && _spDc!.isNotEmpty);
   String? get clientToken => _clientToken;
+  DateTime? get clientTokenExpiresAt => _clientTokenExpiresAt;
+  String? get webClientId => _webClientId;
+  String? get clientVersion => _clientVersion;
+  SpotifyWebMetadata get webMetadata => _webMetadata;
+
+  void markWebCatalogRequired(bool value) {
+    if (webCatalogRequired.value != value) {
+      webCatalogRequired.value = value;
+    }
+  }
+
+  void saveClientToken(String token, DateTime? expiresAt) {
+    _clientToken = token;
+    _clientTokenExpiresAt = expiresAt;
+    if (isLoggedIn) unawaited(_persist());
+  }
+
   bool get isLoggedIn =>
       _mode == 'web' ? (_accessToken != null || _spDc != null) : _refreshToken != null;
 
@@ -66,6 +103,13 @@ class SpotifyAuth {
   bool _tokenVigente() =>
       _accessToken != null &&
       DateTime.now().isBefore(_expiresAt.subtract(const Duration(seconds: 60)));
+
+  bool _webTokenVigente() =>
+      _webAccessToken != null &&
+      _webAccessToken!.isNotEmpty &&
+      DateTime.now().isBefore(
+        _webExpiresAt.subtract(const Duration(seconds: 60)),
+      );
 
   File get _tokenFile =>
       File(p.join((directorio ?? appDataDir()).path, 'tokens.json'));
@@ -80,12 +124,25 @@ class SpotifyAuth {
       _spDc = map['sp_dc'] as String?;
       _webClientId = map['client_id'] as String?;
       _clientToken = map['client_token'] as String?;
+      final ctExpMs = (map['client_token_expires_at'] as num?)?.toInt();
+      _clientTokenExpiresAt = ctExpMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(ctExpMs)
+          : null;
+      _clientVersion = map['client_version'] as String?;
       final cachedAccess = map['access_token'] as String?;
       final expMs = (map['expires_at'] as num?)?.toInt();
       if (_mode == 'web' && cachedAccess != null && cachedAccess.isNotEmpty) {
         _accessToken = cachedAccess;
         if (expMs != null) {
           _expiresAt = DateTime.fromMillisecondsSinceEpoch(expMs);
+        }
+      }
+      final cachedWebAccess = map['web_access_token'] as String?;
+      final webExpMs = (map['web_expires_at'] as num?)?.toInt();
+      if (cachedWebAccess != null && cachedWebAccess.isNotEmpty) {
+        _webAccessToken = cachedWebAccess;
+        if (webExpMs != null) {
+          _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(webExpMs);
         }
       }
       final scopes = map['scope'] as String?;
@@ -97,6 +154,10 @@ class SpotifyAuth {
       _spDc = null;
       _webClientId = null;
       _clientToken = null;
+      _clientTokenExpiresAt = null;
+      _clientVersion = null;
+      _webAccessToken = null;
+      _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
       _grantedScopes = const {};
     }
   }
@@ -108,9 +169,15 @@ class SpotifyAuth {
       if (_refreshToken != null) 'refresh_token': _refreshToken,
       if (_mode == 'web' && _accessToken != null) 'access_token': _accessToken,
       if (_mode == 'web') 'expires_at': _expiresAt.millisecondsSinceEpoch,
+      if (_webAccessToken != null) 'web_access_token': _webAccessToken,
+      if (_webAccessToken != null)
+        'web_expires_at': _webExpiresAt.millisecondsSinceEpoch,
       if (_spDc != null) 'sp_dc': _spDc,
       if (_webClientId != null) 'client_id': _webClientId,
       if (_clientToken != null) 'client_token': _clientToken,
+      if (_clientTokenExpiresAt != null)
+        'client_token_expires_at': _clientTokenExpiresAt!.millisecondsSinceEpoch,
+      if (_clientVersion != null) 'client_version': _clientVersion,
       'scope': _grantedScopes.join(' '),
     }));
   }
@@ -123,8 +190,13 @@ class SpotifyAuth {
     _spDc = null;
     _webClientId = null;
     _clientToken = null;
+    _clientTokenExpiresAt = null;
+    _clientVersion = null;
+    _webAccessToken = null;
+    _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
     _grantedScopes = const {};
     _expiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+    webCatalogRequired.value = false;
     final f = _tokenFile;
     if (await f.exists()) await f.delete();
   }
@@ -296,7 +368,12 @@ class SpotifyAuth {
 
       final SpotifyWebSession? renovada;
       try {
-        renovada = await SpotifyWebAuth.refreshWithSpDc(_http, spDc);
+        renovada = await SpotifyWebAuth.refreshWithSpDc(
+          _http,
+          spDc,
+          metadata: _webMetadata,
+          overrideClientVersion: _clientVersion,
+        );
       } on Exception catch (e) {
         final esTransitorio = e is TimeoutException ||
             e is SocketException ||
@@ -331,31 +408,186 @@ class SpotifyAuth {
 
       _accessToken = renovada.accessToken;
       _expiresAt = renovada.expiresAt;
+      _webAccessToken = renovada.accessToken;
+      _webExpiresAt = renovada.expiresAt;
       _webClientId = renovada.clientId ?? _webClientId;
       _clientToken = renovada.clientToken ?? _clientToken;
+      _clientVersion = renovada.clientVersion ?? _clientVersion;
       _spDc = renovada.spDc ?? _spDc;
+      webCatalogRequired.value = false;
       await _persist();
       return;
     }
+  }
+
+  /// Devuelve el token web valido para llamadas Pathfinder (`open.spotify.com`).
+  /// En modo `web` reutiliza/refresca el token principal; en modo `pkce` usa la
+  /// sesion web puenteada (si existe) sin alterar la sesion PKCE.
+  Future<String?> webCatalogAccessToken({bool forceRefresh = false}) async {
+    if (_mode == 'web') {
+      try {
+        if (forceRefresh) {
+          await this.forceRefresh(tokenFallido: _accessToken);
+        } else {
+          await accessToken();
+        }
+        return _accessToken;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    if (!forceRefresh && _webTokenVigente()) {
+      return _webAccessToken;
+    }
+    final spDc = _spDc;
+    if (spDc == null || spDc.isEmpty) return null;
+
+    final pending = _webCatalogRefreshEnCurso;
+    if (pending != null) {
+      await pending;
+      return _webAccessToken;
+    }
+
+    final gen = _generacion;
+    final tarea = _refrescarCatalogoWebPuenteado(gen, spDc);
+    _webCatalogRefreshEnCurso = tarea;
+    try {
+      await tarea;
+    } finally {
+      if (identical(_webCatalogRefreshEnCurso, tarea)) {
+        _webCatalogRefreshEnCurso = null;
+      }
+    }
+    return _webAccessToken;
+  }
+
+  Future<void> _refrescarCatalogoWebPuenteado(int gen, String spDc) async {
+    for (var intento = 0; ; intento++) {
+      if (gen != _generacion) return;
+      SpotifyWebSession? renovada;
+      try {
+        renovada = await SpotifyWebAuth.refreshWithSpDc(
+          _http,
+          spDc,
+          metadata: _webMetadata,
+          overrideClientVersion: _clientVersion,
+        );
+      } on Exception catch (e) {
+        final transitorio = e is TimeoutException ||
+            e is SocketException ||
+            e is http.ClientException ||
+            e is HttpException;
+        if (transitorio &&
+            intento < _esperasTransitorias.length &&
+            gen == _generacion) {
+          await _esperar(_esperasTransitorias[intento]);
+          continue;
+        }
+        return;
+      }
+      if (gen != _generacion) return;
+      if (renovada == null) {
+        _webAccessToken = null;
+        _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+        _spDc = null;
+        _clientToken = null;
+        _clientTokenExpiresAt = null;
+        await _persist();
+        return;
+      }
+      _webAccessToken = renovada.accessToken;
+      _webExpiresAt = renovada.expiresAt;
+      _webClientId = renovada.clientId ?? _webClientId;
+      _clientToken = renovada.clientToken ?? _clientToken;
+      _clientVersion = renovada.clientVersion ?? _clientVersion;
+      _spDc = renovada.spDc ?? _spDc;
+      webCatalogRequired.value = false;
+      await _persist();
+      return;
+    }
+  }
+
+  /// Vincula una sesion web de `open.spotify.com` sobre una sesion PKCE actual
+  /// (por ejemplo cuando una cuenta Free recibe 403 en `api.spotify.com/v1/*`)
+  /// sin perder el token OAuth PKCE ni el Client ID configurado.
+  Future<void> vincularSesionWebCatalogo({
+    SpotifyWebAuth? webAuth,
+    Future<SpotifyWebSession> Function()? capturarWeb,
+  }) {
+    final inFlight = _webLoginEnCurso;
+    if (inFlight != null) return inFlight;
+
+    final tarea = () async {
+      if (_mode == 'web' || !isLoggedIn) {
+        await _ejecutarLoginWithWeb(webAuth: webAuth, capturarWeb: capturarWeb);
+        return;
+      }
+      final sesion = capturarWeb != null
+          ? await capturarWeb()
+          : await (webAuth ?? SpotifyWebAuth()).capturarSesion(
+              httpClient: _http,
+              metadata: _webMetadata,
+            );
+      _webAccessToken = sesion.accessToken;
+      _webExpiresAt = sesion.expiresAt;
+      _webClientId = sesion.clientId ?? _webClientId;
+      _clientToken = sesion.clientToken ?? _clientToken;
+      _clientVersion = sesion.clientVersion ?? _clientVersion;
+      _spDc = sesion.spDc ?? _spDc;
+      webCatalogRequired.value = false;
+      await _persist();
+    }();
+    _webLoginEnCurso = tarea;
+    return tarea.whenComplete(() {
+      if (identical(_webLoginEnCurso, tarea)) {
+        _webLoginEnCurso = null;
+      }
+    });
   }
 
   /// Inicia sesion web interactiva sobre `open.spotify.com` sin Client ID.
   Future<void> loginWithWeb({
     SpotifyWebAuth? webAuth,
     Future<SpotifyWebSession> Function()? capturarWeb,
+  }) {
+    final inFlight = _webLoginEnCurso;
+    if (inFlight != null) return inFlight;
+    final tarea = _ejecutarLoginWithWeb(
+      webAuth: webAuth,
+      capturarWeb: capturarWeb,
+    );
+    _webLoginEnCurso = tarea;
+    return tarea.whenComplete(() {
+      if (identical(_webLoginEnCurso, tarea)) {
+        _webLoginEnCurso = null;
+      }
+    });
+  }
+
+  Future<void> _ejecutarLoginWithWeb({
+    SpotifyWebAuth? webAuth,
+    Future<SpotifyWebSession> Function()? capturarWeb,
   }) async {
     final sesion = capturarWeb != null
         ? await capturarWeb()
-        : await (webAuth ?? SpotifyWebAuth()).capturarSesion();
+        : await (webAuth ?? SpotifyWebAuth()).capturarSesion(
+            httpClient: _http,
+            metadata: _webMetadata,
+          );
     _generacion++;
     _mode = 'web';
     _refreshToken = null;
     _accessToken = sesion.accessToken;
     _expiresAt = sesion.expiresAt;
+    _webAccessToken = sesion.accessToken;
+    _webExpiresAt = sesion.expiresAt;
     _webClientId = sesion.clientId;
     _clientToken = sesion.clientToken;
+    _clientVersion = sesion.clientVersion;
     _spDc = sesion.spDc;
     _grantedScopes = const {};
+    webCatalogRequired.value = false;
     await _persist();
   }
 
@@ -364,6 +596,11 @@ class SpotifyAuth {
     _spDc = null;
     _webClientId = null;
     _clientToken = null;
+    _clientTokenExpiresAt = null;
+    _clientVersion = null;
+    _webAccessToken = null;
+    _webExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+    webCatalogRequired.value = false;
     final verifier = _randomVerifier();
     final challenge = base64Url
         .encode(sha256.convert(ascii.encode(verifier)).bytes)

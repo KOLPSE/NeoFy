@@ -116,6 +116,7 @@ class AppShell extends StatefulWidget {
     required this.onReiniciarAudio,
     required this.onLogout,
     required this.onReauth,
+    this.onConectarWebCatalogo,
   });
 
   final SpotifyApi api;
@@ -138,6 +139,7 @@ class AppShell extends StatefulWidget {
   final MetadataSidecar sidecar;
   final Future<void> Function() onLogout;
   final Future<void> Function() onReauth;
+  final Future<void> Function()? onConectarWebCatalogo;
 
 
   @override
@@ -188,15 +190,21 @@ class _AppShellState extends State<AppShell> {
 
   int _offset = 0;
   late Listenable _escuchaSidebar;
+  bool _estabaReqWebCatalog = false;
+  bool _conectandoWeb = false;
+  bool _suprimirAutoRecargaWeb = false;
 
   @override
   void initState() {
     super.initState();
+    _estabaReqWebCatalog = widget.auth.webCatalogRequired.value;
+    widget.auth.webCatalogRequired.addListener(_onCambioWebCatalogRequired);
     _escuchaSidebar = Listenable.merge([
       widget.carpetas,
       widget.favoritos,
       widget.settings,
       widget.likes,
+      widget.auth.webCatalogRequired,
     ]);
     _scroll.addListener(_onScroll);
     unawaited(_loadMore());
@@ -248,24 +256,75 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _onCambioWebCatalogRequired() {
+    final ahora = widget.auth.webCatalogRequired.value;
+    if (_suprimirAutoRecargaWeb) {
+      _estabaReqWebCatalog = ahora;
+      return;
+    }
+    if (_estabaReqWebCatalog && !ahora) {
+      _estabaReqWebCatalog = false;
+      _recargarBibliotecaDesdeCero();
+    } else {
+      _estabaReqWebCatalog = ahora;
+    }
+  }
+
+  void _recargarBibliotecaDesdeCero() {
+    if (!mounted) return;
+    setState(() {
+      _playlists.clear();
+      _offset = 0;
+      _hasMore = true;
+      _error = null;
+      _albumesBiblioteca.clear();
+      _albumesCargados = false;
+    });
+    unawaited(_loadMore());
+    unawaited(_cargarAlbumesBiblioteca());
+  }
+
+  Future<void> _conectarYRecargarCatalogo() async {
+    final cb = widget.onConectarWebCatalogo;
+    if (cb == null || _conectandoWeb) return;
+    setState(() => _conectandoWeb = true);
+    _suprimirAutoRecargaWeb = true;
+    try {
+      await cb();
+      _estabaReqWebCatalog = widget.auth.webCatalogRequired.value;
+      _recargarBibliotecaDesdeCero();
+    } finally {
+      _suprimirAutoRecargaWeb = false;
+      if (mounted) setState(() => _conectandoWeb = false);
+    }
+  }
+
   @override
   void didUpdateWidget(covariant AppShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth) {
+      oldWidget.auth.webCatalogRequired.removeListener(_onCambioWebCatalogRequired);
+      _estabaReqWebCatalog = widget.auth.webCatalogRequired.value;
+      widget.auth.webCatalogRequired.addListener(_onCambioWebCatalogRequired);
+    }
     if (oldWidget.carpetas != widget.carpetas ||
         oldWidget.favoritos != widget.favoritos ||
         oldWidget.settings != widget.settings ||
-        oldWidget.likes != widget.likes) {
+        oldWidget.likes != widget.likes ||
+        oldWidget.auth != widget.auth) {
       _escuchaSidebar = Listenable.merge([
         widget.carpetas,
         widget.favoritos,
         widget.settings,
         widget.likes,
+        widget.auth.webCatalogRequired,
       ]);
     }
   }
 
   @override
   void dispose() {
+    widget.auth.webCatalogRequired.removeListener(_onCambioWebCatalogRequired);
     if (_pantallaCompleta &&
         !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -741,6 +800,15 @@ class _AppShellState extends State<AppShell> {
                                     scroll: _scroll,
                                     loading: _loading,
                                     error: _error,
+                                    webCatalogRequired:
+                                        widget.auth.webCatalogRequired.value,
+                                    conectandoWeb: _conectandoWeb,
+                                    onConectarWebCatalogo:
+                                        widget.onConectarWebCatalogo != null
+                                            ? _conectarYRecargarCatalogo
+                                            : null,
+                                    onReintentarPlaylists:
+                                        _recargarBibliotecaDesdeCero,
                                     view: _view,
                                     selected: _selected,
                                     expanded: _playlistsExpanded,
@@ -1719,6 +1787,9 @@ class _AppShellState extends State<AppShell> {
           playlists: _playlists,
           albumesBiblioteca: _albumesBiblioteca,
           onReauth: widget.onReauth,
+          onConectarWebCatalogo: widget.onConectarWebCatalogo != null
+              ? _conectarYRecargarCatalogo
+              : null,
           onAbrirArtista: _abrirArtista,
           onAbrirAlbum: _abrirAlbum,
           onAbrirAlbumDePista: _abrirAlbumDePista,
@@ -1782,6 +1853,9 @@ class _AppShellState extends State<AppShell> {
           playlists: _playlists,
           likes: widget.likes,
           onReauth: widget.onReauth,
+          onConectarWebCatalogo: widget.onConectarWebCatalogo != null
+              ? _conectarYRecargarCatalogo
+              : null,
           onAbrirArtista: _abrirArtista,
           onAbrirAlbumDePista: _abrirAlbumDePista,
         );
@@ -2278,6 +2352,10 @@ class _Sidebar extends StatelessWidget {
     required this.scroll,
     required this.loading,
     required this.error,
+    this.webCatalogRequired = false,
+    this.conectandoWeb = false,
+    this.onConectarWebCatalogo,
+    this.onReintentarPlaylists,
     required this.view,
     required this.selected,
     required this.expanded,
@@ -2339,6 +2417,17 @@ class _Sidebar extends StatelessWidget {
   final ScrollController scroll;
   final bool loading;
   final String? error;
+  final bool webCatalogRequired;
+  final bool conectandoWeb;
+  final Future<void> Function()? onConectarWebCatalogo;
+  final VoidCallback? onReintentarPlaylists;
+
+  bool get _esErrorWeb403 {
+    if (webCatalogRequired) return true;
+    final err = error;
+    if (err == null || err.isEmpty) return false;
+    return err.contains('403') || err.toLowerCase().contains('forbidden');
+  }
   final _View view;
   final Playlist? selected;
   final bool expanded;
@@ -2889,6 +2978,73 @@ class _Sidebar extends StatelessWidget {
             ],
           ),
         ),
+        if (_esErrorWeb403 &&
+            onConectarWebCatalogo != null &&
+            playlists.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colores.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    T(
+                      'Conecta la sesión web para tu biblioteca Free',
+                      style: tema.textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    FilledButton.tonalIcon(
+                      onPressed: conectandoWeb
+                          ? null
+                          : () => unawaited(onConectarWebCatalogo!()),
+                      icon: conectandoWeb
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.login, size: 15),
+                      label: T(
+                        conectandoWeb
+                            ? 'Conectando…'
+                            : 'Conectar sesión web',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (error != null &&
+            playlists.isEmpty &&
+            filtroBiblioteca == 'todos')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  error!,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: tema.textTheme.bodySmall?.copyWith(
+                    color: colores.error,
+                  ),
+                ),
+                if (onReintentarPlaylists != null)
+                  TextButton(
+                    onPressed: onReintentarPlaylists,
+                    child: const T('Reintentar'),
+                  ),
+              ],
+            ),
+          ),
         Expanded(
           child: ValueListenableBuilder<TextEditingValue>(
             valueListenable: busquedaBibliotecaCtrl,
@@ -3558,11 +3714,63 @@ class _Sidebar extends StatelessWidget {
                 abierto: expanded,
                 recorteDirecto: EstiloNeoFy.de(context).usaInterfazNocturna,
                 contenidoAbierto: error != null && playlists.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(error!,
-                            style: theme.textTheme.bodySmall
-                                ?.copyWith(color: theme.colorScheme.error)),
+                    ? SingleChildScrollView(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_esErrorWeb403 &&
+                                onConectarWebCatalogo != null) ...[
+                              T(
+                                'Conecta la sesión web para tu biblioteca Free',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              FilledButton.tonalIcon(
+                                onPressed: conectandoWeb
+                                    ? null
+                                    : () => unawaited(onConectarWebCatalogo!()),
+                                icon: conectandoWeb
+                                    ? const SizedBox.square(
+                                        dimension: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.login, size: 15),
+                                label: T(
+                                  conectandoWeb
+                                      ? 'Conectando…'
+                                      : 'Conectar sesión web',
+                                ),
+                              ),
+                              if (onReintentarPlaylists != null) ...[
+                                const SizedBox(height: 4),
+                                TextButton(
+                                  onPressed: onReintentarPlaylists,
+                                  child: const T('Reintentar'),
+                                ),
+                              ],
+                            ] else ...[
+                              Text(
+                                error!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.error,
+                                ),
+                              ),
+                              if (onReintentarPlaylists != null) ...[
+                                const SizedBox(height: 6),
+                                TextButton(
+                                  onPressed: onReintentarPlaylists,
+                                  child: const T('Reintentar'),
+                                ),
+                              ],
+                            ],
+                          ],
+                        ),
                       )
                     : _listaDePlaylists(context),
                 contenidoCerrado: playing == null

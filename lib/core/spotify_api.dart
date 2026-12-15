@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'auth.dart';
 import 'idiomas_spotify.dart';
 import 'models.dart';
+import 'spotify_pathfinder.dart';
 import 'track_catalog.dart';
 
 class ApiException implements Exception {
@@ -55,6 +56,95 @@ class SpotifyApi {
   final bool _httpPropio;
   final String Function() _localeEfectivo;
   final Future<void> Function(Duration) _esperar;
+
+  SpotifyPathfinderClient? _pathfinderInst;
+  Future<({List<Track> tracks, List<Album> albums, List<Artist> artists, List<Playlist> playlists})>? _homeInFlight;
+  ({
+    DateTime fetchedAt,
+    ({List<Track> tracks, List<Album> albums, List<Artist> artists, List<Playlist> playlists}) data,
+  })? _homeCache;
+
+  SpotifyPathfinderClient get _pathfinder => _pathfinderInst ??= SpotifyPathfinderClient(
+        client: _http,
+        getUserWebToken: auth.webCatalogAccessToken,
+        getClientToken: () => auth.clientToken,
+        getClientTokenExpiresAt: () => auth.clientTokenExpiresAt,
+        saveClientToken: auth.saveClientToken,
+        getClientId: () => auth.webClientId,
+        getClientVersion: () => auth.clientVersion,
+        metadata: auth.webMetadata,
+      );
+
+  bool get _usarWebDirecto => auth.isWebSession;
+
+  void limpiarCacheHomeWeb() {
+    _homeCache = null;
+    _homeInFlight = null;
+  }
+
+  Future<T> _conRespaldoWeb<T>({
+    required Future<T> Function() rest,
+    required Future<T> Function() pathfinder,
+    bool requiereCuentaWebPara403 = true,
+  }) async {
+    if (_usarWebDirecto) {
+      try {
+        return await pathfinder();
+      } on SpotifyPathfinderException catch (pfErr) {
+        if (pfErr.requiereLoginWeb) {
+          auth.markWebCatalogRequired(true);
+        }
+        throw ApiException(pfErr.status, pfErr.message);
+      }
+    }
+    try {
+      return await rest();
+    } on ApiException catch (e) {
+      if (!e.isForbidden) rethrow;
+      if (auth.hasWebCatalog || !requiereCuentaWebPara403) {
+        try {
+          final res = await pathfinder();
+          if (auth.hasWebCatalog) auth.markWebCatalogRequired(false);
+          return res;
+        } on SpotifyPathfinderException catch (pfErr) {
+          if (pfErr.requiereLoginWeb &&
+              (requiereCuentaWebPara403 || auth.hasWebCatalog)) {
+            auth.markWebCatalogRequired(true);
+          }
+          if (!auth.hasWebCatalog) throw e;
+          throw ApiException(pfErr.status, pfErr.message);
+        }
+      }
+      auth.markWebCatalogRequired(true);
+      rethrow;
+    }
+  }
+
+  Future<({List<Track> tracks, List<Album> albums, List<Artist> artists, List<Playlist> playlists})>
+      _obtenerHomePathfinder({bool allowAnonymousFallback = false}) async {
+    final cache = _homeCache;
+    if (cache != null &&
+        DateTime.now().difference(cache.fetchedAt) < const Duration(seconds: 25)) {
+      return cache.data;
+    }
+    final pending = _homeInFlight;
+    if (pending != null) return pending;
+
+    final tarea = () async {
+      final data = await _pathfinder.homeSections(
+        allowAnonymousFallback: allowAnonymousFallback,
+      );
+      _homeCache = (fetchedAt: DateTime.now(), data: data);
+      catalog.registrarTodas(data.tracks);
+      return data;
+    }();
+    _homeInFlight = tarea;
+    try {
+      return await tarea;
+    } finally {
+      if (identical(_homeInFlight, tarea)) _homeInFlight = null;
+    }
+  }
 
   void close() {
     if (_httpPropio) _http.close();
@@ -280,8 +370,22 @@ class SpotifyApi {
     return 'HTTP ${res.statusCode}';
   }
 
-  Future<Map<String, dynamic>> me() async =>
-      (await _request('GET', '/me')) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> me() async {
+    if (_usarWebDirecto) {
+      try {
+        final j = (await _request('GET', '/me')) as Map<String, dynamic>;
+        auth.markWebCatalogRequired(false);
+        return j;
+      } on ApiException catch (e) {
+        if (!e.isForbidden) rethrow;
+        return _pathfinder.meProfile();
+      }
+    }
+    return _conRespaldoWeb(
+      rest: () async => (await _request('GET', '/me')) as Map<String, dynamic>,
+      pathfinder: () => _pathfinder.meProfile(),
+    );
+  }
 
   Future<Playback?> playbackState() async {
     var idaYVueltaMs = 0;
@@ -372,50 +476,91 @@ class SpotifyApi {
         .toList();
   }
 
-  Future<ApiPage<Playlist>> myPlaylists({int limit = 50, int offset = 0}) async {
-    final j = await _request('GET', '/me/playlists',
-        query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
-    final raw = (j['items'] as List<dynamic>?) ?? const [];
-    return ApiPage(
-      items: raw.whereType<Map<String, dynamic>>().map(Playlist.fromJson).toList(),
-      hasMore: j['next'] != null,
-      rawCount: raw.length,
-    );
-  }
+  Future<ApiPage<Playlist>> myPlaylists({int limit = 50, int offset = 0}) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _request('GET', '/me/playlists',
+              query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
+          final raw = (j['items'] as List<dynamic>?) ?? const [];
+          return ApiPage(
+            items: raw.whereType<Map<String, dynamic>>().map(Playlist.fromJson).toList(),
+            hasMore: j['next'] != null,
+            rawCount: raw.length,
+          );
+        },
+        pathfinder: () => _pathfinder.myPlaylists(limit: limit, offset: offset),
+      );
 
-  Future<ApiPage<Album>> myAlbums({int limit = 50, int offset = 0}) async {
-    final j = await _request('GET', '/me/albums',
-        query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
-    final raw = (j['items'] as List<dynamic>?) ?? const [];
-    return ApiPage(
-      items: raw
-          .whereType<Map<String, dynamic>>()
-          .map((it) => Album.fromJson(it['album'] as Map<String, dynamic>?))
-          .whereType<Album>()
-          .toList(),
-      hasMore: j['next'] != null,
-      rawCount: raw.length,
-      total: (j['total'] as num?)?.toInt(),
-    );
-  }
+  Future<ApiPage<Album>> myAlbums({int limit = 50, int offset = 0}) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _request('GET', '/me/albums',
+              query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
+          final raw = (j['items'] as List<dynamic>?) ?? const [];
+          return ApiPage(
+            items: raw
+                .whereType<Map<String, dynamic>>()
+                .map((it) => Album.fromJson(it['album'] as Map<String, dynamic>?))
+                .whereType<Album>()
+                .toList(),
+            hasMore: j['next'] != null,
+            rawCount: raw.length,
+            total: (j['total'] as num?)?.toInt(),
+          );
+        },
+        pathfinder: () => _pathfinder.myAlbums(limit: limit, offset: offset),
+      );
 
-  Future<ApiPage<Track>> playlistItems(String id, {int limit = 50, int offset = 0}) async {
-    final j = await _request('GET', '/playlists/$id/items',
-        query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
-    final raw = (j['items'] as List<dynamic>?) ?? const [];
-    final items = raw
-        .whereType<Map<String, dynamic>>()
-        .map((it) => Track.fromJson(
-            (it['item'] ?? it['track']) as Map<String, dynamic>?))
-        .whereType<Track>()
-        .toList();
-    catalog.registrarTodas(items);
-    return ApiPage(
-      items: items,
-      hasMore: j['next'] != null,
-      rawCount: raw.length,
-    );
-  }
+  Future<ApiPage<Track>> playlistItems(String id, {int limit = 50, int offset = 0}) =>
+      _conRespaldoWeb(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final j = await _request('GET', '/playlists/$id/items',
+              query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
+          final raw = (j['items'] as List<dynamic>?) ?? const [];
+          final items = raw
+              .whereType<Map<String, dynamic>>()
+              .map((it) => Track.fromJson(
+                  (it['item'] ?? it['track']) as Map<String, dynamic>?))
+              .whereType<Track>()
+              .toList();
+          catalog.registrarTodas(items);
+          return ApiPage(
+            items: items,
+            hasMore: j['next'] != null,
+            rawCount: raw.length,
+          );
+        },
+        pathfinder: () async {
+          try {
+            final res = await _pathfinder.playlistDetails(
+              id,
+              limit: limit,
+              offset: offset,
+            );
+            catalog.registrarTodas(res.tracks.items);
+            return res.tracks;
+          } catch (e) {
+            if (offset == 0) {
+              final embed = await playlistItemsEmbed(id);
+              if (embed != null && embed.items.isNotEmpty) {
+                catalog.registrarTodas(embed.items);
+                return embed;
+              }
+            }
+            if (e is SpotifyPathfinderException) {
+              if (!auth.isWebSession && !auth.hasWebCatalog) {
+                throw ApiException(403, e.message);
+              }
+              if (e.requiereLoginWeb) {
+                auth.markWebCatalogRequired(true);
+              }
+              throw ApiException(e.status, e.message);
+            }
+            rethrow;
+          }
+        },
+      );
 
   /// Respaldo ligero para listas publicas cuando la Web API responde 403 en
   /// cuentas Free (donde `metadata-sidecar` no arranca). Lee el estado inicial
@@ -501,47 +646,72 @@ class SpotifyApi {
     }
   }
 
-  Future<ApiPage<Track>> savedTracks({int limit = 50, int offset = 0}) async {
-    final j = await _request('GET', '/me/tracks',
-        query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
-    final raw = (j['items'] as List<dynamic>?) ?? const [];
-    final items = raw
-        .whereType<Map<String, dynamic>>()
-        .map((it) => Track.fromJson(
-            (it['track'] ?? it['item']) as Map<String, dynamic>?))
-        .whereType<Track>()
-        .toList();
-    catalog.registrarTodas(items);
-    return ApiPage(
-      items: items,
-      hasMore: j['next'] != null,
-      rawCount: raw.length,
-      total: (j['total'] as num?)?.toInt(),
-    );
-  }
+  Future<ApiPage<Track>> savedTracks({int limit = 50, int offset = 0}) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _request('GET', '/me/tracks',
+              query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
+          final raw = (j['items'] as List<dynamic>?) ?? const [];
+          final items = raw
+              .whereType<Map<String, dynamic>>()
+              .map((it) => Track.fromJson(
+                  (it['track'] ?? it['item']) as Map<String, dynamic>?))
+              .whereType<Track>()
+              .toList();
+          catalog.registrarTodas(items);
+          return ApiPage(
+            items: items,
+            hasMore: j['next'] != null,
+            rawCount: raw.length,
+            total: (j['total'] as num?)?.toInt(),
+          );
+        },
+        pathfinder: () async {
+          final page = await _pathfinder.savedTracks(limit: limit, offset: offset);
+          catalog.registrarTodas(page.items);
+          return page;
+        },
+      );
 
   Future<List<bool>> savedContains(List<String> uris) async {
     if (uris.isEmpty) return const [];
-    final j = await _request('GET', '/me/library/contains',
-        query: {'uris': uris.join(',')}) as List<dynamic>;
-    return j.map((e) => e == true).toList();
+    return _conRespaldoWeb(
+      rest: () async {
+        final j = await _request('GET', '/me/library/contains',
+            query: {'uris': uris.join(',')}) as List<dynamic>;
+        return j.map((e) => e == true).toList();
+      },
+      pathfinder: () => _pathfinder.areEntitiesInLibrary(uris),
+    );
   }
 
-  Future<void> saveTracks(List<String> uris) =>
-      _request('PUT', '/me/library', query: {'uris': uris.join(',')});
+  Future<void> saveTracks(List<String> uris) => _conRespaldoWeb(
+        rest: () =>
+            _request('PUT', '/me/library', query: {'uris': uris.join(',')}),
+        pathfinder: () => _pathfinder.addToLibrary(uris),
+      );
 
-  Future<void> removeSavedTracks(List<String> uris) =>
-      _request('DELETE', '/me/library', query: {'uris': uris.join(',')});
+  Future<void> removeSavedTracks(List<String> uris) => _conRespaldoWeb(
+        rest: () =>
+            _request('DELETE', '/me/library', query: {'uris': uris.join(',')}),
+        pathfinder: () => _pathfinder.removeFromLibrary(uris),
+      );
 
   static String likedContextUri(String userId) => 'spotify:user:$userId:collection';
 
-  Future<void> addToPlaylist(String id, List<String> uris) =>
-      _request('POST', '/playlists/$id/items', body: {'uris': uris});
+  Future<void> addToPlaylist(String id, List<String> uris) => _conRespaldoWeb(
+        rest: () => _request('POST', '/playlists/$id/items', body: {'uris': uris}),
+        pathfinder: () => _pathfinder.addToPlaylist(id, uris),
+      );
 
-  Future<void> removeFromPlaylist(String id, List<String> uris) => _request(
-        'DELETE',
-        '/playlists/$id/items',
-        body: {'tracks': [for (final u in uris) {'uri': u}]},
+  Future<void> removeFromPlaylist(String id, List<String> uris) =>
+      _conRespaldoWeb(
+        rest: () => _request(
+          'DELETE',
+          '/playlists/$id/items',
+          body: {'tracks': [for (final u in uris) {'uri': u}]},
+        ),
+        pathfinder: () => _pathfinder.removeFromPlaylist(id, uris),
       );
 
   Future<Playlist> createPlaylist(String name, {bool public = false}) async {
@@ -565,30 +735,35 @@ class SpotifyApi {
   Future<({List<Artist> items, String? nextAfter})> followedArtists({
     int limit = 50,
     String? after,
-  }) async {
-    final j = await _request(
-      'GET',
-      '/me/following',
-      query: {
-        'type': 'artist',
-        'limit': '${limit.clamp(1, 50)}',
-        if (after != null && after.isNotEmpty) 'after': after,
-      },
-    ) as Map<String, dynamic>;
-    final artists = j['artists'] as Map<String, dynamic>?;
-    final raw = (artists?['items'] as List<dynamic>?) ?? const [];
-    final items = raw
-        .map((a) => Artist.fromJson(a as Map<String, dynamic>?))
-        .whereType<Artist>()
-        .where((a) => a.id.isNotEmpty)
-        .toList();
-    final cursors = artists?['cursors'] as Map<String, dynamic>?;
-    final cursorAfter = cursors?['after'] as String?;
-    final tieneMas = artists?['next'] != null &&
-        cursorAfter != null &&
-        cursorAfter.isNotEmpty;
-    return (items: items, nextAfter: tieneMas ? cursorAfter : null);
-  }
+  }) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _request(
+            'GET',
+            '/me/following',
+            query: {
+              'type': 'artist',
+              'limit': '${limit.clamp(1, 50)}',
+              if (after != null && after.isNotEmpty) 'after': after,
+            },
+          ) as Map<String, dynamic>;
+          final artists = j['artists'] as Map<String, dynamic>?;
+          final raw = (artists?['items'] as List<dynamic>?) ?? const [];
+          final items = raw
+              .map((a) => Artist.fromJson(a as Map<String, dynamic>?))
+              .whereType<Artist>()
+              .where((a) => a.id.isNotEmpty)
+              .toList();
+          final cursors = artists?['cursors'] as Map<String, dynamic>?;
+          final cursorAfter = cursors?['after'] as String?;
+          final tieneMas = artists?['next'] != null &&
+              cursorAfter != null &&
+              cursorAfter.isNotEmpty;
+          return (items: items, nextAfter: tieneMas ? cursorAfter : null);
+        },
+        pathfinder: () =>
+            _pathfinder.followedArtists(limit: limit, after: after),
+      );
 
   static String _artistUri(String id) {
     final limpio = id.trim();
@@ -597,26 +772,38 @@ class SpotifyApi {
         : 'spotify:artist:$limpio';
   }
 
-  Future<void> followArtist(String id) => _request(
-        'PUT',
-        '/me/library',
-        query: {'uris': _artistUri(id)},
+  Future<void> followArtist(String id) => _conRespaldoWeb(
+        rest: () => _request(
+          'PUT',
+          '/me/library',
+          query: {'uris': _artistUri(id)},
+        ),
+        pathfinder: () => _pathfinder.addToLibrary([_artistUri(id)]),
       );
 
-  Future<void> unfollowArtist(String id) => _request(
-        'DELETE',
-        '/me/library',
-        query: {'uris': _artistUri(id)},
+  Future<void> unfollowArtist(String id) => _conRespaldoWeb(
+        rest: () => _request(
+          'DELETE',
+          '/me/library',
+          query: {'uris': _artistUri(id)},
+        ),
+        pathfinder: () => _pathfinder.removeFromLibrary([_artistUri(id)]),
       );
 
   Future<List<bool>> isFollowingArtists(List<String> ids) async {
     if (ids.isEmpty) return const [];
-    final j = await _request(
-      'GET',
-      '/me/library/contains',
-      query: {'uris': [for (final id in ids) _artistUri(id)].join(',')},
-    ) as List<dynamic>;
-    return j.map((e) => e == true).toList();
+    final uris = [for (final id in ids) _artistUri(id)];
+    return _conRespaldoWeb(
+      rest: () async {
+        final j = await _request(
+          'GET',
+          '/me/library/contains',
+          query: {'uris': uris.join(',')},
+        ) as List<dynamic>;
+        return j.map((e) => e == true).toList();
+      },
+      pathfinder: () => _pathfinder.areEntitiesInLibrary(uris),
+    );
   }
 
   Future<Map<String, dynamic>> _listaConTope(
@@ -649,64 +836,121 @@ class SpotifyApi {
   Future<List<Track>> topTracks({
     String timeRange = 'short_term',
     int limit = 20,
-  }) async {
-    final j = await _listaConTope('/me/top/tracks', limit, {'time_range': timeRange});
-    final items = ((j['items'] as List<dynamic>?) ?? const [])
-        .map((t) => Track.fromJson(t as Map<String, dynamic>?))
-        .whereType<Track>()
-        .toList();
-    catalog.registrarTodas(items);
-    return items;
-  }
+  }) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _listaConTope(
+              '/me/top/tracks', limit, {'time_range': timeRange});
+          final items = ((j['items'] as List<dynamic>?) ?? const [])
+              .map((t) => Track.fromJson(t as Map<String, dynamic>?))
+              .whereType<Track>()
+              .toList();
+          catalog.registrarTodas(items);
+          return items;
+        },
+        pathfinder: () async {
+          final h = await _obtenerHomePathfinder();
+          if (h.tracks.isNotEmpty) return h.tracks.take(limit).toList();
+          final fav = await _pathfinder.savedTracks(limit: limit, offset: 0);
+          catalog.registrarTodas(fav.items);
+          return fav.items;
+        },
+      );
 
   Future<List<Artist>> topArtists({
     String timeRange = 'short_term',
     int limit = 20,
-  }) async {
-    final j = await _listaConTope('/me/top/artists', limit, {'time_range': timeRange});
-    return ((j['items'] as List<dynamic>?) ?? const [])
-        .map((a) => Artist.fromJson(a as Map<String, dynamic>?))
-        .whereType<Artist>()
-        .toList();
-  }
+  }) =>
+      _conRespaldoWeb(
+        rest: () async {
+          final j = await _listaConTope(
+              '/me/top/artists', limit, {'time_range': timeRange});
+          return ((j['items'] as List<dynamic>?) ?? const [])
+              .map((a) => Artist.fromJson(a as Map<String, dynamic>?))
+              .whereType<Artist>()
+              .toList();
+        },
+        pathfinder: () async {
+          final h = await _obtenerHomePathfinder();
+          if (h.artists.isNotEmpty) return h.artists.take(limit).toList();
+          final seg = await _pathfinder.followedArtists(limit: limit);
+          return seg.items;
+        },
+      );
 
-  Future<Artist> artist(String id) async {
+  Future<Artist> artist(String id) {
     final artistId = id.startsWith('spotify:artist:') ? id.substring(15) : id;
-    final j = await _request('GET', '/artists/$artistId') as Map<String, dynamic>;
-    return Artist.fromJson(j) ??
-        Artist(id: artistId, uri: 'spotify:artist:$artistId', name: '', art: null);
+    return _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final j =
+            await _request('GET', '/artists/$artistId') as Map<String, dynamic>;
+        return Artist.fromJson(j) ??
+            Artist(
+              id: artistId,
+              uri: 'spotify:artist:$artistId',
+              name: '',
+              art: null,
+            );
+      },
+      pathfinder: () async {
+        final res = await _pathfinder.artistOverview(artistId);
+        return res.artist ??
+            Artist(
+              id: artistId,
+              uri: 'spotify:artist:$artistId',
+              name: '',
+              art: null,
+            );
+      },
+    );
   }
 
   Future<List<Album>> artistAlbums(
     String id, {
     String includeGroups = 'album',
     int max = 20,
-  }) async {
+  }) {
     final artistId = id.startsWith('spotify:artist:') ? id.substring(15) : id;
-    final salida = <Album>[];
-    var offset = 0;
-    while (salida.length < max) {
-      final j = await _listaConTope('/artists/$artistId/albums', 10, {
-        'include_groups': includeGroups,
-        'offset': '$offset',
-      });
-      final crudos = (j['items'] as List<dynamic>?) ?? const [];
-      if (crudos.isEmpty) break;
-      for (final raw in crudos) {
-        if (raw is! Map<String, dynamic>) continue;
-        final album = Album.fromJson(raw);
-        if (album == null || album.id.isEmpty) continue;
-        if (salida.any((a) => a.id == album.id)) continue;
-        salida.add(album);
-        if (salida.length >= max) break;
-      }
-      offset += crudos.length;
-      if (j['next'] == null) break;
-    }
-    return salida;
+    return _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final salida = <Album>[];
+        var offset = 0;
+        while (salida.length < max) {
+          final j = await _listaConTope('/artists/$artistId/albums', 10, {
+            'include_groups': includeGroups,
+            'offset': '$offset',
+          });
+          final crudos = (j['items'] as List<dynamic>?) ?? const [];
+          if (crudos.isEmpty) break;
+          for (final raw in crudos) {
+            if (raw is! Map<String, dynamic>) continue;
+            final album = Album.fromJson(raw);
+            if (album == null || album.id.isEmpty) continue;
+            if (salida.any((a) => a.id == album.id)) continue;
+            salida.add(album);
+            if (salida.length >= max) break;
+          }
+          offset += crudos.length;
+          if (j['next'] == null) break;
+        }
+        return salida;
+      },
+      pathfinder: () async {
+        final res = await _pathfinder.artistOverview(artistId);
+        final wanted = includeGroups.split(',').toSet();
+        final filtrados = [
+          for (final a in res.albums)
+            if (a.albumGroup.isEmpty || wanted.contains(a.albumGroup)) a,
+        ];
+        return filtrados.take(max).toList();
+      },
+    );
   }
 
   Future<List<Artist>> relatedArtists(String id) async {
+    if (_usarWebDirecto) return const [];
     final artistId = id.startsWith('spotify:artist:') ? id.substring(15) : id;
     try {
       final j = await _request('GET', '/artists/$artistId/related-artists')
@@ -722,16 +966,31 @@ class SpotifyApi {
   }
 
   Future<List<Track>> artistTopTracks(String id, {int discosDeRespaldo = 6}) async {
+    Future<List<Track>> viaPathfinder() async {
+      final res = await _pathfinder.artistOverview(id);
+      catalog.registrarTodas(res.topTracks);
+      return res.topTracks;
+    }
+
+    if (_usarWebDirecto) return viaPathfinder();
     try {
-      final j = await _request('GET', '/artists/$id/top-tracks',
-          query: {'market': 'from_token'}) as Map<String, dynamic>;
+      final j = await _request(
+        'GET',
+        '/artists/$id/top-tracks',
+        query: {'market': 'from_token'},
+      ) as Map<String, dynamic>;
       final pistas = ((j['tracks'] as List<dynamic>?) ?? const [])
           .map((t) => Track.fromJson(t as Map<String, dynamic>?))
           .whereType<Track>()
           .toList();
       if (pistas.isNotEmpty || discosDeRespaldo <= 0) return pistas;
     } on ApiException catch (e) {
-      if (!e.isForbidden || discosDeRespaldo <= 0) rethrow;
+      if (!e.isForbidden) rethrow;
+      if (auth.hasWebCatalog) {
+        auth.markWebCatalogRequired(false);
+        return viaPathfinder();
+      }
+      if (discosDeRespaldo <= 0) rethrow;
     }
     return pistasDeSusDiscos(id, maxDiscos: discosDeRespaldo);
   }
@@ -803,51 +1062,100 @@ class SpotifyApi {
     return (album: albumUri, pista: pista['uri'] as String? ?? uri);
   }
 
-  Future<List<Track>> albumTracks(String id) async {
+  Future<List<Track>> albumTracks(String id) {
     final albumId = id.startsWith('spotify:album:') ? id.substring(14) : id;
-    final j = await _request('GET', '/albums/$albumId') as Map<String, dynamic>?;
-    if (j == null) return const [];
-    final images = j['images'] as List<dynamic>?;
-    final albumName = (j['name'] as String?) ?? '';
-    final artSmall = pickImage(images, 64);
-    final artMedium = pickImage(images, 300);
-    final tracksObj = j['tracks'] as Map<String, dynamic>?;
-    final raw = (tracksObj?['items'] as List<dynamic>?) ?? (j['items'] as List<dynamic>?) ?? const [];
-    final out = raw.map((t) {
-      final track = Track.fromJson(t as Map<String, dynamic>?);
-      if (track == null) return null;
-      return track.copyWith(
-        album: track.album.isEmpty ? albumName : track.album,
-        artSmall: track.artSmall ?? artSmall,
-        artMedium: track.artMedium ?? artMedium,
+    return _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final j =
+            await _request('GET', '/albums/$albumId') as Map<String, dynamic>?;
+        if (j == null) return const [];
+        final images = j['images'] as List<dynamic>?;
+        final albumName = (j['name'] as String?) ?? '';
+        final artSmall = pickImage(images, 64);
+        final artMedium = pickImage(images, 300);
+        final tracksObj = j['tracks'] as Map<String, dynamic>?;
+        final raw =
+            (tracksObj?['items'] as List<dynamic>?) ??
+            (j['items'] as List<dynamic>?) ??
+            const [];
+        final out = raw
+            .map((t) {
+              final track = Track.fromJson(t as Map<String, dynamic>?);
+              if (track == null) return null;
+              return track.copyWith(
+                album: track.album.isEmpty ? albumName : track.album,
+                artSmall: track.artSmall ?? artSmall,
+                artMedium: track.artMedium ?? artMedium,
+              );
+            })
+            .whereType<Track>()
+            .toList();
+        catalog.registrarTodas(out);
+        return out;
+      },
+      pathfinder: () async {
+        final res = await _pathfinder.albumDetails(albumId);
+        catalog.registrarTodas(res.tracks);
+        return res.tracks;
+      },
+    );
+  }
+
+  Future<List<Album>> newReleases({int limit = 20}) => _conRespaldoWeb(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final j = await _listaConTope('/browse/new-releases', limit);
+          final albums = j['albums'] as Map<String, dynamic>?;
+          return ((albums?['items'] as List<dynamic>?) ?? const [])
+              .map((a) => Album.fromJson(a as Map<String, dynamic>?))
+              .whereType<Album>()
+              .toList();
+        },
+        pathfinder: () async {
+          final h = await _obtenerHomePathfinder(allowAnonymousFallback: true);
+          return h.albums.take(limit).toList();
+        },
       );
-    }).whereType<Track>().toList();
-    catalog.registrarTodas(out);
-    return out;
-  }
 
-  Future<List<Album>> newReleases({int limit = 20}) async {
-    final j = await _listaConTope('/browse/new-releases', limit);
-    final albums = j['albums'] as Map<String, dynamic>?;
-    return ((albums?['items'] as List<dynamic>?) ?? const [])
-        .map((a) => Album.fromJson(a as Map<String, dynamic>?))
-        .whereType<Album>()
-        .toList();
-  }
-
-  Future<List<Track>> recentlyPlayed({int limit = 20}) async {
-    final j = await _listaConTope('/me/player/recently-played', limit);
-    final vistas = <String>{};
-    final out = <Track>[];
-    for (final it in ((j['items'] as List<dynamic>?) ?? const [])
-        .whereType<Map<String, dynamic>>()) {
-      final t = Track.fromJson((it['track'] ?? it['item']) as Map<String, dynamic>?);
-      if (t == null || !vistas.add(t.uri)) continue;
-      out.add(t);
-    }
-    catalog.registrarTodas(out);
-    return out;
-  }
+  Future<List<Track>> recentlyPlayed({int limit = 20}) => _conRespaldoWeb(
+        rest: () async {
+          final j = await _listaConTope('/me/player/recently-played', limit);
+          final vistas = <String>{};
+          final out = <Track>[];
+          for (final it in ((j['items'] as List<dynamic>?) ?? const [])
+              .whereType<Map<String, dynamic>>()) {
+            final t = Track.fromJson(
+                (it['track'] ?? it['item']) as Map<String, dynamic>?);
+            if (t == null || !vistas.add(t.uri)) continue;
+            out.add(t);
+          }
+          catalog.registrarTodas(out);
+          return out;
+        },
+        pathfinder: () async {
+          final h = await _obtenerHomePathfinder();
+          if (h.tracks.isNotEmpty) return h.tracks.take(limit).toList();
+          // Si las secciones principales del usuario muestran playlists o mixes
+          // recientes sin pistas sueltas, extraer de las primeras playlists.
+          final out = <Track>[];
+          final vistas = <String>{};
+          for (final pl in h.playlists.take(2)) {
+            try {
+              final det = await _pathfinder.playlistDetails(pl.id, limit: limit);
+              for (final t in det.tracks.items) {
+                if (vistas.add(t.uri)) {
+                  out.add(t);
+                  if (out.length >= limit) break;
+                }
+              }
+            } catch (_) {}
+            if (out.length >= limit) break;
+          }
+          catalog.registrarTodas(out);
+          return out;
+        },
+      );
 
   Future<SearchResults> search(
     String query, {
@@ -856,6 +1164,27 @@ class SpotifyApi {
     int offset = 0,
   }) async {
     if (query.trim().isEmpty || types.isEmpty) return const SearchResults.empty();
+    return _conRespaldoWeb(
+      requiereCuentaWebPara403: false,
+      rest: () => _searchRest(query, types: types, limit: limit, offset: offset),
+      pathfinder: () async {
+        final res = await _pathfinder.searchDesktop(
+          query,
+          limit: limit,
+          offset: offset,
+        );
+        catalog.registrarTodas(res.tracks.items);
+        return res;
+      },
+    );
+  }
+
+  Future<SearchResults> _searchRest(
+    String query, {
+    required List<String> types,
+    required int limit,
+    required int offset,
+  }) async {
     final j = await _request('GET', '/search', query: {
       'q': query,
       'type': types.join(','),
@@ -949,28 +1278,41 @@ class SpotifyApi {
   }
 
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
-    String id, {
+    String showId, {
     int offset = 0,
-  }) async {
-    final page =
-        await _request(
-              'GET',
-              '/shows/$id/episodes',
-              query: {'limit': '20', 'offset': '$offset'},
-            )
-            as Map<String, dynamic>;
-    final raw = page['items'] as List<dynamic>? ?? const [];
-    final eps = raw
-        .whereType<Map<String, dynamic>>()
-        .map(PodcastEpisode.fromJson)
-        .where((episode) => episode.track.isEpisode)
-        .toList();
-    catalog.registrarTodas(eps.map((e) => e.track));
-    return ApiPage(
-      items: eps,
-      hasMore: page['next'] != null && raw.isNotEmpty,
-      rawCount: raw.length,
-      total: (page['total'] as num?)?.toInt(),
-    );
-  }
+  }) =>
+      _conRespaldoWeb(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final page =
+              await _request(
+                    'GET',
+                    '/shows/$showId/episodes',
+                    query: {'limit': '20', 'offset': '$offset'},
+                  )
+                  as Map<String, dynamic>;
+          final raw = page['items'] as List<dynamic>? ?? const [];
+          final eps = raw
+              .whereType<Map<String, dynamic>>()
+              .map(PodcastEpisode.fromJson)
+              .where((episode) => episode.track.isEpisode)
+              .toList();
+          catalog.registrarTodas(eps.map((e) => e.track));
+          return ApiPage(
+            items: eps,
+            hasMore: page['next'] != null && raw.isNotEmpty,
+            rawCount: raw.length,
+            total: (page['total'] as num?)?.toInt(),
+          );
+        },
+        pathfinder: () async {
+          final page = await _pathfinder.podcastEpisodes(
+            showId,
+            offset: offset,
+            limit: 20,
+          );
+          catalog.registrarTodas(page.items.map((e) => e.track));
+          return page;
+        },
+      );
 }

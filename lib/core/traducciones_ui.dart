@@ -313,6 +313,14 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     '32 caracteres, letras y números': '32 characters, letters and numbers',
     'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
         'Your Premium subscription has ended · Playing in Free mode',
+    'Conectar sesión web': 'Connect web session',
+    'Conectando…': 'Connecting…',
+    'Conecta la sesión web para tu biblioteca Free':
+        'Connect the web session for your Free library',
+    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.':
+        'Spotify limits this request on Free accounts. Connect the web session once to load your playlists, Liked Songs, and Home.',
+    'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.':
+        'Your account is using Free mode with limited access. Connect the web session once to load your playlists and activity.',
   },
   'fr': {
     'Inicio': 'Accueil',
@@ -411,6 +419,14 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     '32 caracteres, letras y números': '32 caractères, lettres et chiffres',
     'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
         'Votre abonnement Premium est terminé · Lecture en mode Free',
+    'Conectar sesión web': 'Connecter la session web',
+    'Conectando…': 'Connexion…',
+    'Conecta la sesión web para tu biblioteca Free':
+        'Connectez la session web pour votre bibliothèque Free',
+    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.':
+        'Spotify limite cette lecture sur les comptes Free. Connectez la session web une fois pour charger vos playlists, Titres likés et Accueil.',
+    'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.':
+        'Votre compte utilise le mode Free avec un accès limité. Connectez la session web une fois pour voir vos playlists et votre activité.',
   },
   'de': {
     'Inicio': 'Start',
@@ -509,6 +525,14 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     '32 caracteres, letras y números': '32 Zeichen, Buchstaben und Zahlen',
     'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
         'Dein Premium-Abo ist abgelaufen · Wiedergabe im Free-Modus',
+    'Conectar sesión web': 'Websitzung verbinden',
+    'Conectando…': 'Verbinden…',
+    'Conecta la sesión web para tu biblioteca Free':
+        'Websitzung für deine Free-Bibliothek verbinden',
+    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.':
+        'Spotify schränkt diesen Abruf bei Free-Konten ein. Verbinde die Websitzung einmalig, um deine Playlists, Lieblingssongs und Startseite zu laden.',
+    'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.':
+        'Dein Konto nutzt den Free-Modus mit eingeschränktem Zugriff. Verbinde die Websitzung einmalig, um Playlists und Aktivitäten zu laden.',
   },
   'pt': {
     'Inicio': 'Início',
@@ -607,6 +631,14 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     '32 caracteres, letras y números': '32 caracteres, letras e números',
     'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
         'Sua assinatura Premium terminou · Reproduzindo no modo Free',
+    'Conectar sesión web': 'Conectar sessão web',
+    'Conectando…': 'Conectando…',
+    'Conecta la sesión web para tu biblioteca Free':
+        'Conecte a sessão web para sua biblioteca Free',
+    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.':
+        'O Spotify limita esta leitura em contas Free. Conecte a sessão web uma vez para carregar suas playlists, Músicas Curtidas e Início.',
+    'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.':
+        'Sua conta usa o modo Free com acesso limitado. Conecte a sessão web uma vez para ver suas playlists e atividades.',
   },
   'it': {
     'Inicio': 'Home',
@@ -705,6 +737,14 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
     '32 caracteres, letras y números': '32 caratteri, lettere e numeri',
     'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free':
         'Il tuo abbonamento Premium è terminato · Riproduzione in modalità Free',
+    'Conectar sesión web': 'Connetti sessione web',
+    'Conectando…': 'Connessione…',
+    'Conecta la sesión web para tu biblioteca Free':
+        'Connetti la sessione web per la tua libreria Free',
+    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.':
+        'Spotify limita questa lettura sugli account Free. Connetti la sessione web una volta per caricare playlist, Brani preferiti e Home.',
+    'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.':
+        'Il tuo account usa la modalità Free con accesso limitato. Connetti la sessione web una volta per vedere playlist e attività.',
   },
 };
 

@@ -22,6 +22,7 @@ class LikedScreen extends StatefulWidget {
     required this.playlists,
     required this.likes,
     required this.onReauth,
+    this.onConectarWebCatalogo,
     this.onAbrirArtista,
     this.onAbrirAlbumDePista,
   });
@@ -32,6 +33,7 @@ class LikedScreen extends StatefulWidget {
   final List<Playlist> playlists;
   final LikedStore likes;
   final Future<void> Function() onReauth;
+  final Future<void> Function()? onConectarWebCatalogo;
   final void Function(Artist)? onAbrirArtista;
   final void Function(Track)? onAbrirAlbumDePista;
 
@@ -51,6 +53,19 @@ class _LikedScreenState extends State<LikedScreen> {
   bool _ascendente = true;
 
   final ValueNotifier<int> _centro = ValueNotifier(0);
+  bool _conectandoWeb = false;
+
+  Future<void> _conectarWebYRecargar() async {
+    final cb = widget.onConectarWebCatalogo;
+    if (cb == null || _conectandoWeb) return;
+    setState(() => _conectandoWeb = true);
+    try {
+      await cb();
+      await widget.likes.cargarBiblioteca(forzar: true);
+    } finally {
+      if (mounted) setState(() => _conectandoWeb = false);
+    }
+  }
 
   @override
   void initState() {
@@ -334,16 +349,7 @@ class _LikedScreenState extends State<LikedScreen> {
                   if (likes.errorBiblioteca != null && likes.biblioteca.isEmpty)
                     SliverFillRemaining(
                       hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            likes.errorBiblioteca!,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                        ),
-                      ),
+                      child: _errorLikes(context, theme, likes),
                     )
                   else if (likes.biblioteca.isNotEmpty && visibles.isEmpty)
                     SliverFillRemaining(
@@ -493,21 +499,88 @@ class _LikedScreenState extends State<LikedScreen> {
               const Divider(height: 1),
             Expanded(
               child: likes.errorBiblioteca != null && likes.biblioteca.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          likes.errorBiblioteca!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
-                      ),
-                    )
+                  ? _errorLikes(context, theme, likes)
                   : _lista(likes, visibles),
             ),
           ],
         );
       },
+    );
+  }
+
+  Widget _errorLikes(BuildContext context, ThemeData theme, LikedStore likes) {
+    final err = likes.errorBiblioteca ?? '';
+    final esWeb403 = (widget.auth.webCatalogRequired.value ||
+            err.contains('403') ||
+            err.toLowerCase().contains('forbidden')) &&
+        widget.onConectarWebCatalogo != null;
+    if (!esWeb403) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            err,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: theme.colorScheme.error),
+          ),
+        ),
+      );
+    }
+    final colores = theme.colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.public_outlined, size: 32, color: colores.primary),
+                const SizedBox(height: 8),
+                T(
+                  'Conecta la sesión web para tu biblioteca Free',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                T(
+                  'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _conectandoWeb ? null : _conectarWebYRecargar,
+                      icon: _conectandoWeb
+                          ? const SizedBox.square(
+                              dimension: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.login, size: 17),
+                      label: T(
+                        _conectandoWeb ? 'Conectando…' : 'Conectar sesión web',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(likes.cargarBiblioteca(forzar: true)),
+                      icon: const Icon(Icons.refresh, size: 17),
+                      label: const T('Reintentar'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

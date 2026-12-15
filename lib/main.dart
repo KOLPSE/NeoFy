@@ -607,6 +607,23 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     }
   }
 
+  Future<void> _conectarCatalogoWeb() async {
+    try {
+      await _auth.vincularSesionWebCatalogo();
+      _api.limpiarCacheHomeWeb();
+      unawaited(_home.cargar(forzar: true));
+      unawaited(_likes.cargarBiblioteca(forzar: true));
+      unawaited(_favoritos.cargar(forzar: true));
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo conectar la sesión web: $e')),
+        );
+      }
+    }
+  }
+
   bool _bandejaDisponible = false;
 
   Future<void> _setupTray() async {
@@ -830,6 +847,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         librespot: _librespot,
         sidecar: _sidecar,
         onReauth: _reauth,
+        onConectarWebCatalogo: _conectarCatalogoWeb,
         onLogout: () async {
           ++_generacionSesion;
           await _sidecar.stop();

@@ -25,6 +25,7 @@ class HomeScreen extends StatefulWidget {
     required this.player,
     required this.likes,
     required this.onReauth,
+    this.onConectarWebCatalogo,
     required this.onAbrirArtista,
     this.onAbrirAlbum,
     this.onAbrirAlbumDePista,
@@ -39,6 +40,7 @@ class HomeScreen extends StatefulWidget {
   final PlayerController player;
   final LikedStore likes;
   final Future<void> Function() onReauth;
+  final Future<void> Function()? onConectarWebCatalogo;
 
   final void Function(Artist) onAbrirArtista;
   final void Function(Album)? onAbrirAlbum;
@@ -62,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final ValueNotifier<Color?> _colorAmbiental = ValueNotifier<Color?>(null);
   final Map<String, Color> _cacheColores = {};
   String? _idHoverAcceso;
+  bool _conectandoWeb = false;
 
   @override
   void initState() {
@@ -101,6 +104,18 @@ class _HomeScreenState extends State<HomeScreen> {
     // vuelve a correr y, si la primera carga salió por falta de permisos,
     // aquí seguiría el hueco vacío para siempre.
     await widget.home.cargar(forzar: true);
+  }
+
+  Future<void> _conectarWebYRecargar() async {
+    final cb = widget.onConectarWebCatalogo;
+    if (cb == null || _conectandoWeb) return;
+    setState(() => _conectandoWeb = true);
+    try {
+      await cb();
+      await widget.home.cargar(forzar: true);
+    } finally {
+      if (mounted) setState(() => _conectandoWeb = false);
+    }
   }
 
   Future<void> _anadirACola(Track t) async {
@@ -343,7 +358,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!widget.home.puedeLeer) return _avisoPermisos(theme);
 
     return AnimatedBuilder(
-      animation: widget.home,
+      animation: Listenable.merge([
+        widget.home,
+        widget.home.api.auth.webCatalogRequired,
+      ]),
       builder: (context, _) {
         final home = widget.home;
         // Permisos llegaron después (reauth desde otra pantalla, scopes
@@ -575,6 +593,12 @@ class _HomeScreenState extends State<HomeScreen> {
             key: ValueKey('home-filtro-$_filtro'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (widget.home.api.auth.webCatalogRequired.value &&
+                  widget.onConectarWebCatalogo != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(padLateral, 0, padLateral, 16),
+                  child: _bannerConexionWeb(theme),
+                ),
               if (accesosExp.isNotEmpty)
                 Padding(
                   padding: EdgeInsets.fromLTRB(
@@ -848,6 +872,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
+        if (widget.home.api.auth.webCatalogRequired.value &&
+            widget.onConectarWebCatalogo != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            child: _bannerConexionWeb(theme),
+          ),
         if (destacada != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
@@ -1026,6 +1056,51 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _bannerConexionWeb(ThemeData theme) {
+    final colores = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colores.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: colores.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: T(
+                'Tu cuenta usa modo Free con acceso limitado. Conecta la sesión web una vez para ver tus listas y actividad.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: _conectandoWeb ? null : _conectarWebYRecargar,
+              icon: _conectandoWeb
+                  ? const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.login, size: 16),
+              label: T(
+                _conectandoWeb ? 'Conectando…' : 'Conectar sesión web',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _estadoError(
     BuildContext context,
     ThemeData theme,
@@ -1033,30 +1108,88 @@ class _HomeScreenState extends State<HomeScreen> {
     Color? fondo,
   }) {
     final colores = theme.colorScheme;
+    final err = home.error ?? '';
+    final esWeb403 = (home.api.auth.webCatalogRequired.value ||
+            err.contains('403') ||
+            err.toLowerCase().contains('forbidden')) &&
+        widget.onConectarWebCatalogo != null;
     final contenido = Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                home.error!,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colores.error,
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.tonalIcon(
-                onPressed: home.cargando
-                    ? null
-                    : () => unawaited(home.cargar(forzar: true)),
-                icon: const Icon(Icons.refresh),
-                label: const T('Reintentar'),
-              ),
-            ],
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (esWeb403) ...[
+                  Icon(
+                    Icons.public_outlined,
+                    size: 38,
+                    color: colores.primary,
+                  ),
+                  const SizedBox(height: 12),
+                  T(
+                    'Conecta la sesión web para tu biblioteca Free',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  T(
+                    'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _conectandoWeb ? null : _conectarWebYRecargar,
+                        icon: _conectandoWeb
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.login, size: 18),
+                        label: T(
+                          _conectandoWeb
+                              ? 'Conectando…'
+                              : 'Conectar sesión web',
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: home.cargando
+                            ? null
+                            : () => unawaited(home.cargar(forzar: true)),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const T('Reintentar'),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    home.error!,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colores.error,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.tonalIcon(
+                    onPressed: home.cargando
+                        ? null
+                        : () => unawaited(home.cargar(forzar: true)),
+                    icon: const Icon(Icons.refresh),
+                    label: const T('Reintentar'),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
