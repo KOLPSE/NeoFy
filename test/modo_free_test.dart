@@ -28,6 +28,18 @@ import 'package:neofy/ui/now_playing_bar.dart';
 import 'package:neofy/ui/queue_screen.dart';
 import 'package:neofy/ui/right_sidebar.dart';
 
+Future<void> _borrarDirTemp(Directory dir) async {
+  for (var intento = 0; intento < 5; intento++) {
+    if (!await dir.exists()) return;
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 class _ConfigPrueba extends AppConfig {
   _ConfigPrueba({
     super.initialVolume = 65,
@@ -377,7 +389,7 @@ void main() {
     });
 
     tearDown(() async {
-      if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      await _borrarDirTemp(tmpDir);
     });
 
     test('persiste, lee e invalida entradas en match_cache.json', () async {
@@ -540,7 +552,7 @@ void main() {
     });
 
     tearDown(() async {
-      if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      await _borrarDirTemp(tmpDir);
     });
 
     test('caducidad de Premium en caliente cambia sin perder pista ni posicion',
@@ -1080,7 +1092,7 @@ void main() {
     });
 
     tearDown(() async {
-      if (await authDir.exists()) await authDir.delete(recursive: true);
+      await _borrarDirTemp(authDir);
     });
 
     test('SpotifyApi.playlistItemsEmbed extrae tracks desde __NEXT_DATA__',

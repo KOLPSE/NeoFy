@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.3.105';
+const String kVersion = '1.7.3.106';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
