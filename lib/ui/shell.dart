@@ -4131,6 +4131,7 @@ class _TarjetaConectarWeb extends StatelessWidget {
 @visibleForTesting
 class ListaArtistasFavoritos extends StatefulWidget {
   const ListaArtistasFavoritos({
+    super.key,
     required this.artistas,
     required this.puedeLeer,
     required this.cargando,
