@@ -41,6 +41,43 @@ const double kVuelveAEmpezar = 0.15;
 /// a saltos. Un seek de verdad queda por encima y ahí sí se coloca.
 const double kHolguraDeSincroniaMs = 400;
 
+/// Pulgar redondo de 12 px que solo se pinta con el ratón encima o al
+/// arrastrar. Ocupa siempre el mismo sitio, así la línea no se estrecha al
+/// aparecer. Lo usan la barra de progreso y el volumen del tema Experimental.
+class PulgarDeSpotify extends SliderComponentShape {
+  const PulgarDeSpotify({required this.visible, this.radio = 6});
+
+  final bool visible;
+  final double radio;
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      Size.square(radio * 2);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    if (!visible) return;
+    context.canvas.drawCircle(
+      center,
+      radio,
+      Paint()..color = sliderTheme.thumbColor ?? Colors.white,
+    );
+  }
+}
+
 class BarraDeProgreso extends StatefulWidget {
   const BarraDeProgreso({
     super.key,
@@ -320,37 +357,66 @@ class _BarraDeProgresoState extends State<BarraDeProgreso>
     final esquema = Theme.of(context).colorScheme;
 
     if (!_hayOnda) {
+      final spotify = EstiloNeoFy.de(context).esExperimental;
+      final base = SliderTheme.of(context);
+      Widget barra(bool resaltada) => SliderTheme(
+        data: spotify
+            ? base.copyWith(
+                // Como el cliente de Spotify: línea blanca de 4 px que se
+                // vuelve verde con el pulgar al pasar el ratón.
+                trackHeight: 4,
+                trackShape: const RoundedRectSliderTrackShape(),
+                activeTrackColor: resaltada
+                    ? esquema.primary
+                    : esquema.onSurface,
+                inactiveTrackColor: esquema.onSurface.withValues(alpha: 0.3),
+                thumbColor: esquema.onSurface,
+                thumbShape: PulgarDeSpotify(visible: resaltada),
+                overlayShape: SliderComponentShape.noOverlay,
+              )
+            : base.copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 6,
+                ),
+                overlayShape: const RoundSliderOverlayShape(
+                  overlayRadius: 12,
+                ),
+              ),
+        child: Slider(
+          value: (_pintada.value * widget.maximo).clamp(0.0, widget.maximo),
+          max: widget.maximo,
+          onChangeStart: widget.onCambio == null
+              ? null
+              : (_) {
+                  _arrastrando = true;
+                  if (_pintada.isAnimating) _pintada.stop();
+                  if (spotify) setState(() {});
+                },
+          onChanged: widget.onCambio == null
+              ? null
+              : (v) {
+                  _pintada.value = widget.maximo <= 0 ? 0 : v / widget.maximo;
+                  widget.onCambio!(v);
+                },
+          onChangeEnd: (v) {
+            _arrastrando = false;
+            if (spotify && mounted) setState(() {});
+            widget.onFinDelCambio?.call(v);
+            _lanzarAvance();
+          },
+        ),
+      );
       return AnimatedBuilder(
         animation: _pintada,
-        builder: (context, _) => SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 3,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-          ),
-          child: Slider(
-            value: (_pintada.value * widget.maximo).clamp(0.0, widget.maximo),
-            max: widget.maximo,
-            onChangeStart: widget.onCambio == null
-                ? null
-                : (_) {
-                    _arrastrando = true;
-                    if (_pintada.isAnimating) _pintada.stop();
-                  },
-            onChanged: widget.onCambio == null
-                ? null
-                : (v) {
-                    _pintada.value =
-                        widget.maximo <= 0 ? 0 : v / widget.maximo;
-                    widget.onCambio!(v);
-                  },
-            onChangeEnd: (v) {
-              _arrastrando = false;
-              widget.onFinDelCambio?.call(v);
-              _lanzarAvance();
-            },
-          ),
-        ),
+        builder: (context, _) {
+          if (!spotify) return barra(false);
+          return MouseRegion(
+            onEnter: (_) => setState(() => _encima = true),
+            onExit: (_) => setState(() => _encima = false),
+            child: barra(_encima || _arrastrando),
+          );
+        },
       );
     }
 

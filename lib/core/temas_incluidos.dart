@@ -62,7 +62,7 @@ const Tema temaNeoFyExperimental = Tema(
   incluido: true,
   radio: 8,
   radioBoton: 22,
-  radioCaratula: 6,
+  radioCaratula: 4,
   tipografia: Tipografia(pesoTitulos: 700),
   colores: Paleta(
     primario: Color(0xFF1ED760),

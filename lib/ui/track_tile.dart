@@ -8,6 +8,7 @@ import '../core/settings.dart' show modoRendimiento;
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'desplegable_en_sitio.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
@@ -42,6 +43,39 @@ class TrackActions {
   final String? textoConfirmarQuitar;
 }
 
+/// Medidas de la tabla de canciones del tema Experimental. La cabecera
+/// ([EncabezadoPistas]) y las filas ([TrackTile]) las comparten para que las
+/// columnas casen exactamente.
+abstract final class MedidasTablaPistas {
+  static const double altoFila = 56;
+  static const double altoCabecera = 36;
+  static const double margen = 16;
+
+  /// Aire entre el borde de la página y la tabla en las pantallas de
+  /// playlist, álbum y «Me gusta» (la fila resaltada empieza ahí).
+  static const double margenExterno = 24;
+  static const double hueco = 16;
+  static const double anchoNumero = 24;
+  static const double anchoPortada = 40;
+  static const double anchoCelda = 32;
+
+  /// Corazón + duración + «⋯».
+  static const double anchoUltima = 120;
+
+  /// Por debajo de este ancho (p. ej. el panel lateral de Cola, ~300 px) la
+  /// fila Experimental pasa a modo compacto sin reservar 120 px fijos a la
+  /// derecha, para que título y artista sigan leyéndose completos.
+  static const double umbralCompacto = 420;
+
+  /// Ancho de la columna Álbum para un ancho total dado; `null` si no cabe.
+  static double? anchoAlbum(double anchoTotal) =>
+      anchoTotal >= 620 ? (anchoTotal - 2 * margen) * 0.30 : null;
+
+  /// Igual, descontando el [margenExterno] cuando la tabla lo lleva.
+  static double? anchoAlbumEnTabla(double anchoTotal, double externo) =>
+      anchoAlbum(anchoTotal - 2 * externo);
+}
+
 class TrackTile extends StatefulWidget {
   const TrackTile({
     super.key,
@@ -54,6 +88,8 @@ class TrackTile extends StatefulWidget {
     this.showArt = true,
     this.contentPadding,
     this.mostrarAlbum = false,
+    this.mostrarPortada = true,
+    this.margenExterno = 0,
   });
 
   final Track track;
@@ -68,6 +104,13 @@ class TrackTile extends StatefulWidget {
   final EdgeInsetsGeometry? contentPadding;
   final bool mostrarAlbum;
 
+  /// Tema Experimental: `false` quita la portada de la fila (en un álbum todas
+  /// las pistas comparten carátula y Spotify no la repite).
+  final bool mostrarPortada;
+
+  /// Tema Experimental: margen entre el borde y la fila resaltada.
+  final double margenExterno;
+
   @override
   State<TrackTile> createState() => _TrackTileState();
 }
@@ -77,17 +120,99 @@ class _TrackTileState extends State<TrackTile> {
   bool _hoverAlbum = false;
 
   @override
+  void initState() {
+    super.initState();
+    _asegurarEstadoFavorito();
+  }
+
+  @override
+  void didUpdateWidget(covariant TrackTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.likes != widget.likes ||
+        oldWidget.track.uri != widget.track.uri) {
+      _asegurarEstadoFavorito();
+    }
+  }
+
+  void _asegurarEstadoFavorito() {
+    final likes = widget.likes;
+    final uri = widget.track.uri;
+    if (likes != null && uri.isNotEmpty) {
+      likes.ensureKnown(uri);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (!widget.mostrarAlbum) return _construir(context, null);
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    if (!widget.mostrarAlbum && !experimental) return _construir(context, null);
     return LayoutBuilder(
-      builder: (context, constraints) => _construir(
-        context,
-        constraints.maxWidth >= 620 ? constraints.maxWidth * .26 : null,
-      ),
+      builder: (context, constraints) {
+        if (experimental) {
+          final anchoInterno = constraints.maxWidth - 2 * widget.margenExterno;
+          final anchoAlbum = widget.mostrarAlbum
+              ? MedidasTablaPistas.anchoAlbum(anchoInterno)
+              : null;
+          return _construirSpotify(
+            context,
+            anchoAlbum,
+            compacto: anchoInterno < MedidasTablaPistas.umbralCompacto,
+          );
+        }
+        return _construir(
+          context,
+          constraints.maxWidth >= 620 ? constraints.maxWidth * .26 : null,
+        );
+      },
     );
   }
 
-  Widget _numeroOIndicador(ThemeData theme, bool experimental) {
+  List<OpcionEnSitio> _opciones() {
+    final track = widget.track;
+    final actions = widget.actions;
+    return [
+      if (actions.onQueue != null)
+        OpcionEnSitio(
+          icono: Icons.queue_music,
+          texto: 'Añadir a la cola',
+          onTap: actions.onQueue!,
+        ),
+      if (actions.onAddToPlaylist != null)
+        OpcionEnSitio(
+          icono: Icons.playlist_add,
+          texto: 'Añadir a una playlist',
+          onTap: actions.onAddToPlaylist!,
+        ),
+      if (actions.onIrAlbum != null && track.album.isNotEmpty)
+        OpcionEnSitio(
+          icono: Icons.album_outlined,
+          texto: 'Ir al álbum',
+          onTap: actions.onIrAlbum!,
+        ),
+      if (actions.onIrArtista != null && track.listaDeArtistas.isNotEmpty)
+        OpcionEnSitio(
+          icono: Icons.person_outline,
+          texto: 'Ir al artista',
+          onTap: actions.onIrArtista!,
+        ),
+      if (actions.onRemove != null)
+        OpcionEnSitio(
+          icono: Icons.remove_circle_outline,
+          texto: actions.textoQuitar ?? 'Quitar de esta playlist',
+          onTap: actions.onRemove!,
+          destructiva: true,
+          confirmacion: actions.textoConfirmarQuitar ??
+              '¿Quitar «${track.name}» de esta playlist?',
+          textoConfirmar: 'Quitar',
+        ),
+      ];
+  }
+
+  Widget _numeroOIndicador(
+    ThemeData theme,
+    bool experimental, {
+    bool compacto = false,
+  }) {
     final actions = widget.actions;
     final isCurrent = widget.isCurrent;
     final isPlaying = widget.isPlaying;
@@ -107,7 +232,7 @@ class _TrackTileState extends State<TrackTile> {
                 isCurrent && isPlaying
                     ? Icons.pause_rounded
                     : Icons.play_arrow_rounded,
-                size: 18,
+                size: compacto ? 16 : 18,
                 color: colores.onSurface,
               ),
             ),
@@ -118,13 +243,22 @@ class _TrackTileState extends State<TrackTile> {
         return Center(child: _MiniEcualizador(color: colores.primary));
       }
     }
+    if (experimental) {
+      return Center(
+        child: Text(
+          '${widget.leadingNumber}',
+          maxLines: 1,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontSize: compacto ? 14 : 16,
+            color: isCurrent ? colores.primary : colores.onSurfaceVariant,
+          ),
+        ),
+      );
+    }
     return Text(
       '${widget.leadingNumber}',
       style: theme.textTheme.bodySmall?.copyWith(
-        color: (experimental && isCurrent)
-            ? colores.primary
-            : colores.onSurfaceVariant,
-        fontWeight: (experimental && isCurrent) ? FontWeight.w700 : null,
+        color: colores.onSurfaceVariant,
       ),
       textAlign: TextAlign.right,
     );
@@ -140,46 +274,12 @@ class _TrackTileState extends State<TrackTile> {
     final likes = widget.likes;
     final albumClickable =
         experimental && actions.onIrAlbum != null && track.album.isNotEmpty;
+    if (experimental) return _construirSpotify(context, anchoAlbum);
 
     final fila = DesplegableEnSitio(
       icono: widget.mostrarAlbum ? Icons.more_horiz : Icons.more_vert,
       tooltip: 'Más opciones',
-      opciones: [
-        if (actions.onQueue != null)
-          OpcionEnSitio(
-            icono: Icons.queue_music,
-            texto: 'Añadir a la cola',
-            onTap: actions.onQueue!,
-          ),
-        if (actions.onAddToPlaylist != null)
-          OpcionEnSitio(
-            icono: Icons.playlist_add,
-            texto: 'Añadir a una playlist',
-            onTap: actions.onAddToPlaylist!,
-          ),
-        if (actions.onIrAlbum != null && track.album.isNotEmpty)
-          OpcionEnSitio(
-            icono: Icons.album_outlined,
-            texto: 'Ir al álbum',
-            onTap: actions.onIrAlbum!,
-          ),
-        if (actions.onIrArtista != null && track.listaDeArtistas.isNotEmpty)
-          OpcionEnSitio(
-            icono: Icons.person_outline,
-            texto: 'Ir al artista',
-            onTap: actions.onIrArtista!,
-          ),
-        if (actions.onRemove != null)
-          OpcionEnSitio(
-            icono: Icons.remove_circle_outline,
-            texto: actions.textoQuitar ?? 'Quitar de esta playlist',
-            onTap: actions.onRemove!,
-            destructiva: true,
-            confirmacion: actions.textoConfirmarQuitar ??
-                '¿Quitar «${track.name}» de esta playlist?',
-            textoConfirmar: 'Quitar',
-          ),
-      ],
+      opciones: _opciones(),
       constructor: (context, disparador) {
         Widget albumWidget = Text(
           track.album,
@@ -282,12 +382,20 @@ class _TrackTileState extends State<TrackTile> {
       },
     );
 
+    return _envolver(context, fila);
+  }
+
+  /// Menú contextual, hover y arrastre: lo comparten la fila clásica y la
+  /// del tema Experimental.
+  Widget _envolver(BuildContext context, Widget fila) {
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final track = widget.track;
     final conContexto = RegionContextual(
       opciones: () => accionesContextualesDePista(
         context,
         pista: track,
-        actions: actions,
-        likes: likes,
+        actions: widget.actions,
+        likes: widget.likes,
       ),
       child: fila,
     );
@@ -311,6 +419,256 @@ class _TrackTileState extends State<TrackTile> {
           ? conHover
           : Opacity(opacity: 0.45, child: conHover),
       child: conHover,
+    );
+  }
+
+  /// Fila del tema Experimental al estilo del cliente de escritorio de Spotify:
+  /// 56 px, portada de 40, título de 16 px y resto en gris de 14 px. El botón
+  /// de guardar y el «⋯» solo aparecen al pasar el puntero (o si la canción ya
+  /// está guardada). En contenedores estrechos ([compacto], como el panel
+  /// derecho de Cola) se prescinde de los 120 px fijos de la columna derecha
+  /// para dar todo el ancho útil al título y al artista.
+  Widget _construirSpotify(
+    BuildContext context,
+    double? anchoAlbum, {
+    bool compacto = false,
+  }) {
+    final theme = Theme.of(context);
+    final colores = theme.colorScheme;
+    final track = widget.track;
+    final actions = widget.actions;
+    final isCurrent = widget.isCurrent;
+    final likes = widget.likes;
+    final albumClickable =
+        actions.onIrAlbum != null && track.album.isNotEmpty;
+    final relleno = widget.contentPadding ??
+        EdgeInsets.symmetric(
+          horizontal: compacto ? 10 : MedidasTablaPistas.margen,
+        );
+    final hueco = compacto ? 10.0 : MedidasTablaPistas.hueco;
+    final estiloTitulo = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .copyWith(
+          fontSize: compacto ? 14 : 16,
+          height: 1.3,
+          fontWeight: FontWeight.w400,
+          color: isCurrent ? colores.primary : colores.onSurface,
+        );
+    final estiloGris = (theme.textTheme.bodyMedium ?? const TextStyle())
+        .copyWith(
+          fontSize: compacto ? 12 : 14,
+          height: 1.3,
+          fontWeight: FontWeight.w400,
+          color: colores.onSurfaceVariant,
+        );
+
+    final fila = DesplegableEnSitio(
+      icono: Icons.more_horiz,
+      tooltip: 'Más opciones',
+      colorIcono: colores.onSurfaceVariant,
+      opciones: _opciones(),
+      constructor: (context, disparador) {
+        Widget album = Text(
+          track.album,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: estiloGris.copyWith(
+            color: albumClickable && _hoverAlbum
+                ? colores.onSurface
+                : colores.onSurfaceVariant,
+            decoration: albumClickable && _hoverAlbum
+                ? TextDecoration.underline
+                : null,
+            decorationColor: colores.onSurface,
+          ),
+        );
+        if (albumClickable) {
+          album = MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hoverAlbum = true),
+            onExit: (_) => setState(() => _hoverAlbum = false),
+            child: GestureDetector(onTap: actions.onIrAlbum, child: album),
+          );
+        }
+
+        Widget? corazon;
+        if (likes != null && track.uri.isNotEmpty && !compacto) {
+          corazon = ListenableBuilder(
+            listenable: likes,
+            builder: (context, _) => Visibility(
+              visible: _hovered || (likes.isSaved(track.uri) ?? false),
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: LikeButton(
+                likes: likes,
+                uri: track.uri,
+                pista: track,
+                size: 18,
+                caja: MedidasTablaPistas.anchoCelda,
+              ),
+            ),
+          );
+        }
+
+        Widget trailingCompacto() {
+          final tieneLikes = likes != null && track.uri.isNotEmpty;
+          Widget construir(bool mostrarLike) {
+            if (!mostrarLike && !_hovered) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (mostrarLike)
+                    LikeButton(
+                      likes: likes!,
+                      uri: track.uri,
+                      pista: track,
+                      size: 16,
+                      caja: 28,
+                    ),
+                  if (_hovered) SizedBox(width: 28, child: disparador),
+                ],
+              ),
+            );
+          }
+
+          if (!tieneLikes) return construir(false);
+          return ListenableBuilder(
+            listenable: likes,
+            builder: (context, _) =>
+                construir(_hovered || (likes.isSaved(track.uri) ?? false)),
+          );
+        }
+
+        return Material(
+          color: _hovered
+              ? colores.onSurface.withValues(alpha: 0.10)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(4),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: actions.onPlay,
+            hoverColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            splashColor: Colors.transparent,
+            focusColor: colores.onSurface.withValues(alpha: 0.10),
+            child: SizedBox(
+              height: MedidasTablaPistas.altoFila,
+              child: Padding(
+                padding: relleno,
+                child: Row(
+                  children: [
+                    if (widget.leadingNumber != null) ...[
+                      SizedBox(
+                        width: compacto ? 20 : MedidasTablaPistas.anchoNumero,
+                        child: _numeroOIndicador(
+                          theme,
+                          true,
+                          compacto: compacto,
+                        ),
+                      ),
+                      SizedBox(width: compacto ? 8 : MedidasTablaPistas.hueco),
+                    ],
+                    if (widget.mostrarPortada) ...[
+                      ArtImage(
+                        url: widget.showArt ? track.artSmall : null,
+                        size: MedidasTablaPistas.anchoPortada,
+                      ),
+                      SizedBox(width: hueco),
+                    ],
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            track.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: estiloTitulo,
+                          ),
+                          if (actions.onArtistaTap != null)
+                            LineaDeArtistas(
+                              artistas: track.listaDeArtistas,
+                              texto: track.artists,
+                              estilo: estiloGris,
+                              onAbrir: (a) =>
+                                  actions.onArtistaTap!(a.comoArtista),
+                            )
+                          else
+                            Text(
+                              track.artists,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: estiloGris,
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (anchoAlbum != null)
+                      SizedBox(
+                        width: anchoAlbum + MedidasTablaPistas.hueco,
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            left: MedidasTablaPistas.hueco,
+                          ),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: album,
+                          ),
+                        ),
+                      ),
+                    if (compacto)
+                      trailingCompacto()
+                    else ...[
+                      const SizedBox(width: MedidasTablaPistas.hueco),
+                      SizedBox(
+                        width: MedidasTablaPistas.anchoUltima,
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: MedidasTablaPistas.anchoCelda,
+                              child: corazon,
+                            ),
+                            Expanded(
+                              child: Text(
+                                formatMs(track.durationMs),
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                style: estiloGris,
+                              ),
+                            ),
+                            SizedBox(
+                              width: MedidasTablaPistas.anchoCelda,
+                              child: Visibility(
+                                visible: _hovered,
+                                maintainSize: true,
+                                maintainAnimation: true,
+                                maintainState: true,
+                                child: disparador,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    return _envolver(
+      context,
+      widget.margenExterno > 0
+          ? Padding(
+              padding: EdgeInsets.symmetric(horizontal: widget.margenExterno),
+              child: fila,
+            )
+          : fila,
     );
   }
 }
@@ -528,27 +886,38 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
   Widget build(BuildContext context) {
     final colores = Theme.of(context).colorScheme;
     final consulta = controlador.text.trim();
+    final estiloCampo = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      fontSize: 14,
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+      padding: const EdgeInsets.fromLTRB(
+        MedidasTablaPistas.margenExterno,
+        4,
+        MedidasTablaPistas.margenExterno,
+        8,
+      ),
       child: Row(
         children: [
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 260),
             child: SizedBox(
-              height: 36,
+              height: 32,
               child: TextField(
                 controller: controlador,
                 onChanged: onCambiarConsulta,
-                style: Theme.of(context).textTheme.bodySmall,
+                style: estiloCampo,
                 decoration: InputDecoration(
-                  hintText: 'Buscar en esta lista',
+                  hintText: textoFijoVisible(context, 'Buscar en esta lista'),
+                  hintStyle: estiloCampo?.copyWith(
+                    color: colores.onSurfaceVariant,
+                  ),
                   isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  prefixIcon: const Icon(Icons.search, size: 17),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                  prefixIcon: const Icon(Icons.search, size: 18),
                   suffixIcon: controlador.text.isEmpty
                       ? null
                       : IconButton(
-                          tooltip: 'Borrar filtro',
+                          tooltip: textoFijoVisible(context, 'Borrar filtro'),
                           iconSize: 16,
                           padding: EdgeInsets.zero,
                           onPressed: () {
@@ -558,9 +927,9 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
                           icon: const Icon(Icons.close),
                         ),
                   filled: true,
-                  fillColor: colores.surfaceContainerHigh,
+                  fillColor: colores.onSurface.withValues(alpha: 0.10),
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(4),
                     borderSide: BorderSide.none,
                   ),
                 ),
@@ -598,8 +967,16 @@ class EncabezadoPistas extends StatelessWidget {
     this.orden,
     this.ascendente = true,
     this.onCambiarOrden,
+    this.margenExterno = 0,
+    this.mostrarAlbum = true,
   });
 
+  /// Tema Experimental: mismo margen exterior que las filas ([TrackTile]).
+  final double margenExterno;
+
+  /// `false` en pantallas de álbum, donde las filas no muestran columna de
+  /// álbum y dejar el título en la cabecera crearía un hueco vacío.
+  final bool mostrarAlbum;
   final OrdenPistas? orden;
   final bool ascendente;
   final void Function(OrdenPistas columna)? onCambiarOrden;
@@ -610,13 +987,25 @@ class EncabezadoPistas extends StatelessWidget {
     required OrdenPistas columna,
     TextStyle? style,
     bool esTextoFijo = false,
+    Widget? icono,
   }) {
     final colores = Theme.of(context).colorScheme;
     final activo = orden == columna && columna != OrdenPistas.defecto;
     final child = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Flexible(
+        if (icono != null)
+          Tooltip(
+            message: esTextoFijo ? etiqueta : textoFijoVisible(context, etiqueta),
+            child: IconTheme.merge(
+              data: IconThemeData(
+                color: activo ? colores.primary : style?.color,
+              ),
+              child: icono,
+            ),
+          )
+        else
+          Flexible(
           child: esTextoFijo
               ? Text(
                   etiqueta,
@@ -639,11 +1028,14 @@ class EncabezadoPistas extends StatelessWidget {
           ),
       ],
     );
-    if (onCambiarOrden == null || !EstiloNeoFy.de(context).esExperimental) {
+    if (!EstiloNeoFy.de(context).esExperimental) {
       return esTextoFijo
           ? Text(etiqueta, style: style)
           : T(etiqueta, style: style, maxLines: 1, overflow: TextOverflow.ellipsis);
     }
+    // Sin manejador de orden (cola, búsqueda) la columna se ve igual, solo
+    // que no responde al clic; así el reloj de «Duración» no se pierde.
+    if (onCambiarOrden == null) return child;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -654,8 +1046,114 @@ class EncabezadoPistas extends StatelessWidget {
     );
   }
 
+  /// Cabecera de la tabla al estilo de Spotify: 36 px, letras grises de 14 px,
+  /// línea fina debajo y un reloj en la columna de duración.
+  Widget _construirSpotify(BuildContext context) {
+    final theme = Theme.of(context);
+    final colores = theme.colorScheme;
+    final style = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w400,
+      color: colores.onSurfaceVariant,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final anchoAlbum = mostrarAlbum
+            ? MedidasTablaPistas.anchoAlbumEnTabla(
+                constraints.maxWidth,
+                margenExterno,
+              )
+            : null;
+        return ColoredBox(
+          color: colores.surface,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: margenExterno),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: colores.onSurface.withValues(alpha: 0.10),
+                  ),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MedidasTablaPistas.margen,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: MedidasTablaPistas.anchoNumero,
+                      child: Center(
+                        child: _celdaOrdenable(
+                          context,
+                          etiqueta: '#',
+                          columna: OrdenPistas.defecto,
+                          style: style,
+                          esTextoFijo: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: MedidasTablaPistas.hueco),
+                    Expanded(
+                      child: _celdaOrdenable(
+                        context,
+                        etiqueta: 'Título',
+                        columna: OrdenPistas.titulo,
+                        style: style,
+                      ),
+                    ),
+                    if (anchoAlbum != null)
+                      SizedBox(
+                        width: anchoAlbum + MedidasTablaPistas.hueco,
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            left: MedidasTablaPistas.hueco,
+                          ),
+                          child: _celdaOrdenable(
+                            context,
+                            etiqueta: 'Álbum',
+                            columna: OrdenPistas.album,
+                            style: style,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: MedidasTablaPistas.hueco),
+                    SizedBox(
+                      width: MedidasTablaPistas.anchoUltima,
+                      child: Row(
+                        children: [
+                          const SizedBox(width: MedidasTablaPistas.anchoCelda),
+                          Expanded(
+                            child: Center(
+                              child: _celdaOrdenable(
+                                context,
+                                etiqueta: 'Duración',
+                                columna: OrdenPistas.duracion,
+                                style: style,
+                                icono: const Icon(Icons.schedule, size: 16),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: MedidasTablaPistas.anchoCelda),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (EstiloNeoFy.de(context).esExperimental) {
+      return _construirSpotify(context);
+    }
     final theme = Theme.of(context);
     final style = theme.textTheme.labelMedium?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,

@@ -6,6 +6,7 @@ import 'audio_fallback_sidecar.dart';
 import 'audio_stream_resolver.dart';
 import 'models.dart';
 import 'playback_backend.dart';
+import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import 'spotify_api.dart';
 import 'track_catalog.dart';
 import 'track_matcher.dart';
@@ -51,6 +52,11 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   bool _isPlaying = false;
   int _positionMs = 0;
+
+  /// Latencia de la salida de audio según el motor: la posición que se oye es
+  /// `_positionMs - _latenciaSalidaMs`. Vale 0 hasta el primer estado tras un
+  /// seek o un cambio de pista.
+  int _latenciaSalidaMs = 0;
   int _durationMs = 0;
   bool _shuffle = false;
   bool _smartShuffle = false;
@@ -299,6 +305,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         ? positionMs.clamp(0, _durationMs)
         : (positionMs < 0 ? 0 : positionMs);
     _positionMs = clamped;
+    _latenciaSalidaMs = 0;
     _emitirEstado();
     if (_sidecar.isRunning) {
       await _sidecar.seek(clamped);
@@ -585,6 +592,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     _prefetchedTrackId = null;
     _activeVideoId = null;
     _positionMs = startMs;
+    _latenciaSalidaMs = 0;
     _durationMs = track.durationMs;
     if (!esCrossfade) {
       _isPlaying = false;
@@ -687,11 +695,19 @@ class LocalFallbackBackend implements PlaybackBackend {
         if (track == null || ev.trackId != track.id) return;
         _isPlaying = ev.status == 'playing';
         _positionMs = ev.positionMs;
+        _latenciaSalidaMs = ev.status == 'playing' ? ev.outputLatencyMs : 0;
         if (ev.durationMs > 0) {
           _durationMs = ev.durationMs;
           if (track.durationMs <= 0) {
             _currentTrack = track.copyWith(durationMs: ev.durationMs);
             _catalog.registrar(_currentTrack!);
+          } else if ((track.durationMs - ev.durationMs).abs() >
+              kToleranciaDuracionLetraMs) {
+            // El audio de respaldo no es la edición que lista Spotify (intro
+            // u outro distintos): la duración que importa, para la barra de
+            // progreso y para elegir una letra que encaje, es la del audio
+            // que de verdad suena. Solo se cambia la pista en curso.
+            _currentTrack = track.copyWith(durationMs: ev.durationMs);
           }
         }
         _emitirEstado();
@@ -795,7 +811,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       track: current,
       limpiarTrack: current == null,
       isPlaying: _isPlaying,
-      progressMs: _positionMs,
+      progressMs: max(0, _positionMs - _latenciaSalidaMs),
       shuffle: _shuffle,
       smartShuffle: _smartShuffle,
       repeat: _repeat,

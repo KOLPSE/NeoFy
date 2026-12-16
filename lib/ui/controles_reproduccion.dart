@@ -73,6 +73,7 @@ class ControlesDeTransporte extends StatelessWidget {
     this.sobreOscuro = false,
     this.tamanoIconoSecundario = 20,
     this.separacion = 0,
+    this.estiloSpotify = false,
   });
 
   final PlayerController player;
@@ -83,11 +84,16 @@ class ControlesDeTransporte extends StatelessWidget {
   final double tamanoIconoSecundario;
   final double separacion;
 
+  /// Botones de 32 px con iconos de 16 px y play blanco, como el cliente de
+  /// escritorio de Spotify. Solo lo pide el tema Experimental.
+  final bool estiloSpotify;
+
   @override
   Widget build(BuildContext context) {
     final state = player.state;
     final theme = Theme.of(context);
     final colorInactivo = sobreOscuro ? Colors.white70 : null;
+    if (estiloSpotify) return _construirSpotify(context);
 
     final modoAleatorio = player.modoAleatorio;
     final String shuffleTooltip;
@@ -160,6 +166,95 @@ class ControlesDeTransporte extends StatelessWidget {
             color: state.repeat == 'off'
                 ? colorInactivo
                 : theme.colorScheme.primary,
+            onPressed: () => unawaited(player.cycleRepeat()),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+extension on ControlesDeTransporte {
+  Widget _construirSpotify(BuildContext context) {
+    final state = player.state;
+    final esquema = Theme.of(context).colorScheme;
+    final modoAleatorio = player.modoAleatorio;
+    final aleatorioActivo = modoAleatorio != ModoAleatorio.apagado;
+    final repetirActivo = state.repeat != 'off';
+    final estiloBase = estiloBotonBarraSpotify(esquema);
+
+    ButtonStyle estiloToggle(bool activo) => activo
+        ? estiloBase.copyWith(
+            foregroundColor: WidgetStatePropertyAll(esquema.primary),
+          )
+        : estiloBase;
+
+    const hueco = SizedBox(width: 8);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IndicadorDePuntoActivo(
+          activo: aleatorioActivo,
+          mostrarPunto: true,
+          bottom: 0,
+          child: IconButton(
+            tooltip: switch (modoAleatorio) {
+              ModoAleatorio.apagado => 'Aleatorio: Apagado',
+              ModoAleatorio.estandar => 'Aleatorio',
+              ModoAleatorio.inteligente => 'Aleatorio inteligente',
+            },
+            style: estiloToggle(aleatorioActivo),
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            iconSize: 16,
+            icon: Icon(
+              modoAleatorio == ModoAleatorio.inteligente
+                  ? Icons.auto_awesome
+                  : Icons.shuffle,
+            ),
+            onPressed: () => unawaited(
+              player.ciclarModoAleatorio(likes: likes, home: home),
+            ),
+          ),
+        ),
+        hueco,
+        BotonSaltoExpresivo(
+          tooltip: 'Anterior',
+          icono: Icons.skip_previous,
+          direccion: -1,
+          estiloSpotify: true,
+          onPressed: () => unawaited(player.previous()),
+        ),
+        hueco,
+        BotonPlayExpresivo(
+          tooltip: state.isPlaying ? 'Pausar' : 'Reproducir',
+          sonando: state.isPlaying,
+          estiloSpotify: true,
+          onPressed: () => unawaited(player.togglePlay()),
+        ),
+        hueco,
+        BotonSaltoExpresivo(
+          tooltip: 'Siguiente',
+          icono: Icons.skip_next,
+          direccion: 1,
+          estiloSpotify: true,
+          onPressed: () => unawaited(player.next()),
+        ),
+        hueco,
+        IndicadorDePuntoActivo(
+          activo: repetirActivo,
+          mostrarPunto: true,
+          bottom: 0,
+          child: IconButton(
+            tooltip: 'Repetir',
+            style: estiloToggle(repetirActivo),
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            iconSize: 16,
+            icon: Icon(
+              state.repeat == 'track' ? Icons.repeat_one : Icons.repeat,
+            ),
             onPressed: () => unawaited(player.cycleRepeat()),
           ),
         ),
@@ -303,6 +398,7 @@ class ControlDeVolumen extends StatefulWidget {
 class _ControlDeVolumenState extends State<ControlDeVolumen> {
   final ValueNotifier<double?> _dragVolume = ValueNotifier(null);
   Timer? _debounceVolumenRueda;
+  bool _encima = false;
 
   @override
   void dispose() {
@@ -346,18 +442,21 @@ class _ControlDeVolumenState extends State<ControlDeVolumen> {
               children: [
                 IconButton(
                   tooltip: muteado ? 'Activar sonido' : 'Silenciar',
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                  style: widget.estiloCompacto
+                      ? estiloBotonBarraSpotify(
+                          Theme.of(context).colorScheme,
+                        )
+                      : const ButtonStyle(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
-                  ),
+                  constraints: widget.estiloCompacto
+                      ? const BoxConstraints.tightFor(width: 32, height: 32)
+                      : const BoxConstraints.tightFor(width: 28, height: 28),
                   icon: IconoDeVolumen(
                     volumen: shown,
                     muteado: muteado,
-                    tamano: 20,
+                    tamano: widget.estiloCompacto ? 18 : 20,
                     color: widget.colorIcono,
                   ),
                   color: widget.colorIcono,
@@ -367,13 +466,24 @@ class _ControlDeVolumenState extends State<ControlDeVolumen> {
                   child: widget.estiloCompacto
                       ? SliderTheme(
                           data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 5,
+                            // Como el cliente de Spotify: línea blanca de 4 px
+                            // que se vuelve verde con el pulgar al pasar el
+                            // ratón.
+                            trackHeight: 4,
+                            trackShape: const RoundedRectSliderTrackShape(),
+                            activeTrackColor: _encima || dragVol != null
+                                ? Theme.of(context).colorScheme.primary
+                                : Theme.of(context).colorScheme.onSurface,
+                            inactiveTrackColor: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withValues(alpha: 0.3),
+                            thumbColor:
+                                Theme.of(context).colorScheme.onSurface,
+                            thumbShape: PulgarDeSpotify(
+                              visible: _encima || dragVol != null,
                             ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 8,
-                            ),
+                            overlayShape: SliderComponentShape.noOverlay,
                           ),
                           child: slider,
                         )
@@ -391,6 +501,14 @@ class _ControlDeVolumenState extends State<ControlDeVolumen> {
             ),
           ),
         );
+
+        if (widget.estiloCompacto) {
+          control = MouseRegion(
+            onEnter: (_) => setState(() => _encima = true),
+            onExit: (_) => setState(() => _encima = false),
+            child: control,
+          );
+        }
 
         if (!widget.soportaRueda) return control;
 

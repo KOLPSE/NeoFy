@@ -76,6 +76,10 @@ enum OutEvent {
         position_ms: u64,
         duration_ms: u64,
         crossfade_active: bool,
+        /// Tiempo que tarda lo ya decodificado en oírse (búfer de la salida).
+        /// La posición real que oye el usuario es `position_ms - output_latency_ms`.
+        #[serde(default)]
+        output_latency_ms: u64,
     },
     Ended {
         track_id: String,
@@ -648,6 +652,11 @@ struct CrossfadeMix {
 trait AudioSink {
     fn sample_rate(&self) -> u32;
     fn write_stereo_f32(&mut self, samples: &[f32]) -> Result<(), String>;
+
+    /// Latencia estimada entre escribir una muestra y que suene.
+    fn output_latency_ms(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -698,6 +707,13 @@ impl AudioSink for LinuxPulseSink {
         self.simple
             .write(&self.byte_scratch)
             .map_err(|e| format!("PulseAudio write fallo: {e}"))
+    }
+
+    fn output_latency_ms(&self) -> u64 {
+        self.simple
+            .get_latency()
+            .map(|l| l.0 / 1000)
+            .unwrap_or(0)
     }
 }
 
@@ -846,6 +862,12 @@ impl AudioSink for CpalAudioSink {
             Duration::from_secs(2),
         )
     }
+
+    fn output_latency_ms(&self) -> u64 {
+        // Lo que espera en el anillo aún no ha llegado al dispositivo.
+        let pendientes = self.ring.lock().map(|g| g.len()).unwrap_or(0);
+        (pendientes as u64 * 1000) / (self.sample_rate as u64 * OUTPUT_CHANNELS as u64).max(1)
+    }
 }
 
 fn open_default_sink() -> Result<Box<dyn AudioSink>, String> {
@@ -973,6 +995,7 @@ fn run_loop(rx: Receiver<Command>) {
                         position_ms: 0,
                         duration_ms: 0,
                         crossfade_active: false,
+                    output_latency_ms: 0,
                     });
                 }
                 Command::Pause => {
@@ -984,6 +1007,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: cf.incoming.position_ms(),
                             duration_ms: cf.incoming.duration_ms,
                             crossfade_active: true,
+                    output_latency_ms: 0,
                         });
                     } else if let Some(deck) = active.as_ref() {
                         emit_event(&OutEvent::State {
@@ -992,6 +1016,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: deck.position_ms(),
                             duration_ms: deck.duration_ms,
                             crossfade_active: false,
+                    output_latency_ms: 0,
                         });
                     }
                 }
@@ -1004,6 +1029,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: cf.incoming.position_ms(),
                             duration_ms: cf.incoming.duration_ms,
                             crossfade_active: true,
+                    output_latency_ms: 0,
                         });
                     } else if let Some(deck) = active.as_ref() {
                         emit_event(&OutEvent::State {
@@ -1012,6 +1038,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: deck.position_ms(),
                             duration_ms: deck.duration_ms,
                             crossfade_active: false,
+                    output_latency_ms: 0,
                         });
                     }
                 }
@@ -1042,6 +1069,7 @@ fn run_loop(rx: Receiver<Command>) {
                                     position_ms: pos,
                                     duration_ms: dur,
                                     crossfade_active: false,
+                    output_latency_ms: 0,
                                 });
                             }
                             Err(msg) => {
@@ -1061,6 +1089,7 @@ fn run_loop(rx: Receiver<Command>) {
                                 position_ms: deck.position_ms(),
                                 duration_ms: deck.duration_ms,
                                 crossfade_active: false,
+                    output_latency_ms: 0,
                             }),
                             Err(msg) => emit_event(&OutEvent::Error {
                                 track_id: deck.track_id.clone(),
@@ -1085,6 +1114,7 @@ fn run_loop(rx: Receiver<Command>) {
                         position_ms: start_ms,
                         duration_ms: 0,
                         crossfade_active: false,
+                    output_latency_ms: 0,
                     });
                     if let Err(msg) = ensure_sink(&mut sink, &mut output_rate) {
                         active = None;
@@ -1113,6 +1143,7 @@ fn run_loop(rx: Receiver<Command>) {
                                 position_ms: pos,
                                 duration_ms: dur,
                                 crossfade_active: false,
+                    output_latency_ms: 0,
                             });
                             last_emit = Instant::now();
                         }
@@ -1168,6 +1199,7 @@ fn run_loop(rx: Receiver<Command>) {
                                     position_ms: pos,
                                     duration_ms: dur,
                                     crossfade_active: false,
+                    output_latency_ms: 0,
                                 });
                             }
                             Err(err) => emit_event(&OutEvent::Error {
@@ -1203,6 +1235,7 @@ fn run_loop(rx: Receiver<Command>) {
                                 position_ms: pos,
                                 duration_ms: dur,
                                 crossfade_active: true,
+                    output_latency_ms: 0,
                             });
                             last_emit = Instant::now();
                         }
@@ -1311,6 +1344,7 @@ fn run_loop(rx: Receiver<Command>) {
                     position_ms: promoted.position_ms(),
                     duration_ms: promoted.duration_ms,
                     crossfade_active: false,
+                    output_latency_ms: sink.as_ref().map(|s| s.output_latency_ms()).unwrap_or(0),
                 });
                 active = Some(promoted);
                 last_emit = Instant::now();
@@ -1321,6 +1355,7 @@ fn run_loop(rx: Receiver<Command>) {
                     position_ms: cf.incoming.position_ms(),
                     duration_ms: cf.incoming.duration_ms,
                     crossfade_active: true,
+                    output_latency_ms: sink.as_ref().map(|s| s.output_latency_ms()).unwrap_or(0),
                 });
                 last_emit = Instant::now();
             }
@@ -1358,6 +1393,7 @@ fn run_loop(rx: Receiver<Command>) {
                     position_ms: deck.position_ms(),
                     duration_ms: deck.duration_ms,
                     crossfade_active: false,
+                    output_latency_ms: sink.as_ref().map(|s| s.output_latency_ms()).unwrap_or(0),
                 });
                 last_emit = Instant::now();
             }

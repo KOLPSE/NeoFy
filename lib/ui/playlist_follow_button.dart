@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/followed_playlists_store.dart';
 import '../core/models.dart';
 import '../core/spotify_api.dart';
+import 'cabecera_coleccion.dart' show BotonAccionColeccion;
 import 'corazon_animado.dart';
 import 'texto_traducido.dart';
 
@@ -16,6 +17,7 @@ class PlaylistFollowButton extends StatefulWidget {
     this.esPropia = false,
     this.onCambio,
     this.size = 20,
+    this.estiloSpotify = false,
   });
 
   final FollowedPlaylistsStore followed;
@@ -23,6 +25,10 @@ class PlaylistFollowButton extends StatefulWidget {
   final bool esPropia;
   final void Function(Playlist playlist, bool ahoraSeguida)? onCambio;
   final double size;
+
+  /// Tema Experimental: círculo con «+» para guardar y círculo verde con
+  /// marca cuando ya está guardada, en lugar del corazón.
+  final bool estiloSpotify;
 
   @override
   State<PlaylistFollowButton> createState() => _PlaylistFollowButtonState();
@@ -125,6 +131,16 @@ class _PlaylistFollowButtonState extends State<PlaylistFollowButton> {
         : seguida
             ? 'Quitar de mis playlists'
             : 'Guardar en mis playlists';
+    if (widget.estiloSpotify) {
+      return BotonAccionColeccion(
+        icono: seguida
+            ? Icons.check_circle_rounded
+            : Icons.add_circle_outline_rounded,
+        tooltip: tooltip,
+        activo: seguida,
+        onPressed: _pulsar,
+      );
+    }
     return CorazonAnimado(
       lleno: seguida,
       size: widget.size,

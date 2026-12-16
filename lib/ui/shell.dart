@@ -32,6 +32,8 @@ import 'art_image.dart';
 import 'atajos.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
+import 'botones_transporte.dart' show estiloBotonBarraSpotify;
+import 'fila_biblioteca_spotify.dart';
 import 'movimiento.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
@@ -734,9 +736,11 @@ class _AppShellState extends State<AppShell> {
                   final derVisibleEnColumna = !expandido && !flotandoEnEstrecho;
                   final derExpandido = derVisibleEnColumna && !plegado;
 
-                  final anchoIzqDefecto = nocturno
+                  final anchoIzqDefecto = estilo.esExperimental
+                      ? 280.0
+                      : nocturno
                       ? (constraints.maxWidth * .17)
-                          .clamp(_Sidebar.anchoExpandido, 320.0)
+                            .clamp(_Sidebar.anchoExpandido, 320.0)
                       : _Sidebar.anchoExpandido;
                   final anchoIzqBase = _anchoIzqDrag ??
                       widget.settings.anchoSidebarIzquierdo ??
@@ -2539,7 +2543,21 @@ class _Sidebar extends StatelessWidget {
               children: [
                 Semantics(
                   expanded: !plegado,
-                  child: IconButton.filledTonal(
+                  child: experimental
+                      ? IconButton(
+                          tooltip: plegado
+                              ? 'Expandir barra lateral'
+                              : 'Contraer barra lateral',
+                          onPressed: onTogglePlegado,
+                          iconSize: 22,
+                          style: estiloBotonBarraSpotify(colores),
+                          icon: Icon(
+                            plegado
+                                ? Icons.last_page_rounded
+                                : Icons.first_page_rounded,
+                          ),
+                        )
+                      : IconButton.filledTonal(
                     tooltip: plegado
                         ? 'Expandir barra lateral'
                         : 'Contraer barra lateral',
@@ -2573,7 +2591,13 @@ class _Sidebar extends StatelessWidget {
                           'Biblioteca',
                           maxLines: 1,
                           overflow: TextOverflow.clip,
-                          style: tema.textTheme.titleMedium,
+                          style: experimental
+                              ? tema.textTheme.titleMedium?.copyWith(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: colores.onSurfaceVariant,
+                                )
+                              : tema.textTheme.titleMedium,
                         ),
                       ),
                     ),
@@ -2622,22 +2646,20 @@ class _Sidebar extends StatelessWidget {
                             horizontal: mostrarTextoCrear ? 10 : 7,
                           ),
                           decoration: BoxDecoration(
-                            color: colores.surfaceContainerHigh,
+                            color: colores.onSurface.withValues(alpha: 0.07),
                             borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: colores.outlineVariant.withValues(alpha: 0.6),
-                            ),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.add, size: 18, color: colores.onSurface),
+                              Icon(Icons.add, size: 20, color: colores.onSurface),
                               if (mostrarTextoCrear) ...[
                                 const SizedBox(width: 4),
                                 T(
                                   'Crear',
-                                  style: tema.textTheme.labelMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
+                                  style: tema.textTheme.bodyMedium?.copyWith(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ],
@@ -2846,53 +2868,111 @@ class _Sidebar extends StatelessWidget {
     final colores = tema.colorScheme;
     final orden = settings.bibliotecaOrden;
     final vista = settings.bibliotecaVista;
+    final experimental = EstiloNeoFy.de(context).esExperimental;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (filtroBiblioteca != 'todos')
-                Tooltip(
-                  message: 'Mostrar todo',
-                  child: InkWell(
-                    onTap: onLimpiarFiltroBiblioteca,
-                    customBorder: const CircleBorder(),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: colores.surfaceContainerHigh,
-                        shape: BoxShape.circle,
+        if (experimental)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (filtroBiblioteca != 'todos') ...[
+                    Tooltip(
+                      message: 'Mostrar todo',
+                      child: InkWell(
+                        onTap: onLimpiarFiltroBiblioteca,
+                        customBorder: const CircleBorder(),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colores.onSurface.withValues(alpha: 0.07),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const SizedBox.square(
+                            dimension: 32,
+                            child: Icon(Icons.close, size: 16),
+                          ),
+                        ),
                       ),
-                      child: const SizedBox.square(
-                        dimension: 26,
-                        child: Icon(Icons.close, size: 14),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (filtroBiblioteca == 'todos' ||
+                      filtroBiblioteca == 'playlists') ...[
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'Playlists',
+                      activo: filtroBiblioteca == 'playlists',
+                      onTap: () => onCambiarFiltroBiblioteca('playlists'),
+                    ),
+                    if (filtroBiblioteca == 'todos') const SizedBox(width: 6),
+                  ],
+                  if (filtroBiblioteca == 'todos' ||
+                      filtroBiblioteca == 'artistas') ...[
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'Artistas',
+                      activo: filtroBiblioteca == 'artistas',
+                      onTap: () => onCambiarFiltroBiblioteca('artistas'),
+                    ),
+                    if (filtroBiblioteca == 'todos') const SizedBox(width: 6),
+                  ],
+                  if (filtroBiblioteca == 'todos' ||
+                      filtroBiblioteca == 'albumes')
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'Álbumes',
+                      activo: filtroBiblioteca == 'albumes',
+                      onTap: () => onCambiarFiltroBiblioteca('albumes'),
+                    ),
+                ],
+              ),
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (filtroBiblioteca != 'todos')
+                  Tooltip(
+                    message: 'Mostrar todo',
+                    child: InkWell(
+                      onTap: onLimpiarFiltroBiblioteca,
+                      customBorder: const CircleBorder(),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colores.surfaceContainerHigh,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const SizedBox.square(
+                          dimension: 26,
+                          child: Icon(Icons.close, size: 14),
+                        ),
                       ),
                     ),
                   ),
+                _ChipFiltroBiblioteca(
+                  etiqueta: 'Playlists',
+                  activo: filtroBiblioteca == 'playlists',
+                  onTap: () => onCambiarFiltroBiblioteca('playlists'),
                 ),
-              _ChipFiltroBiblioteca(
-                etiqueta: 'Playlists',
-                activo: filtroBiblioteca == 'playlists',
-                onTap: () => onCambiarFiltroBiblioteca('playlists'),
-              ),
-              _ChipFiltroBiblioteca(
-                etiqueta: 'Artistas',
-                activo: filtroBiblioteca == 'artistas',
-                onTap: () => onCambiarFiltroBiblioteca('artistas'),
-              ),
-              _ChipFiltroBiblioteca(
-                etiqueta: 'Álbumes',
-                activo: filtroBiblioteca == 'albumes',
-                onTap: () => onCambiarFiltroBiblioteca('albumes'),
-              ),
-            ],
+                _ChipFiltroBiblioteca(
+                  etiqueta: 'Artistas',
+                  activo: filtroBiblioteca == 'artistas',
+                  onTap: () => onCambiarFiltroBiblioteca('artistas'),
+                ),
+                _ChipFiltroBiblioteca(
+                  etiqueta: 'Álbumes',
+                  activo: filtroBiblioteca == 'albumes',
+                  onTap: () => onCambiarFiltroBiblioteca('albumes'),
+                ),
+              ],
+            ),
           ),
-        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: Row(
@@ -2986,13 +3066,20 @@ class _Sidebar extends StatelessWidget {
                             'creador' => 'Creador',
                             _ => 'Recientes',
                           },
-                          style: tema.textTheme.labelSmall?.copyWith(
-                            color: colores.onSurfaceVariant,
-                          ),
+                          style: (experimental
+                                  ? tema.textTheme.bodyMedium?.copyWith(
+                                      fontSize: 14,
+                                    )
+                                  : tema.textTheme.labelSmall)
+                              ?.copyWith(color: colores.onSurfaceVariant),
                         ),
                         const SizedBox(width: 4),
                       ],
-                      Icon(Icons.sort, size: 17, color: colores.onSurfaceVariant),
+                      Icon(
+                        Icons.sort,
+                        size: experimental ? 18 : 17,
+                        color: colores.onSurfaceVariant,
+                      ),
                     ],
                   ),
                 ),
@@ -4541,28 +4628,76 @@ class _LikedLibraryTileState extends State<_LikedLibraryTile> {
         : count == 1
         ? 'Playlist · 1 canción'
         : 'Playlist · $count canciones';
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+
+    List<OpcionEnSitio> opciones() => [
+      OpcionEnSitio(
+        icono: Icons.play_arrow_rounded,
+        texto: 'Reproducir',
+        onTap: widget.onPlay,
+      ),
+      if (widget.onToggleFijar != null)
+        OpcionEnSitio(
+          icono: widget.fijada ? Icons.push_pin : Icons.push_pin_outlined,
+          texto: widget.fijada
+              ? 'Desfijar de Biblioteca'
+              : 'Fijar en Biblioteca',
+          onTap: widget.onToggleFijar!,
+        ),
+      OpcionEnSitio(
+        icono: Icons.favorite,
+        texto: 'Abrir Canciones que te gustan',
+        onTap: widget.onTap,
+      ),
+    ];
+
+    if (experimental) {
+      return RegionContextual(
+        opciones: opciones,
+        child: FilaBibliotecaSpotify(
+          titulo: textoFijoVisible(context, 'Canciones que te gustan'),
+          subtitulo: unirTipoYDato(
+            context,
+            'Playlist',
+            dato: count == null
+                ? ''
+                : count == 1
+                ? '1 canción'
+                : '$count canciones',
+            traducirDato: true,
+          ),
+          seleccionada: widget.selected,
+          sonando: widget.playing,
+          fijada: widget.fijada,
+          mostrarAltavoz: widget.playing && widget.isPlaying,
+          onTap: widget.onTap,
+          portada: (encima) => _CaratulaConPlayHover(
+            size: 48,
+            hovered: encima,
+            playing: widget.playing,
+            isPlaying: widget.isPlaying,
+            onPlay: widget.onPlay,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [colors.primary, colors.tertiary],
+                ),
+              ),
+              child: const Icon(
+                Icons.favorite_rounded,
+                color: Colors.white,
+                size: 22,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return RegionContextual(
-      opciones: () => [
-        OpcionEnSitio(
-          icono: Icons.play_arrow_rounded,
-          texto: 'Reproducir',
-          onTap: widget.onPlay,
-        ),
-        if (widget.onToggleFijar != null)
-          OpcionEnSitio(
-            icono: widget.fijada ? Icons.push_pin : Icons.push_pin_outlined,
-            texto: widget.fijada
-                ? 'Desfijar de Biblioteca'
-                : 'Fijar en Biblioteca',
-            onTap: widget.onToggleFijar!,
-          ),
-        OpcionEnSitio(
-          icono: Icons.favorite,
-          texto: 'Abrir Canciones que te gustan',
-          onTap: widget.onTap,
-        ),
-      ],
+      opciones: opciones,
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -4686,17 +4821,47 @@ class _PlaylistTileState extends State<_PlaylistTile> {
     final colors = theme.colorScheme;
     final experimental = EstiloNeoFy.de(context).esExperimental;
     final lado = experimental ? 48.0 : 32.0;
+    List<OpcionEnSitio> opciones() => accionesContextualesDePlaylist(
+      context,
+      playlist: widget.playlist,
+      onPlay: widget.onPlay,
+      onAbrir: widget.onTap,
+      fijada: widget.fijada,
+      onToggleFijar: widget.onToggleFijar,
+      onMover: widget.hayCarpetas ? widget.onMover : null,
+      onQuitar: widget.onDelete,
+    );
+    if (experimental) {
+      // Como en Spotify: sin «⋯» en cada fila; el menú sale con clic derecho.
+      final fila = RegionContextual(
+        opciones: opciones,
+        child: FilaBibliotecaSpotify(
+          titulo: widget.playlist.name,
+          subtitulo: unirTipoYDato(
+            context,
+            'Playlist',
+            dato: widget.playlist.owner,
+          ),
+          seleccionada: widget.selected,
+          sonando: widget.playing,
+          fijada: widget.fijada,
+          mostrarAltavoz: widget.playing && widget.isPlaying,
+          onTap: widget.onTap,
+          portada: (encima) => _CaratulaConPlayHover(
+            size: lado,
+            hovered: encima,
+            playing: widget.playing,
+            isPlaying: widget.isPlaying,
+            onPlay: widget.onPlay,
+            child: ArtImage(url: widget.playlist.art, size: lado),
+          ),
+        ),
+      );
+      if (!widget.indentada) return fila;
+      return Padding(padding: const EdgeInsets.only(left: 20), child: fila);
+    }
     final tile = RegionContextual(
-      opciones: () => accionesContextualesDePlaylist(
-        context,
-        playlist: widget.playlist,
-        onPlay: widget.onPlay,
-        onAbrir: widget.onTap,
-        fijada: widget.fijada,
-        onToggleFijar: widget.onToggleFijar,
-        onMover: widget.hayCarpetas ? widget.onMover : null,
-        onQuitar: widget.onDelete,
-      ),
+      opciones: opciones,
       child: MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -4800,40 +4965,62 @@ class _CarpetaTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final total = carpeta.playlistIds.length;
+    final subtitulo = cargadas == total
+        ? '$total playlists'
+        : '$cargadas de $total playlists';
+    List<OpcionEnSitio> opciones() => [
+      OpcionEnSitio(
+        icono: Icons.edit_outlined,
+        texto: 'Renombrar',
+        onTap: onRenombrar,
+      ),
+      OpcionEnSitio(
+        icono: Icons.delete_outline,
+        texto: 'Eliminar carpeta',
+        onTap: onBorrar,
+        destructiva: true,
+        confirmacion:
+            '«${carpeta.nombre}» desaparece, pero sus playlists vuelven a la lista.',
+        textoConfirmar: 'Eliminar',
+      ),
+    ];
+    if (EstiloNeoFy.de(context).esExperimental) {
+      final colores = theme.colorScheme;
+      return RegionContextual(
+        opciones: opciones,
+        child: FilaBibliotecaSpotify(
+          titulo: carpeta.nombre,
+          subtitulo: textoFijoVisible(context, subtitulo),
+          onTap: onTap,
+          portada: (_) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: colores.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: SizedBox.square(
+              dimension: 48,
+              child: Icon(
+                plegada ? Icons.folder_outlined : Icons.folder_open_outlined,
+                size: 24,
+                color: colores.onSurfaceVariant,
+              ),
+            ),
+          ),
+          derecha: Padding(
+            padding: const EdgeInsets.only(left: 8, right: 4),
+            child: Icon(
+              plegada ? Icons.chevron_right_rounded : Icons.expand_more_rounded,
+              size: 18,
+              color: colores.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
     return RegionContextual(
-      opciones: () => [
-        OpcionEnSitio(
-          icono: Icons.edit_outlined,
-          texto: 'Renombrar',
-          onTap: onRenombrar,
-        ),
-        OpcionEnSitio(
-          icono: Icons.delete_outline,
-          texto: 'Eliminar carpeta',
-          onTap: onBorrar,
-          destructiva: true,
-          confirmacion:
-              '«${carpeta.nombre}» desaparece, pero sus playlists vuelven a la lista.',
-          textoConfirmar: 'Eliminar',
-        ),
-      ],
+      opciones: opciones,
       child: DesplegableEnSitio(
-      opciones: [
-        OpcionEnSitio(
-          icono: Icons.edit_outlined,
-          texto: 'Renombrar',
-          onTap: onRenombrar,
-        ),
-        OpcionEnSitio(
-          icono: Icons.delete_outline,
-          texto: 'Eliminar carpeta',
-          onTap: onBorrar,
-          destructiva: true,
-          confirmacion:
-              '«${carpeta.nombre}» desaparece, pero sus playlists vuelven a la lista.',
-          textoConfirmar: 'Eliminar',
-        ),
-      ],
+      opciones: opciones(),
       constructor: (context, disparador) => ListTile(
         dense: true,
         selected: false,
@@ -4850,9 +5037,7 @@ class _CarpetaTile extends StatelessWidget {
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
         subtitle: T(
-          cargadas == total
-              ? '$total playlists'
-              : '$cargadas de $total playlists',
+          subtitulo,
           style: theme.textTheme.bodySmall,
         ),
         trailing: Row(
@@ -5180,6 +5365,43 @@ class _ChipFiltroBiblioteca extends StatelessWidget {
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
+    if (EstiloNeoFy.de(context).esExperimental) {
+      // Como en Spotify: 32 px de alto en una sola fila, activo invertido
+      // (blanco con texto negro) y los demás sobre un velo blanco suave.
+      return SizedBox(
+        height: 32,
+        child: Material(
+          color: activo
+              ? colores.onSurface
+              : colores.onSurface.withValues(alpha: 0.07),
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            hoverColor: activo
+                ? Colors.transparent
+                : colores.onSurface.withValues(alpha: 0.05),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: T(
+                  etiqueta,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: tema.textTheme.bodyMedium?.copyWith(
+                    fontSize: 14,
+                    color: activo ? Colors.black : colores.onSurface,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return SizedBox(
       height: 28,
       child: Material(
@@ -5337,6 +5559,29 @@ class _ArtistaBibliotecaTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
+    if (EstiloNeoFy.de(context).esExperimental) {
+      return RegionContextual(
+        opciones: () => accionesContextualesDeArtista(
+          context,
+          artist: artista,
+          onAbrir: onTap,
+          fijado: fijado,
+          onToggleFijar: onToggleFijar,
+        ),
+        child: FilaBibliotecaSpotify(
+          titulo: artista.name,
+          subtitulo: unirTipoYDato(context, 'Artista'),
+          seleccionada: selected,
+          fijada: fijado,
+          onTap: onTap,
+          portada: (_) => ArtImage(
+            url: artista.art ?? artista.artGrande,
+            size: 48,
+            radius: 24,
+          ),
+        ),
+      );
+    }
     return RegionContextual(
       opciones: () => accionesContextualesDeArtista(
         context,
@@ -5412,15 +5657,42 @@ class _AlbumBibliotecaTileState extends State<_AlbumBibliotecaTile> {
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
+    List<OpcionEnSitio> opciones() => accionesContextualesDeAlbum(
+      context,
+      album: widget.album,
+      onPlay: widget.onPlay,
+      onAbrir: widget.onTap,
+      fijado: widget.fijado,
+      onToggleFijar: widget.onToggleFijar,
+    );
+    if (EstiloNeoFy.de(context).esExperimental) {
+      return RegionContextual(
+        opciones: opciones,
+        child: FilaBibliotecaSpotify(
+          titulo: widget.album.name,
+          subtitulo: unirTipoYDato(
+            context,
+            'Álbum',
+            dato: widget.album.artists,
+          ),
+          seleccionada: widget.selected,
+          sonando: widget.playing,
+          fijada: widget.fijado,
+          mostrarAltavoz: widget.playing && widget.isPlaying,
+          onTap: widget.onTap,
+          portada: (encima) => _CaratulaConPlayHover(
+            size: 48,
+            hovered: encima,
+            playing: widget.playing,
+            isPlaying: widget.isPlaying,
+            onPlay: widget.onPlay,
+            child: ArtImage(url: widget.album.art, size: 48),
+          ),
+        ),
+      );
+    }
     return RegionContextual(
-      opciones: () => accionesContextualesDeAlbum(
-        context,
-        album: widget.album,
-        onPlay: widget.onPlay,
-        onAbrir: widget.onTap,
-        fijado: widget.fijado,
-        onToggleFijar: widget.onToggleFijar,
-      ),
+      opciones: opciones,
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),

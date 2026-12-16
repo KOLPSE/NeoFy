@@ -18,6 +18,7 @@ import '../core/temas.dart';
 import '../core/temporizador_apagado.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'letra_sincronizada.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'queue_screen.dart';
@@ -97,6 +98,8 @@ class RightSidebar extends StatefulWidget {
 class _RightSidebarState extends State<RightSidebar> {
   String? _trackUriCargada;
   int _revision = 0;
+  int _revisionLetra = 0;
+  int _segundosLetraCargada = 0;
 
   ResultadoLetra? _letra;
   bool _cargandoLetra = false;
@@ -153,7 +156,16 @@ class _RightSidebarState extends State<RightSidebar> {
       _ultimaVersionCola = widget.player.versionCola;
       unawaited(_cargarSiguienteCola(track, _revision));
     }
+    // El respaldo Free puede descubrir que el audio dura otra cosa que la
+    // pista de Spotify: la letra elegida para la duración anterior ya no vale.
+    if (track != null &&
+        !track.isEpisode &&
+        _segundosDe(track.durationMs) != _segundosLetraCargada) {
+      unawaited(_cargarLetra(track, ++_revisionLetra));
+    }
   }
+
+  static int _segundosDe(int ms) => (ms / 1000).round();
 
   void _alCambiarPista() {
     _cargarTodoParaPistaActual();
@@ -165,6 +177,7 @@ class _RightSidebarState extends State<RightSidebar> {
     if (uri == _trackUriCargada && track != null) return;
     _trackUriCargada = uri;
     final rev = ++_revision;
+    final revLetra = ++_revisionLetra;
 
     if (track == null) {
       if (!mounted) return;
@@ -195,7 +208,7 @@ class _RightSidebarState extends State<RightSidebar> {
     });
 
     if (!track.isEpisode) {
-      unawaited(_cargarLetra(track, rev));
+      unawaited(_cargarLetra(track, revLetra));
       unawaited(_cargarCreditosYCanvas(track, rev));
     }
     unawaited(_cargarArtista(track, rev));
@@ -203,15 +216,16 @@ class _RightSidebarState extends State<RightSidebar> {
   }
 
   Future<void> _cargarLetra(Track track, int rev) async {
+    _segundosLetraCargada = _segundosDe(track.durationMs);
     try {
       final res = await widget.letras.obtener(track);
-      if (!mounted || rev != _revision) return;
+      if (!mounted || rev != _revisionLetra) return;
       setState(() {
         _letra = res;
         _cargandoLetra = false;
       });
     } catch (_) {
-      if (!mounted || rev != _revision) return;
+      if (!mounted || rev != _revisionLetra) return;
       setState(() {
         _letra = null;
         _cargandoLetra = false;
@@ -1261,76 +1275,50 @@ class _RightSidebarState extends State<RightSidebar> {
     final letra = _letra;
     if (letra == null) return const SizedBox.shrink();
     if (letra.instrumental) {
-      return const Text(
+      return const T(
         'Pista instrumental',
         style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600),
       );
     }
     if (letra.lineas.isEmpty) {
-      return SingleChildScrollView(
-        child: Text(
-          letra.textoPlano,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            height: 1.4,
-          ),
+      final texto = Text(
+        letra.textoPlano,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          height: 1.4,
         ),
+      );
+      return SingleChildScrollView(
+        child: letra.sincronizacionDescartada
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const T(
+                    'La letra sincronizada es de otra versión y no se usa.',
+                    key: ValueKey('sidebar-letra-sin-sincronizar'),
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  texto,
+                ],
+              )
+            : texto,
       );
     }
 
     final desfase = widget.player.config.desfasesLetraMs[track.uri] ?? 0;
-    return ValueListenableBuilder<int>(
-      valueListenable: widget.player.progressMs,
-      builder: (context, progressMs, _) {
-        final ms = progressMs + desfase;
-        var idx = 0;
-        for (var i = 0; i < letra.lineas.length; i++) {
-          if (letra.lineas[i].inicioMs <= ms) {
-            idx = i;
-          } else {
-            break;
-          }
-        }
-        final inicio = _letraDesplegada ? math.max(0, idx - 1) : idx;
-        final fin = _letraDesplegada
-            ? math.min(letra.lineas.length, inicio + 9)
-            : math.min(letra.lineas.length, inicio + 4);
-        final visibles = letra.lineas.sublist(inicio, fin);
-
-        return ShaderMask(
-          shaderCallback: (rect) => const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: [0.0, 0.72, 1.0],
-            colors: [Colors.white, Colors.white, Colors.transparent],
-          ).createShader(rect),
-          blendMode: BlendMode.dstIn,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var k = 0; k < visibles.length; k++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      visibles[k].texto.isEmpty ? '♪' : visibles[k].texto,
-                      style: TextStyle(
-                        color: (inicio + k) == idx
-                            ? Colors.white
-                            : Colors.white.withValues(alpha: 0.62),
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        height: 1.32,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
+    return _VistaPreviaLetraSincronizada(
+      player: widget.player,
+      lineas: letra.lineas,
+      desfaseMs: desfase,
+      desplegada: _letraDesplegada,
     );
   }
 
@@ -2044,6 +2032,166 @@ class _BotonCopiarEnlaceState extends State<_BotonCopiarEnlace> {
                     color: colores.onSurfaceVariant,
                   ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Vista previa de letra del panel derecho sincronizada con [PlayerController.posicionActualMs].
+///
+/// En lugar de esperar al tick de 500 ms de `progressMs`, programa un único
+/// temporizador hasta el instante exacto del siguiente verso (con un máximo de
+/// 1 s para seguir ajustes suaves del reloj) y solo reconstruye cuando cambia
+/// la línea activa.
+class _VistaPreviaLetraSincronizada extends StatefulWidget {
+  const _VistaPreviaLetraSincronizada({
+    required this.player,
+    required this.lineas,
+    required this.desfaseMs,
+    required this.desplegada,
+  });
+
+  final PlayerController player;
+  final List<LineaDeLetra> lineas;
+  final int desfaseMs;
+  final bool desplegada;
+
+  @override
+  State<_VistaPreviaLetraSincronizada> createState() =>
+      _VistaPreviaLetraSincronizadaState();
+}
+
+class _VistaPreviaLetraSincronizadaState
+    extends State<_VistaPreviaLetraSincronizada> {
+  Timer? _siguienteLinea;
+  bool _tickersActivos = true;
+  int _idx = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _idx = _calcularIndice();
+    widget.player.addListener(_sincronizar);
+    widget.player.progressMs.addListener(_sincronizar);
+    _programarSiguiente();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final activos = TickerMode.valuesOf(context).enabled;
+    if (activos != _tickersActivos) {
+      _tickersActivos = activos;
+      if (activos) {
+        _sincronizar();
+      } else {
+        _siguienteLinea?.cancel();
+        _siguienteLinea = null;
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _VistaPreviaLetraSincronizada oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_sincronizar);
+      oldWidget.player.progressMs.removeListener(_sincronizar);
+      widget.player.addListener(_sincronizar);
+      widget.player.progressMs.addListener(_sincronizar);
+    }
+    if (oldWidget.player != widget.player ||
+        oldWidget.lineas != widget.lineas ||
+        oldWidget.desfaseMs != widget.desfaseMs) {
+      _idx = _calcularIndice();
+      _programarSiguiente();
+    }
+  }
+
+  @override
+  void dispose() {
+    _siguienteLinea?.cancel();
+    widget.player.removeListener(_sincronizar);
+    widget.player.progressMs.removeListener(_sincronizar);
+    super.dispose();
+  }
+
+  int _posicionConDesfaseMs() =>
+      widget.player.posicionActualMs + widget.desfaseMs;
+
+  int _calcularIndice() {
+    final ms = _posicionConDesfaseMs();
+    var idx = 0;
+    for (var i = 0; i < widget.lineas.length; i++) {
+      if (widget.lineas[i].inicioMs <= ms) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }
+
+  void _sincronizar() {
+    if (!mounted) return;
+    final nuevo = _calcularIndice();
+    if (nuevo != _idx) {
+      setState(() => _idx = nuevo);
+    }
+    _programarSiguiente();
+  }
+
+  void _programarSiguiente() {
+    _siguienteLinea?.cancel();
+    _siguienteLinea = null;
+    if (!_tickersActivos ||
+        !widget.player.state.isPlaying ||
+        _idx + 1 >= widget.lineas.length) {
+      return;
+    }
+    final faltaMs = widget.lineas[_idx + 1].inicioMs - _posicionConDesfaseMs();
+    final esperaMs = faltaMs <= 0 ? 16 : faltaMs.clamp(16, 1000);
+    _siguienteLinea = Timer(Duration(milliseconds: esperaMs), _sincronizar);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final idx = _idx.clamp(0, widget.lineas.length - 1);
+    final inicio = widget.desplegada ? math.max(0, idx - 1) : idx;
+    final fin = widget.desplegada
+        ? math.min(widget.lineas.length, inicio + 9)
+        : math.min(widget.lineas.length, inicio + 4);
+    final visibles = widget.lineas.sublist(inicio, fin);
+
+    return ShaderMask(
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: [0.0, 0.72, 1.0],
+        colors: [Colors.white, Colors.white, Colors.transparent],
+      ).createShader(rect),
+      blendMode: BlendMode.dstIn,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var k = 0; k < visibles.length; k++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  visibles[k].texto.isEmpty ? '♪' : visibles[k].texto,
+                  style: TextStyle(
+                    color: (inicio + k) == idx
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.62),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    height: 1.32,
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

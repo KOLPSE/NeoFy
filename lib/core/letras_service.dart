@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../ui/letra_sincronizada.dart';
 import 'models.dart';
+import 'seleccion_letra.dart';
 
 /// Resultado de búsqueda de letra para una pista en LRCLIB.
 class ResultadoLetra {
@@ -12,11 +13,17 @@ class ResultadoLetra {
     this.lineas,
     this.textoPlano, {
     this.instrumental = false,
+    this.sincronizacionDescartada = false,
   });
 
   final List<LineaDeLetra> lineas;
   final String textoPlano;
   final bool instrumental;
+
+  /// LRCLIB solo tenía letra sincronizada de otra versión (duración distinta a
+  /// la pista que suena): se muestra el texto sin tiempos en vez de una letra
+  /// que iría adelantada o atrasada.
+  final bool sincronizacionDescartada;
 }
 
 /// Servicio compartido de letras (LRCLIB) con caché LRU en memoria para que
@@ -34,9 +41,13 @@ class LetrasService {
   final Map<String, ResultadoLetra?> _cache = {};
 
   Future<ResultadoLetra?> obtener(Track track, {bool forzar = false}) async {
-    final clave = track.uri.isNotEmpty
+    // La duración forma parte de la clave: la letra que encaja con una pista de
+    // 3:30 no es la misma que encaja con la de 3:41 de otra versión.
+    final duracion = (track.durationMs / 1000).round();
+    final base = track.uri.isNotEmpty
         ? track.uri
-        : '${track.name}|${track.artists}|${track.durationMs}';
+        : '${track.name}|${track.artists}';
+    final clave = '$base|$duracion';
     if (!forzar && _cache.containsKey(clave)) {
       final existente = _cache.remove(clave);
       _cache[clave] = existente;
@@ -44,62 +55,79 @@ class LetrasService {
     }
 
     final artista = track.listaDeArtistas.firstOrNull?.name ?? track.artists;
-    final duracion = (track.durationMs / 1000).round();
     final campos = {'track_name': track.name, 'artist_name': artista};
     // Sin duración (pistas de Inicio en Free) no se manda `duration=0`: LRCLIB
     // no lo encontraría; se busca solo por título y artista.
     final sinDuracion = track.durationMs <= 0;
-    var data = sinDuracion
-        ? null
-        : await _pedir('/api/get-cached', {
-                ...campos,
-                'album_name': track.album,
-                'duration': '$duracion',
-              })
-              as Map<String, dynamic>?;
-    if (data == null) {
-      final candidatos = await _pedir('/api/search', campos) as List<dynamic>?;
-      final tituloBuscado = _normalizar(track.name);
-      final artistaBuscado = _normalizar(artista);
-      final albumBuscado = _normalizar(track.album);
-      final coincidentes = (candidatos ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .where(
-            (item) =>
-                _normalizar(item['trackName']) == tituloBuscado &&
-                _normalizar(item['artistName']) == artistaBuscado &&
-                (sinDuracion ||
-                    (item['duration'] is num &&
-                        ((item['duration'] as num) - duracion).abs() <= 3)),
+    final futDirecta = sinDuracion
+        ? Future<({Map<String, dynamic>? datos, Object? error})>.value(
+            (datos: null, error: null),
           )
-          .toList();
-      data =
-          coincidentes
-              .where(
-                (item) =>
-                    _normalizar(item['albumName']) == albumBuscado &&
-                    item['hasWordSync'] == true,
-              )
-              .firstOrNull ??
-          coincidentes
-              .where(
-                (item) =>
-                    _normalizar(item['albumName']) == albumBuscado &&
-                    (item['syncedLyrics'] as String?)?.isNotEmpty == true,
-              )
-              .firstOrNull ??
-          coincidentes.firstOrNull;
+        : _pedir('/api/get-cached', {
+            ...campos,
+            'album_name': track.album,
+            'duration': '$duracion',
+          }).then(
+            (raw) => (
+              datos: raw is Map<String, dynamic> ? raw : null,
+              error: null as Object?,
+            ),
+            onError: (Object e) => (datos: null, error: e),
+          );
+    final futBusqueda = _pedir('/api/search', campos).then(
+      (raw) => (
+        datos: raw is List<dynamic> ? raw : null,
+        error: null as Object?,
+      ),
+      onError: (Object e) => (datos: null, error: e),
+    );
+    final (resDirecta, resBusqueda) = await (futDirecta, futBusqueda).wait;
+    final directa = resDirecta.datos;
+    final candidatos = resBusqueda.datos;
+    if (directa == null && candidatos == null) {
+      final err = resBusqueda.error ?? resDirecta.error;
+      if (err != null) throw err;
     }
+    final albumBuscado = _normalizar(track.album);
+    bool mismoAlbum(Map<String, dynamic> datos) =>
+        _normalizar(datos['albumName']) == albumBuscado;
 
+    // Siempre contrastamos con `/api/search` para aplicar el consenso por
+    // primer verso y no aceptar a ciegas una subida mal temporizada o solo
+    // texto plano de `/api/get-cached`. Se deduplica `directa` para no contarla
+    // dos veces en la votación.
+    final tituloBuscado = _normalizar(track.name);
+    final artistaBuscado = _normalizar(artista);
+    final coincidentes = <Map<String, dynamic>>[
+      for (final item
+          in (candidatos ?? const []).whereType<Map<String, dynamic>>())
+        if (_normalizar(item['trackName']) == tituloBuscado &&
+            _normalizar(item['artistName']) == artistaBuscado)
+          item,
+    ];
+    if (directa != null && !_yaIncluida(coincidentes, directa)) {
+      coincidentes.add(directa);
+    }
+    final seleccion = seleccionarLetra(
+      coincidentes,
+      duracionMs: track.durationMs,
+      mismoAlbum: mismoAlbum,
+    );
+
+    final data = seleccion.elegida ?? seleccion.textoAlternativo;
     ResultadoLetra? resultado;
     if (data != null) {
-      if (data['instrumental'] == true) {
+      if (seleccion.elegida != null && data['instrumental'] == true) {
         resultado = const ResultadoLetra([], '', instrumental: true);
       } else {
-        final lines = LineaDeLetra.leer(data, track.durationMs);
+        final lines = seleccion.lineas;
         final plain = data['plainLyrics'] as String? ?? '';
         if (lines.isNotEmpty || plain.trim().isNotEmpty) {
-          resultado = ResultadoLetra(lines, plain);
+          resultado = ResultadoLetra(
+            lines,
+            plain,
+            sincronizacionDescartada: seleccion.sincronizacionDescartada,
+          );
         }
       }
     }
@@ -129,6 +157,25 @@ class LetrasService {
     }
 
     return jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+  }
+
+  bool _yaIncluida(
+    List<Map<String, dynamic>> lista,
+    Map<String, dynamic> candidato,
+  ) {
+    final id = candidato['id'];
+    if (id != null) {
+      return lista.any((item) => item['id'] == id);
+    }
+    final dur = candidato['duration'];
+    final sync = candidato['syncedLyrics'];
+    final plana = candidato['plainLyrics'];
+    return lista.any(
+      (item) =>
+          item['duration'] == dur &&
+          item['syncedLyrics'] == sync &&
+          item['plainLyrics'] == plana,
+    );
   }
 
   String _normalizar(Object? texto) =>

@@ -15,11 +15,16 @@ class BotonPlayExpresivo extends StatefulWidget {
     required this.sonando,
     required this.onPressed,
     required this.tooltip,
+    this.estiloSpotify = false,
   });
 
   final bool sonando;
   final VoidCallback onPressed;
   final String tooltip;
+
+  /// Círculo blanco de 32 px con el icono en negro, como el del cliente de
+  /// escritorio de Spotify. Solo lo pide el tema Experimental.
+  final bool estiloSpotify;
 
   @override
   State<BotonPlayExpresivo> createState() => _BotonPlayExpresivoState();
@@ -98,6 +103,35 @@ class _BotonPlayExpresivoState extends State<BotonPlayExpresivo>
             animation: _impulso,
             builder: (context, _) {
               final t = _impulso.value;
+              if (widget.estiloSpotify) {
+                // Crece un 6 % al pasar el ratón y se encoge al pulsar.
+                final lado = 32 * (1 + 0.06 * t.clamp(-1.0, 1.0));
+                return SizedBox.square(
+                  dimension: 36,
+                  child: Center(
+                    child: Material(
+                      color: esquema.onSurface,
+                      shape: const CircleBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: widget.onPressed,
+                        customBorder: const CircleBorder(),
+                        hoverColor: Colors.transparent,
+                        child: SizedBox.square(
+                          dimension: lado,
+                          child: Icon(
+                            widget.sonando
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            color: Colors.black,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
               // Hover: estira hacia arriba y abajo; pulsar: achata y ensancha
               // un pelo. Sutil: ±4 px de alto y ∓2 px de ancho como mucho.
               final alto = 40 + 4 * t.clamp(-1.0, 1.0);
@@ -161,11 +195,16 @@ class BotonSaltoExpresivo extends StatefulWidget {
     required this.onPressed,
     required this.tooltip,
     required this.direccion,
+    this.estiloSpotify = false,
   });
 
   final IconData icono;
   final VoidCallback onPressed;
   final String tooltip;
+
+  /// Botón de 32 px con icono de 16 px: gris en reposo y blanco al pasar el
+  /// ratón, como en el cliente de escritorio de Spotify.
+  final bool estiloSpotify;
 
   /// -1 para "anterior", 1 para "siguiente".
   final double direccion;
@@ -246,6 +285,26 @@ class _BotonSaltoExpresivoState extends State<BotonSaltoExpresivo>
             final t = _impulso.value.clamp(-1.0, 1.0);
             final empuje = t > 0 ? 2.5 * t : 0.0;
             final escala = t < 0 ? 1 + 0.12 * t : 1.0;
+            if (widget.estiloSpotify) {
+              return IconButton(
+                tooltip: widget.tooltip,
+                onPressed: widget.onPressed,
+                style: estiloBotonBarraSpotify(esquema),
+                constraints: const BoxConstraints.tightFor(
+                  width: 32,
+                  height: 32,
+                ),
+                padding: EdgeInsets.zero,
+                iconSize: 16,
+                icon: Transform.translate(
+                  offset: Offset(widget.direccion * empuje, 0),
+                  child: Transform.scale(
+                    scale: escala,
+                    child: Icon(widget.icono),
+                  ),
+                ),
+              );
+            }
             return IconButton(
               tooltip: widget.tooltip,
               onPressed: widget.onPressed,
@@ -263,3 +322,25 @@ class _BotonSaltoExpresivoState extends State<BotonSaltoExpresivo>
     );
   }
 }
+
+/// Estilo de los botones de icono de la barra de reproducción del tema
+/// Experimental: gris `#b3b3b3` en reposo, blanco al pasar el ratón y sin
+/// fondo de resalte (el cliente de Spotify solo cambia el color del icono).
+ButtonStyle estiloBotonBarraSpotify(ColorScheme esquema) => ButtonStyle(
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  minimumSize: const WidgetStatePropertyAll(Size.square(32)),
+  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+  overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+  backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+  foregroundColor: WidgetStateProperty.resolveWith((estados) {
+    if (estados.contains(WidgetState.disabled)) {
+      return esquema.onSurface.withValues(alpha: 0.38);
+    }
+    if (estados.contains(WidgetState.hovered) ||
+        estados.contains(WidgetState.pressed) ||
+        estados.contains(WidgetState.focused)) {
+      return esquema.onSurface;
+    }
+    return esquema.onSurfaceVariant;
+  }),
+);

@@ -9,6 +9,7 @@ import '../core/liked_store.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/settings.dart';
+import '../core/temas.dart';
 import 'art_image.dart';
 import 'controles_reproduccion.dart';
 import 'like_button.dart';
@@ -638,6 +639,7 @@ class _PantallaCompletaNowPlayingState
           )
         : null;
 
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     final Widget? transporte = widget.player.puedeReproducir
         ? ControlesDeTransporte(
             player: widget.player,
@@ -645,6 +647,7 @@ class _PantallaCompletaNowPlayingState
             home: widget.home,
             mostrarPunto: true,
             sobreOscuro: true,
+            estiloSpotify: experimental,
             tamanoIconoSecundario: 22,
             separacion: 4,
           )

@@ -887,6 +887,171 @@ void main() {
       expect(player.progressMs.value, greaterThanOrEqualTo(1200));
     });
 
+    group('posición y duración que ven las letras', () {
+      const pista = Track(
+        id: 'sp_1',
+        uri: 'spotify:track:sp_1',
+        name: 'Track One',
+        artists: 'Artist A',
+        album: 'Album A',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 180000,
+        isLocal: false,
+      );
+
+      Future<({PlayerController player, _FakeSidecarClient sidecar})>
+          montar() async {
+        final config = _ConfigPrueba();
+        final api = SpotifyApi(
+          _AuthPrueba(config),
+          cliente: MockClient((_) async => http.Response('', 204)),
+        );
+        final sidecar = _FakeSidecarClient();
+        addTearDown(sidecar.dispose);
+        final matcher = TrackMatcher(
+          cache: MatchCache(cacheDirResolver: () => tmpDir),
+          searchFn: (query, {params}) async => _respuestaWebRemix(
+            filas: <Map<String, dynamic>>[
+              _filaWebRemix(
+                videoId: 'yt_1',
+                titulo: 'Track One',
+                artista: 'Artist A',
+                artistaId: 'UCa',
+                album: 'Album A',
+                duracion: '3:00',
+              ),
+            ],
+          ),
+        );
+        addTearDown(matcher.dispose);
+        final resolver = AudioStreamResolver(
+          enableYtDlpFallback: false,
+          playerPostFn: (videoId, clientName, body, headers, timeout) async =>
+              _respuestaPlayer(),
+        );
+        addTearDown(resolver.dispose);
+        late final PlayerController player;
+        final backend = LocalFallbackBackend(
+          api: api,
+          config: config,
+          catalog: api.catalog,
+          matcher: matcher,
+          streamResolver: resolver,
+          sidecar: sidecar,
+          onEstado: ({
+            Track? track,
+            bool limpiarTrack = false,
+            bool? isPlaying,
+            int? progressMs,
+            bool? shuffle,
+            bool? smartShuffle,
+            String? repeat,
+            String? contextUri,
+            bool limpiarContextUri = false,
+            bool? canSkipNext,
+            bool? canSkipPrevious,
+            int? volume,
+            List<Track>? queue,
+          }) {
+            player.aplicarEstadoFallback(
+              track: track,
+              limpiarTrack: limpiarTrack,
+              isPlaying: isPlaying,
+              progressMs: progressMs,
+              shuffle: shuffle,
+              smartShuffle: smartShuffle,
+              repeat: repeat,
+              contextUri: contextUri,
+              limpiarContextUri: limpiarContextUri,
+              canSkipNext: canSkipNext,
+              canSkipPrevious: canSkipPrevious,
+              volume: volume,
+              queue: queue,
+            );
+          },
+          onError: (_) {},
+        );
+        player = PlayerController(api, config, fallbackBackend: backend);
+        addTearDown(player.dispose);
+        player.aplicarPerfilSpotify(<String, dynamic>{'product': 'free'});
+        await player.playLista(<String>[pista.uri], pistas: const [pista]);
+        return (player: player, sidecar: sidecar);
+      }
+
+      Future<void> emitir(
+        _FakeSidecarClient sidecar, {
+        required int posicionMs,
+        required int duracionMs,
+        int latenciaMs = 0,
+      }) async {
+        sidecar.emit(
+          AudioStateEvent(
+            status: 'playing',
+            trackId: 'sp_1',
+            positionMs: posicionMs,
+            durationMs: duracionMs,
+            crossfadeActive: false,
+            outputLatencyMs: latenciaMs,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      test('la posición mostrada es la que se oye: resta la latencia de salida',
+          () async {
+        final (:player, :sidecar) = await montar();
+
+        await emitir(sidecar, posicionMs: 61000, duracionMs: 180000, latenciaMs: 150);
+        expect(player.progressMs.value, 60850);
+
+        // Un motor antiguo no informa de latencia: se usa la posición tal cual.
+        await emitir(sidecar, posicionMs: 62000, duracionMs: 180000);
+        expect(player.progressMs.value, 62000);
+
+        // Nunca baja de cero al principio de la pista.
+        await emitir(sidecar, posicionMs: 80, duracionMs: 180000, latenciaMs: 150);
+        expect(player.progressMs.value, 0);
+      });
+
+      test('un seek muestra la posición pedida sin restar latencia', () async {
+        final (:player, :sidecar) = await montar();
+        await emitir(sidecar, posicionMs: 61000, duracionMs: 180000, latenciaMs: 150);
+
+        await player.seek(120000);
+        expect(player.progressMs.value, 120000);
+        expect(sidecar.comandos, contains('seek:120000'));
+      });
+
+      test('si el audio dura distinto a la pista de Spotify, manda el audio',
+          () async {
+        final (:player, :sidecar) = await montar();
+
+        // Hasta 2 s de diferencia es la misma edición: no se toca nada.
+        await emitir(sidecar, posicionMs: 1000, duracionMs: 181500);
+        expect(player.state.track!.durationMs, 180000);
+
+        // Más allá, el vídeo de respaldo tiene otra intro u outro: la letra y
+        // la barra de progreso deben medirse contra el audio que suena.
+        await emitir(sidecar, posicionMs: 2000, duracionMs: 186500);
+        expect(player.state.track!.durationMs, 186500);
+        expect(player.state.track!.uri, pista.uri);
+      });
+
+      test('sin duración conocida la posición avanza en vez de quedar en 0',
+          () async {
+        final player = (await montar()).player;
+        player.aplicarEstadoFallback(
+          track: pista.copyWith(durationMs: 0),
+          isPlaying: true,
+          progressMs: 5000,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        expect(player.posicionActualMs, greaterThanOrEqualTo(5000));
+      });
+    });
+
     test('propaga durationMs resuelta al Track y pagina playlists >100 y Favoritos >50',
         () async {
       final config = _ConfigPrueba();

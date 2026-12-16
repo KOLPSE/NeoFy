@@ -8,6 +8,7 @@ import 'home_store.dart';
 import 'liked_store.dart';
 import 'models.dart';
 import 'playback_backend.dart';
+import 'reloj_posicion.dart';
 import 'spotify_api.dart';
 import 'ultima_reproduccion.dart';
 import 'volumen_local.dart';
@@ -154,6 +155,7 @@ class PlayerController extends ChangeNotifier {
       volumePercent: volume,
     );
     if (progressMs != null) {
+      _liberarConfirmacionReloj();
       _fijarPosicion(progressMs);
     }
     currentUri.value = state.track?.uri;
@@ -189,6 +191,7 @@ class PlayerController extends ChangeNotifier {
     _transicionFallbackHecha = true;
     _pollTimer?.cancel();
     _reintentoVolumen?.cancel();
+    _liberarConfirmacionReloj();
     _porRetomar = null;
     ourDeviceId = null;
     lastError = null;
@@ -243,8 +246,22 @@ class PlayerController extends ChangeNotifier {
     if (!state.isPlaying || pista == null || anclaje == null) {
       return progressMs.value;
     }
+    if (_esperandoConfirmacionReloj) {
+      final esperandoMs =
+          _relojDePosicion.elapsedMilliseconds - _inicioEsperaRelojMs;
+      if (esperandoMs < _limiteEsperaConfirmacionMs) {
+        return _posicionCongeladaMs;
+      }
+      _liberarConfirmacionReloj();
+      _lastSyncedProgress = _posicionCongeladaMs;
+      _ultimoAnclajeMs = _relojDePosicion.elapsedMilliseconds;
+    }
     final transcurrido = _relojDePosicion.elapsedMilliseconds - anclaje;
-    return (_lastSyncedProgress + transcurrido).clamp(0, pista.durationMs);
+    return interpolarPosicionMs(
+      anclaMs: _lastSyncedProgress,
+      transcurridoMs: transcurrido,
+      duracionMs: pista.durationMs,
+    );
   }
 
   final ValueNotifier<String?> currentUri = ValueNotifier(null);
@@ -262,6 +279,23 @@ class PlayerController extends ChangeNotifier {
   bool _disposed = false;
 
   static const _ventanaPendiente = Duration(seconds: 5);
+  static const List<Duration> _rafagaConfirmacion = [
+    Duration(milliseconds: 300),
+    Duration(milliseconds: 500),
+    Duration(milliseconds: 700),
+  ];
+  static const int _limiteEsperaConfirmacionMs = 2500;
+
+  bool _esperandoConfirmacionReloj = false;
+  int _posicionCongeladaMs = 0;
+  int _inicioEsperaRelojMs = 0;
+  int? _ultimoProgresoEnEsperaMs;
+  String? _pistaAnteriorAlSalto;
+  int _indiceRafagaSondeo = _rafagaConfirmacion.length;
+
+  /// Verdadero mientras un comando en Premium (reanudar, saltar, siguiente)
+  /// espera confirmación real del audio para no adelantar el reloj ni la letra.
+  bool get esperandoConfirmacionAudio => _esperandoConfirmacionReloj;
 
   int? _pendingVolume;
   DateTime _pendingVolumeAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -283,6 +317,27 @@ class PlayerController extends ChangeNotifier {
     _lastSyncedProgress = ms;
     _ultimoAnclajeMs = _relojDePosicion.elapsedMilliseconds;
     progressMs.value = ms;
+  }
+
+  void _congelarHastaConfirmar(int ms, {String? pistaAnterior}) {
+    _esperandoConfirmacionReloj = true;
+    _posicionCongeladaMs = ms < 0 ? 0 : ms;
+    _inicioEsperaRelojMs = _relojDePosicion.elapsedMilliseconds;
+    _ultimoProgresoEnEsperaMs = null;
+    _pistaAnteriorAlSalto = pistaAnterior;
+    _fijarPosicion(_posicionCongeladaMs);
+  }
+
+  void _liberarConfirmacionReloj() {
+    _esperandoConfirmacionReloj = false;
+    _ultimoProgresoEnEsperaMs = null;
+    _pistaAnteriorAlSalto = null;
+    _indiceRafagaSondeo = _rafagaConfirmacion.length;
+  }
+
+  void _programarRafagaSondeos() {
+    _indiceRafagaSondeo = 0;
+    _schedulePoll(_rafagaConfirmacion.first);
   }
 
   void restaurar(UltimaReproduccion ultima) {
@@ -334,26 +389,30 @@ class PlayerController extends ChangeNotifier {
     if (ourDeviceId == null) await resolveDevice();
 
     state = state.copyWith(isPlaying: true);
-    _fijarPosicion(ultima.posicionMs);
+    _congelarHastaConfirmar(ultima.posicionMs);
     _actualizarTickTimer();
     notifyListeners();
 
     final cola = ultima.uris;
-    final ok = await _withDevice(() => ultima.contextUri == null
-        ? _reproducirUris(
-            cola != null && cola.isNotEmpty ? cola : [ultima.track.uri],
-            posicionMs: ultima.posicionMs,
-          )
-        : api.play(
-            deviceId: ourDeviceId,
-            contextUri: ultima.contextUri,
-            offsetUri: ultima.track.uri,
-            positionMs: ultima.posicionMs,
-          ));
+    final ok = await _withDevice(
+      () => ultima.contextUri == null
+          ? _reproducirUris(
+              cola != null && cola.isNotEmpty ? cola : [ultima.track.uri],
+              posicionMs: ultima.posicionMs,
+            )
+          : api.play(
+              deviceId: ourDeviceId,
+              contextUri: ultima.contextUri,
+              offsetUri: ultima.track.uri,
+              positionMs: ultima.posicionMs,
+            ),
+      usarRafaga: true,
+    );
 
     if (ok) {
       _porRetomar = null;
     } else {
+      _liberarConfirmacionReloj();
       state = state.copyWith(isPlaying: false);
       _actualizarTickTimer();
       notifyListeners();
@@ -418,7 +477,7 @@ class PlayerController extends ChangeNotifier {
           : const Duration(minutes: 1);
     }
     if (!_windowVisible) return const Duration(seconds: 30);
-    if (!state.isPlaying) return const Duration(seconds: 15);
+    if (!state.isPlaying) return const Duration(seconds: 5);
     return const Duration(seconds: 3);
   }
 
@@ -486,21 +545,79 @@ class PlayerController extends ChangeNotifier {
       }
 
       next = _conservarVolumenPendiente(next);
+
+      final anterior = state;
+      final localAntes = posicionActualMs;
+      final teniaAnclaje = _ultimoAnclajeMs != null;
+      final habiaPendingSeek = _pendingSeekMs != null;
+      final esperandoAntes = _esperandoConfirmacionReloj;
+      final esperandoMs = esperandoAntes
+          ? _relojDePosicion.elapsedMilliseconds - _inicioEsperaRelojMs
+          : 0;
+
+      if (esperandoAntes) {
+        if (_pistaAnteriorAlSalto != null &&
+            next.track?.uri == _pistaAnteriorAlSalto &&
+            esperandoMs < 1800) {
+          lastError = null;
+          return;
+        }
+        if (_pistaAnteriorAlSalto == null &&
+            !habiaPendingSeek &&
+            anterior.isPlaying &&
+            !next.isPlaying &&
+            esperandoMs < 1500) {
+          lastError = null;
+          return;
+        }
+      }
+
       final aceptarProgreso = _aceptarProgresoDelServidor(next);
+
+      if (esperandoAntes && aceptarProgreso) {
+        final pistaCambio = _pistaAnteriorAlSalto != null &&
+            next.track?.uri != _pistaAnteriorAlSalto;
+        final avanzo = next.progressMs > _posicionCongeladaMs ||
+            (_ultimoProgresoEnEsperaMs != null &&
+                next.progressMs > _ultimoProgresoEnEsperaMs!);
+        final confirmado = !next.isPlaying ||
+            avanzo ||
+            (pistaCambio && next.progressMs > 0) ||
+            esperandoMs >= _limiteEsperaConfirmacionMs;
+        if (confirmado) {
+          _liberarConfirmacionReloj();
+        } else {
+          _ultimoProgresoEnEsperaMs = next.progressMs;
+        }
+      }
 
       if (next.contextUri != null) _lastContextUri = next.contextUri;
 
-      final anterior = state;
       final errorAntes = lastError;
       state = next;
-      if (aceptarProgreso) _fijarPosicion(next.progressMs);
+      if (aceptarProgreso && !_esperandoConfirmacionReloj) {
+        final cambioExplicito =
+            !teniaAnclaje || habiaPendingSeek || esperandoAntes;
+        final posicionFinal = reconciliarPosicionSondeoMs(
+          localMs: localAntes,
+          servidorMs: next.progressMs,
+          mismaPista: anterior.track?.uri == next.track?.uri,
+          estabaSonando: anterior.isPlaying,
+          estaSonando: next.isPlaying,
+          cambioExplicito: cambioExplicito,
+          duracionMs: next.track?.durationMs ?? 0,
+        );
+        _fijarPosicion(posicionFinal);
+      }
       currentUri.value = next.track?.uri;
       if (next.track?.uri case final u? when u.isNotEmpty) {
         _colaManual.remove(u);
       }
       lastError = null;
       _actualizarTickTimer();
-      if (!_mismoEstadoVisible(anterior, next) || errorAntes != null) {
+      if (!_mismoEstadoVisible(anterior, next) ||
+          errorAntes != null ||
+          esperandoAntes != _esperandoConfirmacionReloj) {
         notifyListeners();
       }
     } on ApiException catch (e) {
@@ -525,9 +642,17 @@ class PlayerController extends ChangeNotifier {
       }
     } finally {
       _polling = false;
-      _schedulePoll(revision == _revisionPosicion
-          ? _pollInterval
-          : const Duration(milliseconds: 500));
+      final Duration siguienteEspera;
+      if (revision != _revisionPosicion) {
+        siguienteEspera = const Duration(milliseconds: 300);
+      } else if (_esperandoConfirmacionReloj &&
+          _indiceRafagaSondeo + 1 < _rafagaConfirmacion.length) {
+        _indiceRafagaSondeo++;
+        siguienteEspera = _rafagaConfirmacion[_indiceRafagaSondeo];
+      } else {
+        siguienteEspera = _pollInterval;
+      }
+      _schedulePoll(siguienteEspera);
     }
   }
 
@@ -563,8 +688,11 @@ class PlayerController extends ChangeNotifier {
       _pendingSeekMs = null;
       return true;
     }
-    final esperado = objetivo + (next.isPlaying ? desde : 0);
-    if ((next.progressMs - esperado).abs() < 750) {
+    final aceptable = next.isPlaying
+        ? next.progressMs >= objetivo - 500 &&
+            next.progressMs <= objetivo + desde + 750
+        : (next.progressMs - objetivo).abs() < 750;
+    if (aceptable) {
       _pendingSeekMs = null;
       return true;
     }
@@ -704,6 +832,7 @@ class PlayerController extends ChangeNotifier {
     Future<void> Function() action, {
     Future<bool> Function()? siProhibido,
     bool autoPlayEnFallback = true,
+    bool usarRafaga = false,
   }) async {
     if (!isPremium) return false;
     try {
@@ -738,7 +867,11 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    _schedulePoll(const Duration(milliseconds: 500));
+    if (usarRafaga) {
+      _programarRafagaSondeos();
+    } else {
+      _schedulePoll(const Duration(milliseconds: 500));
+    }
     return true;
   }
 
@@ -769,17 +902,24 @@ class PlayerController extends ChangeNotifier {
     final pista = state.track?.uri;
     final revision = ++_revisionPosicion;
     state = state.copyWith(isPlaying: !sonaba);
-    _fijarPosicion(posicion);
+    if (!sonaba) {
+      _congelarHastaConfirmar(posicion);
+    } else {
+      _liberarConfirmacionReloj();
+      _fijarPosicion(posicion);
+    }
     _actualizarTickTimer();
     notifyListeners();
     final ok = await _withDevice(
       () => sonaba ? api.pause() : api.play(deviceId: ourDeviceId),
       autoPlayEnFallback: !sonaba,
+      usarRafaga: !sonaba,
     );
     if (ok || _disposed || revision != _revisionPosicion ||
         state.track?.uri != pista) {
       return;
     }
+    _liberarConfirmacionReloj();
     state = state.copyWith(isPlaying: sonaba);
     final delta = sonaba ? _relojDePosicion.elapsedMilliseconds - inicio : 0;
     _fijarPosicion((posicion + delta).clamp(0, state.track?.durationMs ?? posicion));
@@ -802,15 +942,20 @@ class PlayerController extends ChangeNotifier {
     if (sinSiguiente && await _volverAlPrincipio()) return;
 
     _revisionPosicion++;
-    _fijarPosicion(0);
+    _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+    notifyListeners();
     if (await _withDevice(
       api.next,
       siProhibido: _volverAlPrincipio,
       autoPlayEnFallback: false,
+      usarRafaga: true,
     )) {
       await _reanudarTrasSaltar();
     } else if (enModoFallback) {
       await _fallbackBackend!.next();
+    } else {
+      _liberarConfirmacionReloj();
+      notifyListeners();
     }
   }
 
@@ -833,11 +978,19 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     _revisionPosicion++;
-    _fijarPosicion(0);
-    if (await _withDevice(api.previous, autoPlayEnFallback: false)) {
+    _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+    notifyListeners();
+    if (await _withDevice(
+      api.previous,
+      autoPlayEnFallback: false,
+      usarRafaga: true,
+    )) {
       await _reanudarTrasSaltar();
     } else if (enModoFallback) {
       await _fallbackBackend!.previous();
+    } else {
+      _liberarConfirmacionReloj();
+      notifyListeners();
     }
   }
 
@@ -872,8 +1025,8 @@ class PlayerController extends ChangeNotifier {
       _indiceColaLocal = siguiente;
       final cola = uris.sublist(siguiente);
       _marcarArranque(cola.first);
-      _fijarPosicion(0);
-      await _withDevice(() => _reproducirUris(cola));
+      _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+      await _withDevice(() => _reproducirUris(cola), usarRafaga: true);
     } finally {
       _avanzandoColaLocal = false;
     }
@@ -883,9 +1036,12 @@ class PlayerController extends ChangeNotifier {
     if (state.isPlaying) return;
     state = state.copyWith(isPlaying: true);
     _actualizarTickTimer();
-    _fijarPosicion(0);
+    _congelarHastaConfirmar(0, pistaAnterior: _pistaAnteriorAlSalto);
     notifyListeners();
-    await _withDevice(() => api.play(deviceId: ourDeviceId));
+    await _withDevice(
+      () => api.play(deviceId: ourDeviceId),
+      usarRafaga: true,
+    );
   }
 
   Future<bool> _volverAlPrincipio() async {
@@ -893,14 +1049,17 @@ class PlayerController extends ChangeNotifier {
     final uris = _lastUris;
     if (ctx == null && uris == null) return false;
     _revisionPosicion++;
-    _fijarPosicion(0);
-    await _withDevice(() => ctx != null
-        ? api.play(
-            deviceId: ourDeviceId,
-            contextUri: ctx,
-            offsetPosition: 0,
-          )
-        : _reproducirUris(uris!));
+    _congelarHastaConfirmar(0);
+    await _withDevice(
+      () => ctx != null
+          ? api.play(
+              deviceId: ourDeviceId,
+              contextUri: ctx,
+              offsetPosition: 0,
+            )
+          : _reproducirUris(uris!),
+      usarRafaga: true,
+    );
     return true;
   }
 
@@ -925,11 +1084,20 @@ class PlayerController extends ChangeNotifier {
     final anclajePrevio = _ultimoAnclajeMs;
     _pendingSeekMs = ms;
     _inicioSaltoMs = _relojDePosicion.elapsedMilliseconds;
-    _fijarPosicion(ms);
+    if (state.isPlaying) {
+      _congelarHastaConfirmar(ms);
+    } else {
+      _liberarConfirmacionReloj();
+      _fijarPosicion(ms);
+    }
     onSalto?.call(ms);
-    final ok = await _withDevice(() => api.seek(ms));
+    final ok = await _withDevice(
+      () => api.seek(ms),
+      usarRafaga: state.isPlaying,
+    );
     if (!ok && !_disposed && revision == _revisionPosicion) {
       _pendingSeekMs = null;
+      _liberarConfirmacionReloj();
       _lastSyncedProgress = posicionPrevia;
       _ultimoAnclajeMs = anclajePrevio;
       progressMs.value = state.isPlaying ? posicionActualMs : posicionPrevia;
@@ -1480,6 +1648,7 @@ class PlayerController extends ChangeNotifier {
     _pollTimer?.cancel();
     _tickTimer?.cancel();
     _reintentoVolumen?.cancel();
+    _liberarConfirmacionReloj();
     _fallbackBackend?.dispose();
     progressMs.dispose();
     currentUri.dispose();

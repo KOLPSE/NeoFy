@@ -12,6 +12,7 @@ import '../core/spotify_pathfinder.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'cabecera_coleccion.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'playlist_follow_button.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -74,6 +75,32 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       ?conteo,
     ];
     return '${partes.join(' · ')}$extra';
+  }
+
+  /// Línea de datos de la cabecera del tema Experimental:
+  /// «Propietario • 42 canciones, 2 h 45 min». La duración solo sale cuando
+  /// ya están leídas todas las pistas.
+  Widget _lineaMeta(BuildContext context) {
+    final n = _total ??
+        (widget.playlist.trackCount > 0 ? widget.playlist.trackCount : null);
+    final conteo = n == null
+        ? ''
+        : textoFijoVisible(context, n == 1 ? '1 canción' : '$n canciones');
+    final completa = !_hasMore && !_loading && _tracks.isNotEmpty;
+    final duracion = completa
+        ? duracionLargaDeColeccion(
+            _tracks.fold<int>(0, (suma, t) => suma + t.durationMs),
+          )
+        : '';
+    return LineaMetaColeccion(
+      nombre: widget.playlist.owner,
+      partes: [
+        if (conteo.isNotEmpty && duracion.isNotEmpty)
+          '$conteo, $duracion'
+        else
+          conteo,
+      ],
+    );
   }
 
   @override
@@ -215,6 +242,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       track: t,
       likes: widget.likes,
       mostrarAlbum: nocturno,
+      margenExterno: EstiloNeoFy.de(context).esExperimental
+          ? MedidasTablaPistas.margenExterno
+          : 0,
       leadingNumber: i + 1,
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
@@ -271,6 +301,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           )
         : _tracks;
     final seguir = PlaylistFollowButton(
+      estiloSpotify: experimental,
       followed: widget.followed,
       playlist: widget.playlist,
       esPropia:
@@ -294,7 +325,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   portada: widget.playlist.art,
                   etiquetaTipo: 'Playlist',
                   titulo: Text(widget.playlist.name),
-                  detalle: T(_detalleConteo()),
+                  detalle: _lineaMeta(context),
                   mostrarBarraAcciones: false,
                 ),
               ),
@@ -302,8 +333,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
                   alto: BarraAccionesColeccionSticky.altura,
-                  builder: (context, _, _) => BarraAccionesColeccionSticky(
+                  builder: (context, encogimiento, _) => BarraAccionesColeccionSticky(
                     scroll: _scroll,
+                    fijaArriba: encogimiento > 0,
                     tituloCompacto: widget.playlist.name,
                     onPlay: () => unawaited(
                       widget.player.playContext(widget.playlist.uri),
@@ -332,6 +364,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 delegate: SliverCabeceraFijaDelegate(
                   alto: altoEncabezadoPistas(context),
                   builder: (context, _, _) => EncabezadoPistas(
+                    margenExterno: MedidasTablaPistas.margenExterno,
                     orden: _orden,
                     ascendente: _ascendente,
                     onCambiarOrden: _cambiarOrden,

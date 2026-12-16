@@ -12,6 +12,7 @@ import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
 import 'cabecera_coleccion.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'linea_de_artistas.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -141,11 +142,39 @@ class _AlbumScreenState extends State<AlbumScreen> {
     return partes.join(' · ');
   }
 
+  /// Datos de la cabecera del tema Experimental tras el artista:
+  /// «1982», «9 canciones, 42 min».
+  List<String> _partesMeta(BuildContext context) {
+    final conteo = _tracks.isEmpty
+        ? ''
+        : textoFijoVisible(
+            context,
+            _tracks.length == 1 ? '1 canción' : '${_tracks.length} canciones',
+          );
+    final duracion = _cargando || _tracks.isEmpty
+        ? ''
+        : duracionLargaDeColeccion(
+            _tracks.fold<int>(0, (suma, t) => suma + t.durationMs),
+          );
+    return [
+      if (widget.album.anio != null) widget.album.anio!,
+      if (conteo.isNotEmpty && duracion.isNotEmpty)
+        '$conteo, $duracion'
+      else if (conteo.isNotEmpty)
+        conteo
+      else if (_cargando)
+        textoFijoVisible(context, 'Cargando…'),
+    ];
+  }
+
   Widget _construirTile(int i, String? currentUri, bool sonando) {
     final t = _tracks[i];
+    final experimental = EstiloNeoFy.de(context).esExperimental;
     return TrackTile(
       track: t,
       likes: widget.likes,
+      mostrarPortada: false,
+      margenExterno: experimental ? MedidasTablaPistas.margenExterno : 0,
       leadingNumber: i + 1,
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
@@ -199,15 +228,15 @@ class _AlbumScreenState extends State<AlbumScreen> {
               artistas: listaArtistas,
               texto: widget.album.artists,
               estilo: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
               ),
               onAbrir: widget.onAbrirArtista == null
                   ? null
                   : (a) => _abrirArtista(a.comoArtista),
             )
-          : (widget.album.artists.isNotEmpty
-              ? Text(widget.album.artists)
-              : null);
+          : null;
       return ListenableBuilder(
         listenable: Listenable.merge([widget.player.currentUri, widget.player]),
         builder: (context, _) {
@@ -233,19 +262,10 @@ class _AlbumScreenState extends State<AlbumScreen> {
                           ),
                         ),
                   titulo: Text(widget.album.name),
-                  detalle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ?artistasWidget,
-                      if (_subtitulo.isNotEmpty)
-                        T(
-                          _subtitulo,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
+                  detalle: LineaMetaColeccion(
+                    nombre: widget.album.artists,
+                    nombreWidget: artistasWidget,
+                    partes: _partesMeta(context),
                   ),
                   mostrarBarraAcciones: false,
                 ),
@@ -254,8 +274,9 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
                   alto: BarraAccionesColeccionSticky.altura,
-                  builder: (context, _, _) => BarraAccionesColeccionSticky(
+                  builder: (context, encogimiento, _) => BarraAccionesColeccionSticky(
                     scroll: _scroll,
+                    fijaArriba: encogimiento > 0,
                     tituloCompacto: widget.album.name,
                     onPlay: onReproducir,
                     onShuffle: () => unawaited(
@@ -275,7 +296,10 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
                   alto: altoEncabezadoPistas(context),
-                  builder: (context, _, _) => const EncabezadoPistas(),
+                  builder: (context, _, _) => const EncabezadoPistas(
+                    margenExterno: MedidasTablaPistas.margenExterno,
+                    mostrarAlbum: false,
+                  ),
                 ),
               ),
               if (_cargando)

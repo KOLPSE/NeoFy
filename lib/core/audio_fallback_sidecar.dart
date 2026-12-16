@@ -26,6 +26,7 @@ final class AudioStateEvent extends AudioSidecarEvent {
     required this.positionMs,
     required this.durationMs,
     required this.crossfadeActive,
+    this.outputLatencyMs = 0,
   });
 
   final String status; // 'playing' | 'paused' | 'stopped' | 'buffering'
@@ -33,6 +34,11 @@ final class AudioStateEvent extends AudioSidecarEvent {
   final int positionMs;
   final int durationMs;
   final bool crossfadeActive;
+
+  /// Milisegundos que tarda lo ya decodificado en oírse por la salida de
+  /// audio. Lo que suena ahora es `positionMs - outputLatencyMs`. Los motores
+  /// antiguos no lo envían y valen 0.
+  final int outputLatencyMs;
 }
 
 @immutable
@@ -318,6 +324,8 @@ class AudioFallbackSidecar implements AudioSidecarClient {
               positionMs: (m['position_ms'] as num?)?.toInt() ?? 0,
               durationMs: (m['duration_ms'] as num?)?.toInt() ?? 0,
               crossfadeActive: m['crossfade_active'] == true,
+              outputLatencyMs: ((m['output_latency_ms'] as num?)?.toInt() ?? 0)
+                  .clamp(0, 2000),
             ),
           );
         case 'ended':

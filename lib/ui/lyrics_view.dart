@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -46,6 +47,8 @@ typedef _SegmentoKaraoke = ({String anterior, String actual, String siguiente});
 class _LyricsViewState extends State<LyricsView>
     with SingleTickerProviderStateMixin {
   late Future<ResultadoLetra?> _request;
+  var _cargas = 0;
+  var _segundosCargados = 0;
   bool get _letrasPropio => widget.letrasService == null;
   late final LetrasService _letras =
       widget.letrasService ?? LetrasService(cliente: widget.cliente);
@@ -86,6 +89,7 @@ class _LyricsViewState extends State<LyricsView>
     if (_sincVoz) unawaited(_fuenteVoz.iniciar());
     widget.player.progressMs.addListener(_sincronizarTiempo);
     widget.player.addListener(_actualizarLatido);
+    widget.player.addListener(_revisarDuracion);
     _request = _load();
   }
 
@@ -112,8 +116,14 @@ class _LyricsViewState extends State<LyricsView>
     if (oldWidget.player != widget.player) {
       oldWidget.player.progressMs.removeListener(_sincronizarTiempo);
       oldWidget.player.removeListener(_actualizarLatido);
+      oldWidget.player.removeListener(_revisarDuracion);
       widget.player.progressMs.addListener(_sincronizarTiempo);
       widget.player.addListener(_actualizarLatido);
+      widget.player.addListener(_revisarDuracion);
+    }
+    if (oldWidget.track.uri == widget.track.uri &&
+        _segundosDe(_pista.durationMs) != _segundosCargados) {
+      _request = _load();
     }
     if (oldWidget.fuenteVoz != widget.fuenteVoz) {
       _fuenteVoz.estado.removeListener(_sincronizarTiempo);
@@ -133,6 +143,7 @@ class _LyricsViewState extends State<LyricsView>
   void dispose() {
     widget.player.progressMs.removeListener(_sincronizarTiempo);
     widget.player.removeListener(_actualizarLatido);
+    widget.player.removeListener(_revisarDuracion);
     _fuenteVoz.estado.removeListener(_sincronizarTiempo);
     if (_fuentePropia) {
       _fuenteVoz.dispose();
@@ -233,8 +244,30 @@ class _LyricsViewState extends State<LyricsView>
     }
   }
 
-  int _posicionParaLinea(LineaDeLetra linea) =>
-      (linea.inicioMs - _desfaseMs).clamp(0, widget.track.durationMs);
+  static int _segundosDe(int ms) => (ms / 1000).round();
+
+  /// La pista tal como la conoce el reproductor ahora: en el respaldo Free la
+  /// duración puede corregirse cuando el audio resuelto dura otra cosa, y la
+  /// letra elegida para la duración anterior deja de valer.
+  Track get _pista {
+    final actual = widget.player.state.track;
+    return actual != null && actual.uri == widget.track.uri
+        ? actual
+        : widget.track;
+  }
+
+  void _revisarDuracion() {
+    if (!mounted || _segundosDe(_pista.durationMs) == _segundosCargados) return;
+    setState(() {
+      _request = _load();
+    });
+  }
+
+  int _posicionParaLinea(LineaDeLetra linea) {
+    final destino = math.max(0, linea.inicioMs - _desfaseMs);
+    final duracion = _pista.durationMs;
+    return duracion > 0 ? math.min(destino, duracion) : destino;
+  }
 
   void _previsualizarDesfase(int ms) {
     _controladorVoz.reiniciar();
@@ -312,12 +345,18 @@ class _LyricsViewState extends State<LyricsView>
   }
 
   Future<ResultadoLetra?> _load({bool forzar = false}) async {
-    final resultado = await _letras.obtener(widget.track, forzar: forzar);
-    if (resultado != null && !resultado.instrumental && mounted) {
-      _lineas = resultado.lineas;
-      _sincronizarTiempo();
-      _actualizarLatido();
-    }
+    final carga = ++_cargas;
+    final pista = _pista;
+    _segundosCargados = _segundosDe(pista.durationMs);
+    final resultado = await _letras.obtener(pista, forzar: forzar);
+    // Una respuesta tardía de una carga anterior no pisa a la más reciente.
+    if (!mounted || carga != _cargas) return resultado;
+    _lineas = resultado != null && !resultado.instrumental
+        ? resultado.lineas
+        : const <LineaDeLetra>[];
+    _indice.value = -1;
+    _sincronizarTiempo();
+    _actualizarLatido();
     return resultado;
   }
 
@@ -486,8 +525,9 @@ class _LyricsViewState extends State<LyricsView>
                             : null,
                       ),
                       TextButton(
-                        onPressed: () =>
-                            setState(() => _request = _load(forzar: true)),
+                        onPressed: () => setState(() {
+                          _request = _load(forzar: true);
+                        }),
                         child: const T('Reintentar'),
                       ),
                     ],
@@ -516,15 +556,33 @@ class _LyricsViewState extends State<LyricsView>
                 );
               }
               if (lyrics.lineas.isEmpty) {
+                final texto = Text(
+                  lyrics.textoPlano,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: inmersivo ? Colors.white.withValues(alpha: 0.9) : null,
+                    height: inmersivo ? 1.5 : null,
+                  ),
+                );
                 final textoPlano = SingleChildScrollView(
                   padding: EdgeInsets.all(inmersivo ? 16 : 28),
-                  child: Text(
-                    lyrics.textoPlano,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: inmersivo ? Colors.white.withValues(alpha: 0.9) : null,
-                      height: inmersivo ? 1.5 : null,
-                    ),
-                  ),
+                  child: lyrics.sincronizacionDescartada
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            T(
+                              'La letra sincronizada es de otra versión y no se usa.',
+                              key: const ValueKey('letra-sin-sincronizar'),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: inmersivo
+                                    ? Colors.white60
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            texto,
+                          ],
+                        )
+                      : texto,
                 );
                 if (!inmersivo) return textoPlano;
                 return ShaderMask(

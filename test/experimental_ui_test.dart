@@ -25,6 +25,7 @@ import 'package:neofy/ui/art_image.dart';
 import 'package:neofy/ui/atajos.dart';
 import 'package:neofy/ui/botones_transporte.dart';
 import 'package:neofy/ui/cabecera_coleccion.dart';
+import 'package:neofy/ui/fila_biblioteca_spotify.dart';
 import 'package:neofy/ui/home_screen.dart';
 import 'package:neofy/ui/letra_sincronizada.dart';
 import 'package:neofy/ui/lyrics_view.dart';
@@ -456,7 +457,7 @@ void main() {
 
       expect(find.text('Crear'), findsOneWidget);
       expect(find.text('Canciones que te gustan'), findsOneWidget);
-      expect(find.text('Playlist · 42 canciones'), findsOneWidget);
+      expect(find.text('Playlist • 42 canciones'), findsOneWidget);
       expect(find.text('Lista Experimental'), findsOneWidget);
 
       final gesture = await t.createGesture(kind: PointerDeviceKind.mouse);
@@ -1097,10 +1098,10 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Beta Song'), findsOneWidget);
 
-      // Alturas de fila siguen siendo 64 px exactos
+      // Filas de 56 px, como en el cliente de Spotify
       final filas = find.byType(TrackTile);
       expect(filas, findsNWidgets(2));
-      expect(t.getSize(filas.first).height, 64);
+      expect(t.getSize(filas.first).height, MedidasTablaPistas.altoFila);
 
       // Hover sobre fila activa sonando muestra botón Pausar en el slot de número
       final puntero = TestPointer(2, PointerDeviceKind.mouse);
@@ -1138,13 +1139,13 @@ void main() {
       // Limpiar filtro y ordenar descendente por Duración (Beta 4:00 primero)
       await t.tap(find.byTooltip('Borrar filtro'));
       await t.pumpAndSettle();
-      await t.tap(find.text('Duración'));
+      await t.tap(find.byTooltip('Duración'));
       await t.pumpAndSettle();
       // Primer clic ascendente -> Alpha (120s) primero
       final tilesAsc = t.widgetList<TrackTile>(find.byType(TrackTile)).toList();
       expect(tilesAsc.first.track.name, 'Alpha Song');
       // Segundo clic descendente -> Beta (240s) primero
-      await t.tap(find.text('Duración'));
+      await t.tap(find.byTooltip('Duración'));
       await t.pumpAndSettle();
       final tilesDesc = t.widgetList<TrackTile>(find.byType(TrackTile)).toList();
       expect(tilesDesc.first.track.name, 'Beta Song');
@@ -1384,13 +1385,22 @@ void main() {
       expect(find.text('Lista Experimental'), findsOneWidget);
       expect(find.text('Artista Favorito'), findsOneWidget);
 
+      // Los 3 chips de filtro van siempre en una sola fila horizontal (sin salto a 2 líneas)
+      final yPlaylists = t.getCenter(find.text('Playlists')).dy;
+      final yArtistas = t.getCenter(find.text('Artistas')).dy;
+      final yAlbumes = t.getCenter(find.text('Álbumes')).dy;
+      expect((yPlaylists - yArtistas).abs(), lessThanOrEqualTo(1.0));
+      expect((yPlaylists - yAlbumes).abs(), lessThanOrEqualTo(1.0));
+
       // Filtrar por Álbumes carga myAlbums y muestra Disco Guardado
+      await t.ensureVisible(find.text('Álbumes'));
       await t.tap(find.text('Álbumes'));
       await t.pumpAndSettle();
       expect(find.text('Disco Guardado'), findsOneWidget);
       expect(find.text('Lista Experimental'), findsNothing);
 
       // Botón reset × vuelve a mostrar todo
+      await t.ensureVisible(find.byTooltip('Mostrar todo'));
       await t.tap(find.byTooltip('Mostrar todo'));
       await t.pumpAndSettle();
       expect(find.text('Lista Experimental'), findsOneWidget);
@@ -2079,6 +2089,7 @@ void main() {
         matching: find.byType(BotonPlayExpresivo),
       );
       expect((t.getCenter(playFs).dx - 640.0).abs(), lessThanOrEqualTo(4.0));
+      expect(t.widget<BotonPlayExpresivo>(playFs).estiloSpotify, isTrue);
 
       // Mostrar y ocultar letra sincronizada en el modo inmersivo
       await t.tap(find.byTooltip('Mostrar letra'));
@@ -2215,6 +2226,17 @@ void main() {
       // 3. Arrastrar playlist a carpeta en la barra lateral
       final carpetaFinder = find.text('Carpeta Rock');
       expect(carpetaFinder, findsOneWidget);
+      // En Experimental la carpeta usa la misma fila de 64 px sin botón «⋯» fijo.
+      final filaCarpeta = find.ancestor(
+        of: carpetaFinder,
+        matching: find.byType(FilaBibliotecaSpotify),
+      );
+      expect(filaCarpeta, findsOneWidget);
+      expect(t.getSize(filaCarpeta).height, 64);
+      expect(
+        find.descendant(of: filaCarpeta, matching: find.byIcon(Icons.more_horiz)),
+        findsNothing,
+      );
       await arrastrarHasta(plEnSidebar, carpetaFinder);
       expect(carpetas.carpetas.first.playlistIds, contains('pl1'));
 
@@ -2944,6 +2966,136 @@ void main() {
       await t.pumpAndSettle();
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump(const Duration(milliseconds: 200));
+    },
+  );
+
+  testWidgets(
+    'NeoFy Experimental mantiene chips de biblioteca en una sola fila a 1440×900 y oculta columna Álbum en AlbumScreen',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1440, 900));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      final config = _ConfigFalsa();
+      final auth = _AuthConPermiso(config);
+      final api = _ApiFalsa(auth);
+      const pista = Track(
+        id: 'trk1',
+        uri: 'spotify:track:trk1',
+        name: 'Canción Activa',
+        artists: 'Artista Prueba',
+        album: 'Álbum Prueba',
+        artSmall: null,
+        artMedium: null,
+        durationMs: 185000,
+        isLocal: false,
+      );
+      final player = PlayerController(api, config)
+        ..premiumChecked = true
+        ..isPremium = true
+        ..ourDeviceId = 'dev1'
+        ..state = const Playback(
+          track: pista,
+          isPlaying: false,
+          progressMs: 15000,
+          deviceId: 'dev1',
+          deviceName: 'NeoFy',
+          volumePercent: 50,
+          shuffle: false,
+          repeat: 'off',
+          contextUri: null,
+        );
+      player.progressMs.value = 15000;
+      player.currentUri.value = pista.uri;
+      final temas = TemaStore(config);
+      final settings = Settings(config);
+      final dir = Directory.systemTemp;
+      final likes = LikedStore(api: api, auth: auth, directorio: dir);
+      final followed = FollowedPlaylistsStore(
+        api: api,
+        auth: auth,
+        obtenerUserId: () => 'u1',
+      );
+      final favoritos = ArtistasFavoritosStore(api: api, auth: auth);
+      final carpetas = CarpetasStore(directorio: dir);
+      final home = _HomeFalso(api: api, auth: auth);
+      final sidecar = MetadataSidecar();
+      final librespot = LibrespotManager(config);
+      final ram = ResourceMonitor(pidsDeSidecars: () => const []);
+      final updater = Updater();
+
+      var playerDisposed = false;
+      addTearDown(() {
+        temas.dispose();
+        settings.dispose();
+        if (!playerDisposed) player.dispose();
+        likes.dispose();
+        followed.dispose();
+        favoritos.dispose();
+        carpetas.dispose();
+        home.dispose();
+        sidecar.dispose();
+        librespot.dispose();
+        ram.dispose();
+        updater.dispose();
+      });
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: AppShell(
+            api: api,
+            auth: auth,
+            player: player,
+            librespot: librespot,
+            sidecar: sidecar,
+            likes: likes,
+            followed: followed,
+            favoritos: favoritos,
+            home: home,
+            carpetas: carpetas,
+            ram: ram,
+            settings: settings,
+            temas: temas,
+            updater: updater,
+            onSalirParaActualizar: _noop,
+            onReiniciarAudio: _noop,
+            onLogout: _noop,
+            onReauth: _noop,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // EXP-3: los 3 chips de filtro en Biblioteca quedan alineados en 1 sola fila.
+      final yPlaylists = t.getCenter(find.text('Playlists').first).dy;
+      final yArtistas = t.getCenter(find.text('Artistas').first).dy;
+      final yAlbumes = t.getCenter(find.text('Álbumes').first).dy;
+      expect((yPlaylists - yArtistas).abs(), lessThanOrEqualTo(1.0));
+      expect((yPlaylists - yAlbumes).abs(), lessThanOrEqualTo(1.0));
+
+      // EXP-2: al abrir un álbum en Experimental, EncabezadoPistas no muestra «Álbum».
+      await t.tap(
+        find.descendant(
+          of: find.byType(NowPlayingBar),
+          matching: find.text('Canción Activa'),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final cabecera = find.byType(EncabezadoPistas);
+      expect(cabecera, findsOneWidget);
+      expect(
+        find.descendant(of: cabecera, matching: find.text('Título')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: cabecera, matching: find.text('Álbum')),
+        findsNothing,
+      );
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      playerDisposed = true;
+      player.dispose();
     },
   );
 }

@@ -10,6 +10,7 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
+import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'controles_reproduccion.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
@@ -89,6 +90,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         final estilo = EstiloNeoFy.de(context);
         final nocturno = estilo.usaInterfazNocturna;
         final experimental = estilo.esExperimental;
+        final estiloBtn = estiloBotonBarraSpotify(theme.colorScheme);
         final state = widget.player.state;
         final track = state.track;
         final duracion = track?.durationMs ?? 0;
@@ -135,29 +137,46 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                         children: [
                           Expanded(
                             flex: 3,
-                            child: _pistaActual(context, track, 48),
+                            child: _pistaActual(context, track, experimental ? 56 : 48),
                           ),
                           SizedBox(width: experimental ? 8 : 12),
                           Expanded(
                             flex: experimental ? 4 : 5,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (widget.player.puedeReproducir)
-                                  ControlesDeTransporte(
-                                    player: widget.player,
-                                    likes: widget.likes,
-                                    home: widget.home,
-                                    mostrarPunto: experimental,
-                                  ),
-                                if (widget.player.puedeReproducir)
-                                  BarraProgresoPista(
-                                    player: widget.player,
-                                    durationMs: duracion,
-                                    permitirTiempoRestante: experimental,
-                                    anchoDerecho: experimental ? 44 : 40,
-                                  ),
-                              ],
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: experimental ? 722 : 1e6,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (widget.player.puedeReproducir)
+                                      ControlesDeTransporte(
+                                        player: widget.player,
+                                        likes: widget.likes,
+                                        home: widget.home,
+                                        mostrarPunto: experimental,
+                                        estiloSpotify: experimental,
+                                      ),
+                                    if (widget.player.puedeReproducir)
+                                      BarraProgresoPista(
+                                        player: widget.player,
+                                        durationMs: duracion,
+                                        permitirTiempoRestante: experimental,
+                                        anchoDerecho: experimental ? 44 : 40,
+                                        estiloTiempo: experimental
+                                            ? theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    fontSize: 12,
+                                                    color: theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  )
+                                            : null,
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                           SizedBox(width: experimental ? 8 : 12),
@@ -180,10 +199,10 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                         ? 1
                                         : 0);
                                 final anchoBotones =
-                                    numIconos * (experimental ? 28.0 : 48.0);
+                                    numIconos * (experimental ? 32.0 : 48.0);
                                 final maxVol = experimental
                                     ? (cons.maxWidth - anchoBotones - 2.0)
-                                          .clamp(52.0, 120.0)
+                                          .clamp(52.0, 125.0)
                                     : math.min(
                                         150.0,
                                         math.max(
@@ -204,17 +223,14 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                               'Vista de reproducción actual',
                                           isSelected:
                                               widget.panelDerechoAbierto,
-                                          style: const ButtonStyle(
-                                            tapTargetSize:
-                                                MaterialTapTargetSize.shrinkWrap,
-                                          ),
+                                          style: estiloBtn,
                                           padding: EdgeInsets.zero,
                                           constraints:
                                               const BoxConstraints.tightFor(
-                                                width: 28,
-                                                height: 28,
+                                                width: 32,
+                                                height: 32,
                                               ),
-                                          iconSize: 18,
+                                          iconSize: 16,
                                           onPressed: widget.onPanelDerecho,
                                           icon: const Icon(
                                             Icons.featured_play_list_outlined,
@@ -232,23 +248,17 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                         child: IconButton(
                                           tooltip: 'Letra',
                                           isSelected: widget.letraAbierta,
-                                          style: experimental
-                                              ? const ButtonStyle(
-                                                  tapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
-                                                )
-                                              : null,
+                                          style: experimental ? estiloBtn : null,
                                           padding: experimental
                                               ? EdgeInsets.zero
                                               : null,
                                           constraints: experimental
                                               ? const BoxConstraints.tightFor(
-                                                  width: 28,
-                                                  height: 28,
+                                                  width: 32,
+                                                  height: 32,
                                                 )
                                               : null,
-                                          iconSize: experimental ? 18 : null,
+                                          iconSize: experimental ? 16 : null,
                                           onPressed:
                                               widget.letraAbierta ||
                                                   (track != null &&
@@ -271,23 +281,17 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                         child: IconButton(
                                           tooltip: 'Cola',
                                           isSelected: widget.colaAbierta,
-                                          style: experimental
-                                              ? const ButtonStyle(
-                                                  tapTargetSize:
-                                                      MaterialTapTargetSize
-                                                          .shrinkWrap,
-                                                )
-                                              : null,
+                                          style: experimental ? estiloBtn : null,
                                           padding: experimental
                                               ? EdgeInsets.zero
                                               : null,
                                           constraints: experimental
                                               ? const BoxConstraints.tightFor(
-                                                  width: 28,
-                                                  height: 28,
+                                                  width: 32,
+                                                  height: 32,
                                                 )
                                               : null,
-                                          iconSize: experimental ? 18 : null,
+                                          iconSize: experimental ? 16 : null,
                                           onPressed: widget.onCola,
                                           icon: const Icon(
                                             Icons.queue_music_outlined,
@@ -324,17 +328,14 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                           tooltip: 'Pantalla completa (F11)',
                                           isSelected:
                                               widget.pantallaCompletaAbierta,
-                                          style: const ButtonStyle(
-                                            tapTargetSize:
-                                                MaterialTapTargetSize.shrinkWrap,
-                                          ),
+                                          style: estiloBtn,
                                           padding: EdgeInsets.zero,
                                           constraints:
                                               const BoxConstraints.tightFor(
-                                                width: 28,
-                                                height: 28,
+                                                width: 32,
+                                                height: 32,
                                               ),
-                                          iconSize: 19,
+                                          iconSize: 16,
                                           onPressed: widget.onPantallaCompleta,
                                           icon: const Icon(
                                             Icons.fullscreen_rounded,
@@ -775,13 +776,14 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
         ],
         builder: (context, controller, _) => IconButton(
           tooltip: 'Conectar a un dispositivo',
-          style: const ButtonStyle(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          style: estiloBotonBarraSpotify(colores).copyWith(
+            foregroundColor: enOtro
+                ? WidgetStatePropertyAll(colores.primary)
+                : null,
           ),
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-          iconSize: 18,
-          color: enOtro ? colores.primary : null,
+          constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+          iconSize: 16,
           icon: const Icon(Icons.speaker_group_outlined),
           onPressed: () {
             if (controller.isOpen) {

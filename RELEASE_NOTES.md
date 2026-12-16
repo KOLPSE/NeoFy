@@ -1,5 +1,6 @@
 ## Features
 
+- **Tema Experimental (Tanda 1):** nueva barra inferior (play/pausa circular blanco, barra recta con tirador al hover, portada 56 px y botón guardar `+`), biblioteca lateral de 64 px con chips en una fila, cabeceras grandes en playlists y álbumes, filas de 56 px con acciones al hover, álbumes sin miniatura repetida ni columna «Álbum» vacía, modo compacto en la Cola y traducciones actualizadas.
 - **Selectores y controles rediseñados:** nuevos selectores unificados con la identidad de NeoFy (`controles_neofy`) en ajustes, idiomas, temas y transiciones.
 - **Nuevo onboarding de Client ID:** validación en directo del Client ID y guía integrada en la pantalla de acceso.
 - **Instalador Windows renovado:** nueva estética con identidad NeoFy, recursos gráficos adaptados y página propia para configurar el Client ID.
@@ -15,6 +16,7 @@
 
 ## Fixes
 
+- **Letras sincronizadas más fiables:** filtro ±3 s y consenso por primer verso entre `/api/get-cached` y `/api/search`, compensación de latencia de salida en modo Free (sidecar Rust), estabilidad sin saltos atrás en Premium y aviso traducible en pantalla y panel lateral cuando se descarta una letra desincronizada.
 - **9 correcciones para cuentas Spotify Free:** contador real de canciones en playlists, creación/seguimiento/baja de playlists, navegación correcta en «Ir al álbum» y listas >500 temas, ficha de artista completa, separación de «Vuelve a escuchar» y duraciones en Inicio, Top 50 en Buscar, reproducción y descripción completa de pódcasts, detección de cuentas Premium en inicio web y traducciones de avisos Free.
 
 - **Inicio de sesión web Spotify Free en Windows WebView2:** lectura directa de cookies evitando el bloqueo en «Conectando...», captura autenticada de sesión web con refresco TOTP y prevención del arranque/banner de `librespot` en cuentas Free o sin perfil Premium.

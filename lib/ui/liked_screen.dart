@@ -42,7 +42,10 @@ class LikedScreen extends StatefulWidget {
 }
 
 class _LikedScreenState extends State<LikedScreen> {
-  static const double _altoFila = 64;
+  /// 56 px en el tema Experimental (filas de Spotify); 64 px en los demás.
+  double get _altoFila => EstiloNeoFy.de(context).esExperimental
+      ? MedidasTablaPistas.altoFila
+      : 64.0;
 
   static const int _radioPortadas = 25;
 
@@ -229,6 +232,9 @@ class _LikedScreenState extends State<LikedScreen> {
         likes: likes,
         leadingNumber: i + 1,
         mostrarAlbum: mostrarAlbum,
+        margenExterno: EstiloNeoFy.de(context).esExperimental
+            ? MedidasTablaPistas.margenExterno
+            : 0,
         isCurrent: currentUri != null && currentUri == t.uri,
         isPlaying: sonando,
         showArt: (i - centro).abs() <= _radioPortadas,
@@ -262,9 +268,10 @@ class _LikedScreenState extends State<LikedScreen> {
             _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
 
         if (experimental) {
-          final refrescar = IconButton(
+          final refrescar = BotonAccionColeccion(
             tooltip: 'Volver a leer la biblioteca desde Spotify',
-            icon: const Icon(Icons.refresh),
+            icono: Icons.refresh_rounded,
+            tamanoIcono: 28,
             onPressed: likes.cargandoBiblioteca
                 ? null
                 : () => unawaited(likes.cargarBiblioteca(forzar: true)),
@@ -293,12 +300,14 @@ class _LikedScreenState extends State<LikedScreen> {
                               theme.colorScheme.tertiary,
                             ],
                           ),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                        child: const Icon(
-                          Icons.favorite_rounded,
-                          size: 46,
-                          color: Colors.white,
+                        child: LayoutBuilder(
+                          builder: (context, c) => Icon(
+                            Icons.favorite_rounded,
+                            size: c.maxWidth * 0.4,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                       titulo: const T('Canciones que te gustan'),
@@ -310,8 +319,9 @@ class _LikedScreenState extends State<LikedScreen> {
                     pinned: true,
                     delegate: SliverCabeceraFijaDelegate(
                       alto: BarraAccionesColeccionSticky.altura,
-                      builder: (context, _, _) => BarraAccionesColeccionSticky(
+                      builder: (context, encogimiento, _) => BarraAccionesColeccionSticky(
                         scroll: _scroll,
+                        fijaArriba: encogimiento > 0,
                         tituloCompacto: 'Canciones que te gustan',
                         traducirTituloCompacto: true,
                         onPlay: () => _play(),
@@ -350,6 +360,7 @@ class _LikedScreenState extends State<LikedScreen> {
                     delegate: SliverCabeceraFijaDelegate(
                       alto: altoEncabezadoPistas(context),
                       builder: (context, _, _) => EncabezadoPistas(
+                        margenExterno: MedidasTablaPistas.margenExterno,
                         orden: _orden,
                         ascendente: _ascendente,
                         onCambiarOrden: _cambiarOrden,
