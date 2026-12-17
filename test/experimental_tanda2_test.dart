@@ -213,7 +213,7 @@ void main() {
           artMedium: null,
           durationMs: 180000,
           isLocal: false,
-          addedAt: DateTime.utc(2025, 3, 14),
+          addedAt: DateTime(2025, 3, 14, 12),
         );
 
         Future<void> montar(double ancho) => t.pumpWidget(
