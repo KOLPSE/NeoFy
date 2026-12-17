@@ -408,6 +408,17 @@ class ArtistaDePista {
   }
 }
 
+/// Parsea una fecha ISO-8601 tanto desde Web API (`String`) como desde
+/// Pathfinder (`{"isoString": "..."}`).
+DateTime? parsearFechaIso(Object? raw) {
+  if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
+  if (raw is Map) {
+    final iso = raw['isoString'] ?? raw['iso_string'];
+    if (iso is String && iso.isNotEmpty) return DateTime.tryParse(iso);
+  }
+  return null;
+}
+
 class Track {
   final String id;
   final String uri;
@@ -421,6 +432,8 @@ class Track {
   final bool isLocal;
   final int popularity;
   final String? isrc;
+  final DateTime? addedAt;
+  final bool explicit;
 
   bool get isEpisode => uri.startsWith('spotify:episode:');
 
@@ -437,6 +450,8 @@ class Track {
     this.popularity = 0,
     this.listaDeArtistas = const [],
     this.isrc,
+    this.addedAt,
+    this.explicit = false,
   });
 
   Track copyWith({
@@ -452,6 +467,8 @@ class Track {
     bool? isLocal,
     int? popularity,
     String? isrc,
+    DateTime? addedAt,
+    bool? explicit,
   }) =>
       Track(
         id: id ?? this.id,
@@ -466,6 +483,8 @@ class Track {
         isLocal: isLocal ?? this.isLocal,
         popularity: popularity ?? this.popularity,
         isrc: isrc ?? this.isrc,
+        addedAt: addedAt ?? this.addedAt,
+        explicit: explicit ?? this.explicit,
       );
 
   Map<String, dynamic> aLocal() => {
@@ -481,6 +500,8 @@ class Track {
         'isLocal': isLocal,
         'popularity': popularity,
         if (isrc != null && isrc!.isNotEmpty) 'isrc': isrc,
+        if (addedAt != null) 'addedAt': addedAt!.toUtc().toIso8601String(),
+        if (explicit) 'explicit': true,
       };
 
   static Track? desdeLocal(Map<String, dynamic>? j) {
@@ -505,10 +526,12 @@ class Track {
       isLocal: (j['isLocal'] as bool?) ?? false,
       popularity: (j['popularity'] as num?)?.toInt() ?? 0,
       isrc: (rawIsrc != null && rawIsrc.isNotEmpty) ? rawIsrc : null,
+      addedAt: parsearFechaIso(j['addedAt']),
+      explicit: j['explicit'] == true,
     );
   }
 
-  static Track? fromJson(Map<String, dynamic>? j) {
+  static Track? fromJson(Map<String, dynamic>? j, {DateTime? addedAt}) {
     if (j == null) return null;
     final artistList = j['artists'] as List<dynamic>?;
     final album = j['album'] as Map<String, dynamic>?;
@@ -537,6 +560,8 @@ class Track {
       isLocal: (j['is_local'] as bool?) ?? false,
       popularity: (j['popularity'] as num?)?.toInt() ?? 0,
       isrc: (rawIsrc != null && rawIsrc.isNotEmpty) ? rawIsrc : null,
+      addedAt: addedAt ?? parsearFechaIso(j['added_at']),
+      explicit: j['explicit'] == true,
     );
   }
 }
@@ -717,6 +742,8 @@ class Album {
   final String? releaseDate;
   final String albumGroup;
   final int totalTracks;
+  final String? label;
+  final List<String> copyrights;
 
   const Album({
     required this.id,
@@ -728,6 +755,8 @@ class Album {
     this.releaseDate,
     this.albumGroup = '',
     this.totalTracks = 0,
+    this.label,
+    this.copyrights = const [],
   });
 
   Album conFecha(String? fecha) => Album(
@@ -740,6 +769,8 @@ class Album {
         releaseDate: fecha,
         albumGroup: albumGroup,
         totalTracks: totalTracks,
+        label: label,
+        copyrights: copyrights,
       );
 
   Album conGrupo(String grupo) => Album(
@@ -752,6 +783,8 @@ class Album {
         releaseDate: releaseDate,
         albumGroup: grupo,
         totalTracks: totalTracks,
+        label: label,
+        copyrights: copyrights,
       );
 
   ArtistaDePista? get artistaPrincipal =>
@@ -792,6 +825,12 @@ class Album {
           (j['album_type'] as String?) ??
           '',
       totalTracks: (j['total_tracks'] as num?)?.toInt() ?? 0,
+      label: j['label'] as String?,
+      copyrights: [
+        for (final c in (j['copyrights'] as List<dynamic>? ?? const []))
+          if (c is Map && c['text'] is String && (c['text'] as String).trim().isNotEmpty)
+            (c['text'] as String).trim(),
+      ],
     );
   }
 }

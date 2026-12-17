@@ -9,6 +9,7 @@ import 'liked_store.dart';
 import 'models.dart';
 import 'playback_backend.dart';
 import 'reloj_posicion.dart';
+import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import 'spotify_api.dart';
 import 'ultima_reproduccion.dart';
 import 'volumen_local.dart';
@@ -57,6 +58,16 @@ class PlayerController extends ChangeNotifier {
       isPremium ? PlaybackMode.spotifyConnect : PlaybackMode.fallback;
 
   bool get enModoFallback => !isPremium && _fallbackBackend != null;
+
+  /// Diferencia de duración en ms entre el audio real del motor Free y la
+  /// duración declarada por Spotify (`real - spotify`). Vale 0 en Premium.
+  int get diferenciaDuracionFallbackMs =>
+      enModoFallback ? _fallbackBackend!.diferenciaDuracionMs : 0;
+
+  /// Verdadero cuando el audio resuelto en Free difiere más de 2 s de la pista
+  /// de Spotify (posible intro/outro distinto).
+  bool get audioFallbackDifiereDeSpotify =>
+      diferenciaDuracionFallbackMs.abs() > kToleranciaDuracionLetraMs;
 
   bool get puedeReproducir => isPremium || _fallbackBackend != null;
 
@@ -267,6 +278,16 @@ class PlayerController extends ChangeNotifier {
   final ValueNotifier<String?> currentUri = ValueNotifier(null);
   final List<String> _colaManual = [];
   List<String> get colaManual => List.unmodifiable(_colaManual);
+
+  void limpiarColaManual() {
+    if (_colaManual.isEmpty && !enModoFallback) return;
+    _colaManual.clear();
+    if (enModoFallback) {
+      _fallbackBackend!.limpiarColaManual();
+    }
+    _versionCola++;
+    notifyListeners();
+  }
 
   bool _windowVisible = true;
   Timer? _pollTimer;

@@ -7,7 +7,9 @@ import '../core/liked_store.dart';
 import '../core/models.dart';
 import '../core/settings.dart' show modoRendimiento;
 import '../core/temas.dart';
+import 'art_image.dart';
 import 'desplegable_en_sitio.dart';
+import 'now_playing_bar.dart' show formatMs;
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -39,6 +41,101 @@ Future<void> copiarEnlaceSpotify(BuildContext context, String uri) async {
     );
 }
 
+/// Muestra un diálogo limpio con los créditos básicos de la pista.
+Future<void> mostrarCreditosDePista(BuildContext context, Track pista) {
+  final tema = Theme.of(context);
+  final colores = tema.colorScheme;
+  return showDialogTraducido<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      key: const ValueKey('dialogo-creditos-pista'),
+      title: const T('Créditos'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                ArtImage(url: pista.artSmall, size: 48, radius: 6),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pista.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: tema.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (pista.artists.isNotEmpty)
+                        Text(
+                          pista.artists,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tema.textTheme.bodySmall?.copyWith(
+                            color: colores.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            T(
+              'Intérprete',
+              style: tema.textTheme.labelMedium?.copyWith(
+                color: colores.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              pista.artists.isNotEmpty ? pista.artists : '—',
+              style: tema.textTheme.bodyMedium,
+            ),
+            if (pista.album.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              T(
+                'Álbum',
+                style: tema.textTheme.labelMedium?.copyWith(
+                  color: colores.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(pista.album, style: tema.textTheme.bodyMedium),
+            ],
+            if (pista.durationMs > 0) ...[
+              const SizedBox(height: 12),
+              T(
+                'Duración',
+                style: tema.textTheme.labelMedium?.copyWith(
+                  color: colores.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(formatMs(pista.durationMs), style: tema.textTheme.bodyMedium),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const T('Cerrar'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Abre un menú contextual flotante junto a [posicionGlobal] con las [opciones].
 Future<void> mostrarMenuContextual(
   BuildContext context,
@@ -51,49 +148,101 @@ Future<void> mostrarMenuContextual(
 
   final tema = Theme.of(context);
   final colores = tema.colorScheme;
+  final experimental = EstiloNeoFy.de(context).esExperimental;
   final local = overlayObj.globalToLocal(posicionGlobal);
   final rect = RelativeRect.fromRect(
     Rect.fromLTWH(local.dx, local.dy, 1, 1),
     Offset.zero & overlayObj.size,
   );
 
+  final entries = <PopupMenuEntry<int>>[];
+  for (var i = 0; i < opciones.length; i++) {
+    final op = opciones[i];
+    if (experimental && op.separadorAntes && i > 0) {
+      entries.add(const PopupMenuDivider(height: 8));
+    }
+    entries.add(
+      PopupMenuItem<int>(
+        value: i,
+        height: experimental ? 40 : 38,
+        padding: experimental
+            ? const EdgeInsets.symmetric(horizontal: 14)
+            : null,
+        child: experimental
+            ? Row(
+                children: [
+                  Expanded(
+                    child: T(
+                      op.texto,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.bodyMedium?.copyWith(
+                        fontSize: 14,
+                        color: op.destructiva
+                            ? colores.error
+                            : colores.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (op.subopciones != null && op.subopciones!.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ],
+                ],
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    op.icono,
+                    size: 18,
+                    color: op.destructiva
+                        ? colores.error
+                        : colores.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: T(
+                      op.texto,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.bodyMedium?.copyWith(
+                        color: op.destructiva ? colores.error : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
   final indice = await showMenu<int>(
     context: context,
     position: rect,
+    color: experimental ? const Color(0xFF282828) : null,
+    surfaceTintColor: experimental ? Colors.transparent : null,
+    shape: experimental
+        ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))
+        : null,
     elevation: modoRendimiento.value ? 2 : 8,
-    items: [
-      for (var i = 0; i < opciones.length; i++)
-        PopupMenuItem<int>(
-          value: i,
-          height: 38,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                opciones[i].icono,
-                size: 18,
-                color: opciones[i].destructiva
-                    ? colores.error
-                    : colores.onSurfaceVariant,
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: T(
-                  opciones[i].texto,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tema.textTheme.bodyMedium?.copyWith(
-                    color: opciones[i].destructiva ? colores.error : null,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-    ],
+    items: entries,
   );
   if (indice == null || indice < 0 || indice >= opciones.length) return;
   final elegida = opciones[indice];
+  if (elegida.subopciones != null && elegida.subopciones!.isNotEmpty) {
+    if (!context.mounted) return;
+    await mostrarMenuContextual(
+      context,
+      posicionGlobal + const Offset(12, 12),
+      elegida.subopciones!,
+    );
+    return;
+  }
   if (elegida.confirmacion == null) {
     elegida.onTap();
     return;
@@ -202,25 +351,50 @@ List<OpcionEnSitio> accionesContextualesDePista(
         icono: Icons.album_outlined,
         texto: 'Ir al álbum',
         onTap: actions.onIrAlbum!,
+        separadorAntes: true,
       ),
     if (actions.onIrArtista != null && pista.listaDeArtistas.isNotEmpty)
       OpcionEnSitio(
         icono: Icons.person_outline,
         texto: 'Ir al artista',
         onTap: actions.onIrArtista!,
+        separadorAntes: actions.onIrAlbum == null || pista.album.isEmpty,
+      ),
+    if (EstiloNeoFy.de(context).esExperimental && !pista.isEpisode)
+      OpcionEnSitio(
+        icono: Icons.info_outline_rounded,
+        texto: 'Mostrar créditos',
+        onTap: () => unawaited(mostrarCreditosDePista(context, pista)),
       ),
     if (urlWebSpotifyDeUri(pista.uri) != null)
-      OpcionEnSitio(
-        icono: Icons.link_rounded,
-        texto: 'Copiar enlace',
-        onTap: () => unawaited(copiarEnlaceSpotify(context, pista.uri)),
-      ),
+      EstiloNeoFy.de(context).esExperimental
+          ? OpcionEnSitio(
+              icono: Icons.share_outlined,
+              texto: 'Compartir',
+              onTap: () => unawaited(copiarEnlaceSpotify(context, pista.uri)),
+              separadorAntes: true,
+              subopciones: [
+                OpcionEnSitio(
+                  icono: Icons.link_rounded,
+                  texto: 'Copiar enlace de la canción',
+                  onTap: () =>
+                      unawaited(copiarEnlaceSpotify(context, pista.uri)),
+                ),
+              ],
+            )
+          : OpcionEnSitio(
+              icono: Icons.link_rounded,
+              texto: 'Copiar enlace',
+              onTap: () => unawaited(copiarEnlaceSpotify(context, pista.uri)),
+              separadorAntes: true,
+            ),
     if (actions.onRemove != null)
       OpcionEnSitio(
         icono: Icons.remove_circle_outline,
         texto: actions.textoQuitar ?? 'Quitar de esta playlist',
         onTap: actions.onRemove!,
         destructiva: true,
+        separadorAntes: true,
         confirmacion: actions.textoConfirmarQuitar ??
             '¿Quitar «${pista.name}» de esta playlist?',
         textoConfirmar: 'Quitar',
@@ -270,6 +444,7 @@ List<OpcionEnSitio> accionesContextualesDePlaylist(
         icono: Icons.link_rounded,
         texto: 'Copiar enlace',
         onTap: () => unawaited(copiarEnlaceSpotify(context, playlist.uri)),
+        separadorAntes: true,
       ),
     if (onQuitar != null)
       OpcionEnSitio(
@@ -277,6 +452,7 @@ List<OpcionEnSitio> accionesContextualesDePlaylist(
         texto: 'Quitar de tu biblioteca',
         onTap: onQuitar,
         destructiva: true,
+        separadorAntes: true,
         confirmacion: '¿Quitar «${playlist.name}» de tu biblioteca?',
         textoConfirmar: 'Quitar',
       ),
@@ -323,6 +499,7 @@ List<OpcionEnSitio> accionesContextualesDeAlbum(
         icono: Icons.link_rounded,
         texto: 'Copiar enlace',
         onTap: () => unawaited(copiarEnlaceSpotify(context, album.uri)),
+        separadorAntes: true,
       ),
   ];
 }
@@ -368,6 +545,7 @@ List<OpcionEnSitio> accionesContextualesDeArtista(
         icono: Icons.link_rounded,
         texto: 'Copiar enlace',
         onTap: () => unawaited(copiarEnlaceSpotify(context, artist.uri)),
+        separadorAntes: true,
       ),
   ];
 }

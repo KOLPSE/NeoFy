@@ -48,11 +48,47 @@ class _AlbumScreenState extends State<AlbumScreen> {
   List<Track> _tracks = const [];
   bool _cargando = true;
   String? _error;
+  bool _guardado = false;
+  bool _guardando = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_cargar());
+    unawaited(_comprobarGuardado());
+  }
+
+  Future<void> _comprobarGuardado() async {
+    if (widget.album.id.isEmpty) return;
+    try {
+      final si = await widget.api.isAlbumSaved(widget.album.id);
+      if (!mounted) return;
+      setState(() => _guardado = si);
+    } catch (_) {}
+  }
+
+  Future<void> _alternarGuardado() async {
+    if (_guardando || widget.album.id.isEmpty) return;
+    final destino = !_guardado;
+    setState(() {
+      _guardando = true;
+      _guardado = destino;
+    });
+    try {
+      if (destino) {
+        await widget.api.saveAlbum(widget.album.id);
+        _toast('Álbum guardado en tu biblioteca');
+      } else {
+        await widget.api.removeSavedAlbum(widget.album.id);
+        _toast('Álbum quitado de tu biblioteca');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _guardado = !destino);
+      _toast('No se pudo actualizar tu biblioteca: $e');
+    } finally {
+      if (mounted) setState(() => _guardando = false);
+    }
   }
 
   @override
@@ -283,6 +319,17 @@ class _AlbumScreenState extends State<AlbumScreen> {
                       widget.player.ciclarModoAleatorio(likes: widget.likes),
                     ),
                     acciones: [
+                      BotonAccionColeccion(
+                        tooltip: _guardado
+                            ? 'Quitar álbum de tu biblioteca'
+                            : 'Guardar álbum en tu biblioteca',
+                        icono: _guardado
+                            ? Icons.check_circle_rounded
+                            : Icons.add_circle_outline_rounded,
+                        activo: _guardado,
+                        tamanoIcono: 30,
+                        onPressed: _guardando ? null : _alternarGuardado,
+                      ),
                       if (artista != null)
                         ArtistFavoriteButton(
                           favoritos: widget.favoritos,
@@ -338,13 +385,66 @@ class _AlbumScreenState extends State<AlbumScreen> {
                     ),
                   ),
                 )
-              else
+              else ...[
                 SliverList.builder(
                   addAutomaticKeepAlives: false,
                   itemCount: _tracks.length,
                   itemBuilder: (context, i) =>
                       _construirTile(i, currentUri, sonando),
                 ),
+                if ((widget.album.releaseDate?.isNotEmpty ?? false) ||
+                    widget.album.copyrights.isNotEmpty ||
+                    (widget.album.label?.isNotEmpty ?? false))
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      key: const ValueKey('pie-album-experimental'),
+                      padding: const EdgeInsets.fromLTRB(32, 24, 32, 36),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (widget.album.releaseDate?.isNotEmpty ?? false)
+                            Text(
+                              () {
+                                final raw = widget.album.releaseDate!;
+                                final fecha = DateTime.tryParse(raw);
+                                if (fecha != null && raw.length >= 10) {
+                                  return MaterialLocalizations.of(
+                                    context,
+                                  ).formatMediumDate(fecha);
+                                }
+                                return raw;
+                              }(),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          for (final c in widget.album.copyrights)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                c,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          if (widget.album.copyrights.isEmpty &&
+                              (widget.album.label?.isNotEmpty ?? false))
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                '© ${widget.album.anio ?? ''} ${widget.album.label!}'
+                                    .trim(),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ],
           );
         },

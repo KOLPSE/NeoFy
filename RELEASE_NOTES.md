@@ -1,5 +1,6 @@
 ## Features
 
+- **Tema Experimental completo (Tanda 2 y Olas 1-3):** tipografía libre **Figtree**, botón Inicio circular y buscador de 48 px, rejilla «Explorar todo» de tarjetas de color en Buscar, filtro de Pódcasts y subfiltros «Tuyas» y «De Spotify», orden «Añadidos recientemente», biblioteca colapsada solo con portadas, pantalla de pódcast con cabecera grande y play por episodio, perfil de artista ampliado con biografía al final, portada morada de Me gusta, guardar álbumes desde su página, columna «Fecha de adición», cola con pestañas, secciones en negrita y botón «Borrar cola», menú contextual con «Mostrar créditos», buscador en «Añadir a una playlist» y «Compartir», fila activa sin fondo verde, anillo de foco al navegar con teclado, insignia `E` de contenido explícito y pie del álbum.
 - **Tema Experimental (Tanda 1):** nueva barra inferior (play/pausa circular blanco, barra recta con tirador al hover, portada 56 px y botón guardar `+`), biblioteca lateral de 64 px con chips en una fila, cabeceras grandes en playlists y álbumes, filas de 56 px con acciones al hover, álbumes sin miniatura repetida ni columna «Álbum» vacía, modo compacto en la Cola y traducciones actualizadas.
 - **Selectores y controles rediseñados:** nuevos selectores unificados con la identidad de NeoFy (`controles_neofy`) en ajustes, idiomas, temas y transiciones.
 - **Nuevo onboarding de Client ID:** validación en directo del Client ID y guía integrada en la pantalla de acceso.
@@ -16,6 +17,9 @@
 
 ## Fixes
 
+- **Recuperación ante HTTP 403 en Spotify Free:** el sidecar Rust clasifica los rechazos 403 en la lectura inicial como `http_403` y el selector de audio excluye al cliente fallido, aplica enfriamiento tras dos rechazos seguidos y rota hacia `yt-dlp` u otro respaldo sin entrar en bucle.
+- **Ajustes de letras sincronizadas:** compensación automática de duración en YouTube Music para modo Free (>2 s sin parpadeo y aviso de sincronización por voz), ajuste fino manual de ±0,5 s por canción y motor (`Alt+[` / `Alt+]`), y límite de saltos en sincronización por voz.
+- **Ajustes rápidos de UI:** ocultado el icono de duración en cabecera cuando la lista pasa a modo compacto (<420 px), truncado con puntos suspensivos de artistas largos en la barra inferior de los temas clásicos y tooltip `Show all` corregido en inglés.
 - **Letras sincronizadas más fiables:** filtro ±3 s y consenso por primer verso entre `/api/get-cached` y `/api/search`, compensación de latencia de salida en modo Free (sidecar Rust), estabilidad sin saltos atrás en Premium y aviso traducible en pantalla y panel lateral cuando se descarta una letra desincronizada.
 - **9 correcciones para cuentas Spotify Free:** contador real de canciones en playlists, creación/seguimiento/baja de playlists, navegación correcta en «Ir al álbum» y listas >500 temas, ficha de artista completa, separación de «Vuelve a escuchar» y duraciones en Inicio, Top 50 en Buscar, reproducción y descripción completa de pódcasts, detección de cuentas Premium en inicio web y traducciones de avisos Free.
 

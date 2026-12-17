@@ -455,7 +455,9 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      expect(find.text('Crear'), findsOneWidget);
+      expect(find.text('Tu biblioteca'), findsOneWidget);
+      expect(find.byTooltip('Crear playlist o carpeta'), findsOneWidget);
+      expect(find.byTooltip('Expandir biblioteca'), findsOneWidget);
       expect(find.text('Canciones que te gustan'), findsOneWidget);
       expect(find.text('Playlist • 42 canciones'), findsOneWidget);
       expect(find.text('Lista Experimental'), findsOneWidget);
@@ -1549,14 +1551,18 @@ void main() {
       await t.pumpAndSettle();
 
       // Chips de filtro y cuadrícula 2x4 (8 accesos rápidos visibles sin "Última escucha")
+      final chipPodcastsInicio = find.descendant(
+        of: find.byType(HomeScreen),
+        matching: find.text('Pódcasts'),
+      );
       expect(find.text('Todo'), findsOneWidget);
       expect(find.text('Música'), findsOneWidget);
-      expect(find.text('Pódcasts'), findsOneWidget);
+      expect(chipPodcastsInicio, findsOneWidget);
       expect(find.text('Acceso Rápido 8'), findsOneWidget);
       expect(find.text('Última escucha'), findsNothing);
 
       // Cambiar a chip Pódcasts filtra a sección de pódcasts y permite volver a Todo
-      await t.tap(find.text('Pódcasts'));
+      await t.tap(chipPodcastsInicio);
       await t.pumpAndSettle();
       expect(find.text('Acceso Rápido 8'), findsNothing);
       expect(find.text('Explorar pódcasts'), findsOneWidget);
@@ -1944,7 +1950,7 @@ void main() {
       expect(btnExplorar, findsOneWidget);
       await t.tap(btnExplorar);
       await t.pumpAndSettle();
-      expect(find.text('Explorar categorías'), findsOneWidget);
+      expect(find.text('Explorar todo'), findsOneWidget);
       expect(find.text('Electrónica'), findsOneWidget);
 
       // Botón Cola abre Cola dividida en Siguiente en la cola y Siguiente de contexto
@@ -2240,8 +2246,8 @@ void main() {
       await arrastrarHasta(plEnSidebar, carpetaFinder);
       expect(carpetas.carpetas.first.playlistIds, contains('pl1'));
 
-      // 4. Arrastrar playlist desde la carpeta a la cabecera "Biblioteca" para sacarla
-      await arrastrarHasta(plEnSidebar, find.text('Biblioteca'));
+      // 4. Arrastrar playlist desde la carpeta a la cabecera "Tu biblioteca" para sacarla
+      await arrastrarHasta(plEnSidebar, find.text('Tu biblioteca'));
       expect(carpetas.carpetas.first.playlistIds, isEmpty);
 
       await t.pumpWidget(const SizedBox.shrink());

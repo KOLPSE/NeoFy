@@ -58,6 +58,14 @@ class LocalFallbackBackend implements PlaybackBackend {
   /// seek o un cambio de pista.
   int _latenciaSalidaMs = 0;
   int _durationMs = 0;
+
+  @override
+  int get diferenciaDuracionMs => _diferenciaDuracionMs;
+
+  /// Duración declarada por Spotify para la pista actual y diferencia en ms
+  /// respecto al audio real resuelto por el motor Free (`real - spotify`).
+  int _duracionSpotifyMs = 0;
+  int _diferenciaDuracionMs = 0;
   bool _shuffle = false;
   bool _smartShuffle = false;
   String _repeat = 'off';
@@ -65,6 +73,8 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   int _playGeneration = 0;
   String? _activeVideoId;
+  String? _activeClientName;
+  final Set<String> _clientesExcluidosPista = <String>{};
   int _reintentosCuracion = 0;
   bool _crossfadeDisparado = false;
   String? _prefetchedTrackId;
@@ -402,6 +412,13 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   @override
+  void limpiarColaManual() {
+    if (_userUpNext.isEmpty) return;
+    _userUpNext.clear();
+    _emitirEstado();
+  }
+
+  @override
   Future<void> updateTransitionConfig({
     required ModoTransicion modo,
     required int crossfadeSegundos,
@@ -591,8 +608,12 @@ class LocalFallbackBackend implements PlaybackBackend {
     _crossfadeDisparado = false;
     _prefetchedTrackId = null;
     _activeVideoId = null;
+    _activeClientName = null;
+    _clientesExcluidosPista.clear();
     _positionMs = startMs;
     _latenciaSalidaMs = 0;
+    _duracionSpotifyMs = track.durationMs;
+    _diferenciaDuracionMs = 0;
     _durationMs = track.durationMs;
     if (!esCrossfade) {
       _isPlaying = false;
@@ -608,11 +629,18 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
 
     _activeVideoId = preparada.match.videoId;
-    if (track.durationMs <= 0 && (preparada.stream.durationMs ?? 0) > 0) {
-      _durationMs = preparada.stream.durationMs!;
-      _currentTrack = track.copyWith(durationMs: _durationMs);
-      _catalog.registrar(_currentTrack!);
-      _emitirEstado();
+    _activeClientName = preparada.stream.clientName;
+    final duracionStream = preparada.stream.durationMs ?? 0;
+    if (duracionStream > 0) {
+      if (_duracionSpotifyMs > 0) {
+        _diferenciaDuracionMs = duracionStream - _duracionSpotifyMs;
+      }
+      if (track.durationMs <= 0) {
+        _durationMs = duracionStream;
+        _currentTrack = track.copyWith(durationMs: _durationMs);
+        _catalog.registrar(_currentTrack!);
+        _emitirEstado();
+      }
     }
 
     final ok = await _sidecar.ensureStarted();
@@ -660,6 +688,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     Track track, {
     bool bypassMatchCache = false,
     bool forceStreamRefresh = false,
+    Set<String> excluirClientes = const <String>{},
   }) async {
     final match = await _matcher.resolveTrack(
       track,
@@ -669,6 +698,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     final stream = await _streamResolver.resolve(
       match.videoId,
       forceRefresh: forceStreamRefresh,
+      excluirClientes: excluirClientes,
     );
     if (stream == null) return null;
     return (match: match, stream: stream);
@@ -695,14 +725,20 @@ class LocalFallbackBackend implements PlaybackBackend {
         if (track == null || ev.trackId != track.id) return;
         _isPlaying = ev.status == 'playing';
         _positionMs = ev.positionMs;
+        if (_isPlaying && _positionMs > 0 && _activeClientName != null) {
+          _streamResolver.reportarReproduccionExitosa(_activeClientName!);
+        }
         _latenciaSalidaMs = ev.status == 'playing' ? ev.outputLatencyMs : 0;
         if (ev.durationMs > 0) {
           _durationMs = ev.durationMs;
+          if (_duracionSpotifyMs > 0) {
+            _diferenciaDuracionMs = ev.durationMs - _duracionSpotifyMs;
+          }
           if (track.durationMs <= 0) {
             _currentTrack = track.copyWith(durationMs: ev.durationMs);
             _catalog.registrar(_currentTrack!);
-          } else if ((track.durationMs - ev.durationMs).abs() >
-              kToleranciaDuracionLetraMs) {
+          } else if (_duracionSpotifyMs > 0 &&
+              _diferenciaDuracionMs.abs() > kToleranciaDuracionLetraMs) {
             // El audio de respaldo no es la edición que lista Spotify (intro
             // u outro distintos): la duración que importa, para la barra de
             // progreso y para elegir una letra que encaje, es la del audio
@@ -758,9 +794,17 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   Future<void> _manejarErrorDeAudio(AudioErrorEvent ev, Track track) async {
     final gen = _playGeneration;
-    if (_reintentosCuracion < 2 &&
+    final maxReintentos = ev.isHttpForbidden ? 3 : 2;
+    if (_reintentosCuracion < maxReintentos &&
         (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {
       _reintentosCuracion++;
+      if (ev.isHttpForbidden && _activeClientName != null) {
+        _clientesExcluidosPista.add(_activeClientName!);
+        _streamResolver.reportarErrorHttp403(
+          _activeClientName!,
+          videoId: _activeVideoId,
+        );
+      }
       final segundoIntento = _reintentosCuracion >= 2;
       if (_activeVideoId != null) {
         _streamResolver.invalidate(_activeVideoId!);
@@ -769,14 +813,28 @@ class LocalFallbackBackend implements PlaybackBackend {
         await _matcher.invalidateTrack(track.id);
       }
 
-      final reintento = await _resolverPistaYStream(
+      var reintento = await _resolverPistaYStream(
         track,
         bypassMatchCache: segundoIntento,
         forceStreamRefresh: true,
+        excluirClientes: Set<String>.from(_clientesExcluidosPista),
       );
+      if (reintento == null &&
+          ev.isHttpForbidden &&
+          _reintentosCuracion == 1 &&
+          _clientesExcluidosPista.isNotEmpty) {
+        // Si ningún otro cliente ni yt-dlp pudo resolver la pista, intentamos
+        // una sola renovación limpia por si la URL anterior simplemente caducó.
+        reintento = await _resolverPistaYStream(
+          track,
+          bypassMatchCache: false,
+          forceStreamRefresh: true,
+        );
+      }
       if (gen != _playGeneration) return;
       if (reintento != null) {
         _activeVideoId = reintento.match.videoId;
+        _activeClientName = reintento.stream.clientName;
         final ok = await _sidecar.play(
           url: reintento.stream.url,
           trackId: track.id,

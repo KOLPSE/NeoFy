@@ -18,6 +18,7 @@ import '../core/temas.dart';
 import '../core/temporizador_apagado.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'letra_sincronizada.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
@@ -1313,7 +1314,10 @@ class _RightSidebarState extends State<RightSidebar> {
       );
     }
 
-    final desfase = widget.player.config.desfasesLetraMs[track.uri] ?? 0;
+    final desfase = widget.player.config.desfaseLetraPara(
+      track.uri,
+      esFallback: widget.player.enModoFallback,
+    );
     return _VistaPreviaLetraSincronizada(
       player: widget.player,
       lineas: letra.lineas,
@@ -1574,7 +1578,12 @@ class _RightSidebarState extends State<RightSidebar> {
                 ),
                 if (persona.rolesTexto.isNotEmpty)
                   Text(
-                    persona.rolesTexto,
+                    persona.roles
+                        .map((r) => formatearRolCredito(r))
+                        .where((r) => r.isNotEmpty)
+                        .toSet()
+                        .map((r) => textoFijoVisible(context, r))
+                        .join(', '),
                     maxLines: enDialogo ? 3 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: tema.textTheme.bodySmall?.copyWith(

@@ -106,17 +106,23 @@ class _PodcastScreenState extends State<PodcastScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final podcast = widget.podcast;
-    final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
+    final estilo = EstiloNeoFy.de(context);
+    final nocturno = estilo.usaInterfazNocturna;
+    final experimental = estilo.esExperimental;
     return CustomScrollView(
       slivers: [
         if (nocturno)
           SliverToBoxAdapter(
             child: CabeceraColeccion(
               portada: podcast.art,
+              etiquetaTipo: experimental ? 'Pódcast' : null,
               titulo: Text(podcast.name),
-              detalle: podcast.publisher.isEmpty
-                  ? const T('Pódcast')
-                  : T('Pódcast · ${podcast.publisher}'),
+              detalle: experimental
+                  ? Text(podcast.publisher)
+                  : (podcast.publisher.isEmpty
+                        ? const T('Pódcast')
+                        : T('Pódcast · ${podcast.publisher}')),
+              mostrarBarraAcciones: !experimental,
             ),
           ),
         SliverToBoxAdapter(
@@ -173,6 +179,124 @@ class _PodcastScreenState extends State<PodcastScreen> {
               final release = date == null || episode.releaseDate.length < 10
                   ? episode.releaseDate
                   : MaterialLocalizations.of(context).formatShortDate(date);
+              if (experimental) {
+                final puedeReproducirAqui = episode.playable &&
+                    widget.player.puedeReproducir &&
+                    !widget.player.enModoFallback;
+                final colores = theme.colorScheme;
+                return Padding(
+                  key: PageStorageKey(track.uri),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: colores.onSurface.withValues(alpha: 0.08),
+                        ),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 14, bottom: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ArtImage(
+                            url: track.artSmall ?? podcast.art,
+                            size: 84,
+                            radius: 6,
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  track.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (episode.description.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    episode.description,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colores.onSurfaceVariant,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Tooltip(
+                                      message: puedeReproducirAqui
+                                          ? 'Reproducir aquí'
+                                          : 'Abrir episodio en Spotify',
+                                      child: Material(
+                                        key: ValueKey(
+                                          'play-episodio-${track.uri}',
+                                        ),
+                                        color: Colors.white,
+                                        shape: const CircleBorder(),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: InkWell(
+                                          onTap: () => puedeReproducirAqui
+                                              ? widget.player.playTrack(
+                                                  track.uri,
+                                                  pista: track,
+                                                )
+                                              : _abrirEnSpotify(track),
+                                          child: const SizedBox.square(
+                                            dimension: 32,
+                                            child: Icon(
+                                              Icons.play_arrow_rounded,
+                                              size: 20,
+                                              color: Colors.black,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        [
+                                          release,
+                                          formatMs(track.durationMs),
+                                        ].where((s) => s.isNotEmpty).join(' · '),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: colores.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Abrir episodio en Spotify',
+                                      iconSize: 18,
+                                      onPressed: () => _abrirEnSpotify(track),
+                                      icon: const Icon(Icons.open_in_new),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }
               return ExpansionTile(
                 key: PageStorageKey(track.uri),
                 leading: ArtImage(url: track.artSmall ?? podcast.art, size: 48),

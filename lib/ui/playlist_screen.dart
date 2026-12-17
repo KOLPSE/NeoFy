@@ -13,6 +13,7 @@ import '../core/temas.dart';
 import 'art_image.dart';
 import 'cabecera_coleccion.dart';
 import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
+import 'menu_contextual.dart';
 import 'playlist_follow_button.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -242,6 +243,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       track: t,
       likes: widget.likes,
       mostrarAlbum: nocturno,
+      mostrarFecha: EstiloNeoFy.de(context).esExperimental,
       margenExterno: EstiloNeoFy.de(context).esExperimental
           ? MedidasTablaPistas.margenExterno
           : 0,
@@ -343,7 +345,40 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     onShuffle: () => unawaited(
                       widget.player.ciclarModoAleatorio(likes: widget.likes),
                     ),
-                    acciones: [seguir],
+                    acciones: [
+                      seguir,
+                      Builder(
+                        builder: (btnCtx) => IconButton(
+                          key: const ValueKey('menu-cabecera-playlist'),
+                          tooltip: textoFijoVisible(btnCtx, 'Más opciones'),
+                          icon: const Icon(Icons.more_horiz),
+                          color: theme.colorScheme.onSurfaceVariant,
+                          onPressed: () {
+                            final box =
+                                btnCtx.findRenderObject() as RenderBox?;
+                            final pos = box == null
+                                ? Offset.zero
+                                : box.localToGlobal(
+                                    Offset(0, box.size.height),
+                                  );
+                            final opciones = accionesContextualesDePlaylist(
+                              btnCtx,
+                              playlist: widget.playlist,
+                              onPlay: widget.playlist.uri.isNotEmpty
+                                  ? () => unawaited(
+                                        widget.player.playContext(
+                                          widget.playlist.uri,
+                                        ),
+                                      )
+                                  : null,
+                            );
+                            unawaited(
+                              mostrarMenuContextual(btnCtx, pos, opciones),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -365,6 +400,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   alto: altoEncabezadoPistas(context),
                   builder: (context, _, _) => EncabezadoPistas(
                     margenExterno: MedidasTablaPistas.margenExterno,
+                    mostrarFecha: true,
                     orden: _orden,
                     ascendente: _ascendente,
                     onCambiarOrden: _cambiarOrden,

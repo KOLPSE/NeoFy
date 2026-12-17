@@ -563,8 +563,12 @@ class SpotifyApi {
           final raw = (j['items'] as List<dynamic>?) ?? const [];
           final items = raw
               .whereType<Map<String, dynamic>>()
-              .map((it) => Track.fromJson(
-                  (it['item'] ?? it['track']) as Map<String, dynamic>?))
+              .map(
+                (it) => Track.fromJson(
+                  (it['item'] ?? it['track']) as Map<String, dynamic>?,
+                  addedAt: parsearFechaIso(it['added_at']),
+                ),
+              )
               .whereType<Track>()
               .toList();
           catalog.registrarTodas(items);
@@ -697,8 +701,12 @@ class SpotifyApi {
           final raw = (j['items'] as List<dynamic>?) ?? const [];
           final items = raw
               .whereType<Map<String, dynamic>>()
-              .map((it) => Track.fromJson(
-                  (it['track'] ?? it['item']) as Map<String, dynamic>?))
+              .map(
+                (it) => Track.fromJson(
+                  (it['track'] ?? it['item']) as Map<String, dynamic>?,
+                  addedAt: parsearFechaIso(it['added_at']),
+                ),
+              )
               .whereType<Track>()
               .toList();
           catalog.registrarTodas(items);
@@ -739,6 +747,21 @@ class SpotifyApi {
             _request('DELETE', '/me/library', query: {'uris': uris.join(',')}),
         pathfinder: () => _pathfinder.removeFromLibrary(uris),
       );
+
+  static String _albumUri(String idOrUri) =>
+      idOrUri.startsWith('spotify:album:') ? idOrUri : 'spotify:album:$idOrUri';
+
+  Future<bool> isAlbumSaved(String albumIdOrUri) async {
+    final uri = _albumUri(albumIdOrUri);
+    final res = await savedContains([uri]);
+    return res.isNotEmpty && res.first;
+  }
+
+  Future<void> saveAlbum(String albumIdOrUri) =>
+      saveTracks([_albumUri(albumIdOrUri)]);
+
+  Future<void> removeSavedAlbum(String albumIdOrUri) =>
+      removeSavedTracks([_albumUri(albumIdOrUri)]);
 
   static String likedContextUri(String userId) => 'spotify:user:$userId:collection';
 

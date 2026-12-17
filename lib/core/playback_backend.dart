@@ -31,6 +31,10 @@ abstract interface class PlaybackBackend {
 
   List<Track> get upNextTracks;
 
+  /// Diferencia de duración en ms entre el audio real reproducido y la pista
+  /// original de Spotify (`real - spotify`).
+  int get diferenciaDuracionMs;
+
   Future<void> playContext(
     String contextUri, {
     int? offset,
@@ -68,6 +72,8 @@ abstract interface class PlaybackBackend {
   Future<void> setShuffle(bool on, {bool smart = false});
 
   Future<void> addToQueue(String uri, {Track? pista});
+
+  void limpiarColaManual();
 
   Future<void> updateTransitionConfig({
     required ModoTransicion modo,

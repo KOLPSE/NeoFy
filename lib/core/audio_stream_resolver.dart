@@ -58,35 +58,46 @@ typedef InnertubePlayerPostFn = Future<Map<String, dynamic>?> Function(
   Duration timeout,
 );
 
+typedef YtDlpResolverFn = Future<ResolvedAudioStream?> Function(String videoId);
+
 /// Resuelve URLs directas de audio AAC/M4A desde YouTube sin dependencias de
 /// navegador ni `libmpv`.
 ///
 /// Usa la cascada Innertube `/youtubei/v1/player`:
 /// `ANDROID_VR` -> `VISIONOS` -> `ANDROID`, con `visitorData` cacheado desde
-/// `/sw.js_data` (tope de 120 ms la primera vez) y respaldo opcional de
-/// `yt-dlp` del sistema si estuviera instalado.
+/// `/sw.js_data` (tope de 120 ms la primera vez) y respaldo de `yt-dlp` del
+/// sistema cuando los clientes Innertube fallan o devuelven HTTP 403.
 class AudioStreamResolver {
   AudioStreamResolver({
     http.Client? httpClient,
     this._playerPostFn,
+    this._ytDlpResolverFn,
     this._enableYtDlpFallback = true,
+    DateTime Function()? clock,
   })  : _http = httpClient ?? http.Client(),
-        _ownsHttp = httpClient == null;
+        _ownsHttp = httpClient == null,
+        _clock = clock ?? DateTime.now;
 
   final http.Client _http;
   final bool _ownsHttp;
   final InnertubePlayerPostFn? _playerPostFn;
+  final YtDlpResolverFn? _ytDlpResolverFn;
   final bool _enableYtDlpFallback;
+  final DateTime Function() _clock;
 
   final Map<String, ResolvedAudioStream> _cache =
       <String, ResolvedAudioStream>{};
   final Map<String, Future<ResolvedAudioStream?>> _enVuelo =
       <String, Future<ResolvedAudioStream?>>{};
+  final Map<String, DateTime> _clientesEnCooldown = <String, DateTime>{};
+  final Map<String, int> _fallos403Consecutivos = <String, int>{};
 
   String? _visitorData;
   Future<void>? _visitorFuture;
 
   static const int _kMaxCacheEntries = 64;
+  static const Duration kCooldownCliente403 = Duration(minutes: 10);
+  static const int kFallosParaCooldownSesion = 2;
 
   static const List<_InnertubePlayerClient> _clientes = <_InnertubePlayerClient>[
     _InnertubePlayerClient(
@@ -165,6 +176,40 @@ class AudioStreamResolver {
     _cache.clear();
   }
 
+  /// Registra un rechazo HTTP 403 sobre [clientName]: invalida la caché de
+  /// [videoId] y, tras fallos repetidos en la sesión, deja ese cliente en
+  /// enfriamiento para no elegirlo primero en las siguientes pistas.
+  void reportarErrorHttp403(String clientName, {String? videoId}) {
+    if (videoId != null && videoId.isNotEmpty) {
+      _cache.remove(videoId);
+    }
+    if (clientName.isEmpty) return;
+    final cuenta = (_fallos403Consecutivos[clientName] ?? 0) + 1;
+    _fallos403Consecutivos[clientName] = cuenta;
+    if (cuenta >= kFallosParaCooldownSesion) {
+      _clientesEnCooldown[clientName] = _clock().add(kCooldownCliente403);
+    }
+  }
+
+  /// Limpia el contador de fallos y enfriamiento de un cliente tras reproducir
+  /// audio con éxito.
+  void reportarReproduccionExitosa(String clientName) {
+    if (clientName.isEmpty) return;
+    _fallos403Consecutivos.remove(clientName);
+    _clientesEnCooldown.remove(clientName);
+  }
+
+  bool estaEnCooldown(String clientName) {
+    final hasta = _clientesEnCooldown[clientName];
+    if (hasta == null) return false;
+    if (!_clock().isBefore(hasta)) {
+      _clientesEnCooldown.remove(clientName);
+      _fallos403Consecutivos.remove(clientName);
+      return false;
+    }
+    return true;
+  }
+
   void precache(String videoId) {
     if (videoId.isEmpty) return;
     if (cached(videoId) != null) return;
@@ -174,35 +219,56 @@ class AudioStreamResolver {
   Future<ResolvedAudioStream?> resolve(
     String videoId, {
     bool forceRefresh = false,
+    Set<String> excluirClientes = const <String>{},
   }) async {
     if (videoId.isEmpty) return null;
     if (forceRefresh) {
       _cache.remove(videoId);
     } else {
       final hit = cached(videoId);
-      if (hit != null) return hit;
+      if (hit != null &&
+          !excluirClientes.contains(hit.clientName) &&
+          !estaEnCooldown(hit.clientName)) {
+        return hit;
+      }
     }
 
-    final activa = _enVuelo[videoId];
-    if (activa != null) return activa;
+    if (excluirClientes.isEmpty) {
+      final activa = _enVuelo[videoId];
+      if (activa != null) return activa;
+    }
 
-    final futura = _resolverInterno(videoId);
-    _enVuelo[videoId] = futura;
+    final futura = _resolverInterno(
+      videoId,
+      excluirClientes: excluirClientes,
+    );
+    if (excluirClientes.isEmpty) {
+      _enVuelo[videoId] = futura;
+    }
     try {
       return await futura;
     } finally {
-      if (identical(_enVuelo[videoId], futura)) {
+      if (excluirClientes.isEmpty && identical(_enVuelo[videoId], futura)) {
         _enVuelo.remove(videoId);
       }
     }
   }
 
-  Future<ResolvedAudioStream?> _resolverInterno(String videoId) async {
+  Future<ResolvedAudioStream?> _resolverInterno(
+    String videoId, {
+    Set<String> excluirClientes = const <String>{},
+  }) async {
     if (_playerPostFn == null) {
       await _asegurarVisitorDataConTope();
     }
 
+    final diferidos = <_InnertubePlayerClient>[];
     for (final cliente in _clientes) {
+      if (excluirClientes.contains(cliente.name)) continue;
+      if (estaEnCooldown(cliente.name)) {
+        diferidos.add(cliente);
+        continue;
+      }
       final stream = await _consultarCliente(videoId, cliente);
       if (stream != null) {
         _guardarEnCache(stream);
@@ -210,11 +276,25 @@ class AudioStreamResolver {
       }
     }
 
-    if (_enableYtDlpFallback && _playerPostFn == null) {
-      final ytdlp = await _resolverConYtDlpSistema(videoId);
+    if (_enableYtDlpFallback && !excluirClientes.contains('YTDLP')) {
+      final ytdlp = _ytDlpResolverFn != null
+          ? await _ytDlpResolverFn(videoId)
+          : (_playerPostFn == null
+              ? await _resolverConYtDlpSistema(videoId)
+              : null);
       if (ytdlp != null) {
         _guardarEnCache(ytdlp);
         return ytdlp;
+      }
+    }
+
+    // Último recurso si yt-dlp no está disponible: probar clientes en
+    // enfriamiento de sesión (nunca los excluidos explícitamente en este reintento).
+    for (final cliente in diferidos) {
+      final stream = await _consultarCliente(videoId, cliente);
+      if (stream != null) {
+        _guardarEnCache(stream);
+        return stream;
       }
     }
     return null;
@@ -412,6 +492,8 @@ class AudioStreamResolver {
   }
 
   Future<ResolvedAudioStream?> _resolverConYtDlpSistema(String videoId) async {
+    const uaPorDefecto =
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
     try {
       final result = await Process.run(
         'yt-dlp',
@@ -420,24 +502,37 @@ class AudioStreamResolver {
           '--no-warnings',
           '-f',
           'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]',
-          '-g',
+          '--print',
+          '%(http_headers.User-Agent)s',
+          '--print',
+          '%(url)s',
           'https://music.youtube.com/watch?v=$videoId',
         ],
       ).timeout(const Duration(seconds: 7));
       if (result.exitCode != 0) return null;
-      final url = (result.stdout as String)
+      final lineas = (result.stdout as String)
           .split('\n')
           .map((l) => l.trim())
-          .firstWhere((l) => l.startsWith('http'), orElse: () => '');
+          .where((l) => l.isNotEmpty)
+          .toList(growable: false);
+      final url = lineas.firstWhere(
+        (l) => l.startsWith('http'),
+        orElse: () => '',
+      );
       if (url.isEmpty) return null;
+      final ua = lineas.isNotEmpty &&
+              !lineas.first.startsWith('http') &&
+              lineas.first != 'NA' &&
+              lineas.first != 'None'
+          ? lineas.first
+          : uaPorDefecto;
       return ResolvedAudioStream(
         videoId: videoId,
         url: url,
         mimeType: 'audio/mp4',
         bitrate: 128000,
-        expiresAt: DateTime.now().add(const Duration(minutes: 45)),
-        userAgent:
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        expiresAt: _clock().add(const Duration(minutes: 45)),
+        userAgent: ua,
         clientName: 'YTDLP',
       );
     } catch (_) {

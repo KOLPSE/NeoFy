@@ -254,7 +254,15 @@ class _AppShellState extends State<AppShell> {
 
   void _cambiarFiltroBiblioteca(String filtro) {
     setState(() {
-      _filtroBiblioteca = _filtroBiblioteca == filtro ? 'todos' : filtro;
+      if (filtro.startsWith('playlists:')) {
+        _filtroBiblioteca =
+            _filtroBiblioteca == filtro ? 'playlists' : filtro;
+      } else if (filtro == 'playlists' &&
+          _filtroBiblioteca.startsWith('playlists:')) {
+        _filtroBiblioteca = 'playlists';
+      } else {
+        _filtroBiblioteca = _filtroBiblioteca == filtro ? 'todos' : filtro;
+      }
     });
     if (_filtroBiblioteca == 'albumes' && !_albumesCargados) {
       unawaited(_cargarAlbumesBiblioteca());
@@ -782,9 +790,11 @@ class _AppShellState extends State<AppShell> {
                       : kAnchoDefectoSidebarDer;
 
                   final contenido = Padding(
-                    padding: nocturno
-                        ? const EdgeInsets.fromLTRB(8, 4, 8, 6)
-                        : EdgeInsets.zero,
+                    padding: estilo.esExperimental
+                        ? const EdgeInsets.fromLTRB(8, 0, 8, 8)
+                        : (nocturno
+                              ? const EdgeInsets.fromLTRB(8, 4, 8, 6)
+                              : EdgeInsets.zero),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -862,6 +872,22 @@ class _AppShellState extends State<AppShell> {
                                     player: widget.player,
                                     plegado: izqPlegado,
                                     anchoExpandidoPersonalizado: anchoIzqEfectivo,
+                                    sidebarExpandido:
+                                        anchoIzqEfectivo >=
+                                            kAnchoMaxSidebarIzq - 24,
+                                    onToggleExpandirSidebar: () {
+                                      final yaAncho =
+                                          anchoIzqEfectivo >=
+                                              kAnchoMaxSidebarIzq - 24;
+                                      unawaited(
+                                        widget.settings
+                                            .setAnchoSidebarIzquierdo(
+                                              yaAncho
+                                                  ? null
+                                                  : kAnchoMaxSidebarIzq,
+                                            ),
+                                      );
+                                    },
                                     onTogglePlegado: () => unawaited(
                                       widget.settings.setSidebarPlegado(
                                         !widget.settings.sidebarPlegado,
@@ -1456,27 +1482,97 @@ class _AppShellState extends State<AppShell> {
               ),
             ),
             const SizedBox(width: 20),
-            IconButton(
-              tooltip: 'Atrás',
-              onPressed: _historial.isEmpty
-                  ? null
-                  : () => _recorrer(_historial, _adelante),
-              icon: const Icon(Icons.arrow_back),
-            ),
-            IconButton(
-              tooltip: 'Adelante',
-              onPressed: _adelante.isEmpty
-                  ? null
-                  : () => _recorrer(_adelante, _historial),
-              icon: const Icon(Icons.arrow_forward),
-            ),
-            IconButton(
-              tooltip: 'Inicio',
-              isSelected: _view == _View.home && !_letraAbierta,
-              onPressed: () => _navegar(_View.home),
-              icon: const Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home_rounded, color: colores.primary),
-            ),
+            if (EstiloNeoFy.de(context).esExperimental) ...[
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Atrás'),
+                onPressed: _historial.isEmpty
+                    ? null
+                    : () => _recorrer(_historial, _adelante),
+                iconSize: 18,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(32),
+                  fixedSize: const Size.square(32),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: colores.surfaceContainerHigh,
+                  disabledBackgroundColor: colores.surfaceContainerHigh
+                      .withValues(alpha: 0.45),
+                  foregroundColor: colores.onSurface,
+                  disabledForegroundColor: colores.onSurfaceVariant.withValues(
+                    alpha: 0.45,
+                  ),
+                  shape: const CircleBorder(),
+                ),
+                icon: const Icon(Icons.chevron_left_rounded),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Adelante'),
+                onPressed: _adelante.isEmpty
+                    ? null
+                    : () => _recorrer(_adelante, _historial),
+                iconSize: 18,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(32),
+                  fixedSize: const Size.square(32),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: colores.surfaceContainerHigh,
+                  disabledBackgroundColor: colores.surfaceContainerHigh
+                      .withValues(alpha: 0.45),
+                  foregroundColor: colores.onSurface,
+                  disabledForegroundColor: colores.onSurfaceVariant.withValues(
+                    alpha: 0.45,
+                  ),
+                  shape: const CircleBorder(),
+                ),
+                icon: const Icon(Icons.chevron_right_rounded),
+              ),
+              const SizedBox(width: 10),
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Inicio'),
+                isSelected: _view == _View.home && !_letraAbierta,
+                onPressed: () => _navegar(_View.home),
+                iconSize: 24,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(48),
+                  fixedSize: const Size.square(48),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: colores.surfaceContainerHigh,
+                  foregroundColor: colores.onSurfaceVariant,
+                  hoverColor: colores.onSurface.withValues(alpha: 0.08),
+                  shape: const CircleBorder(),
+                ),
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: Icon(
+                  Icons.home_rounded,
+                  color: colores.onSurface,
+                ),
+              ),
+            ] else ...[
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Atrás'),
+                onPressed: _historial.isEmpty
+                    ? null
+                    : () => _recorrer(_historial, _adelante),
+                icon: const Icon(Icons.arrow_back),
+              ),
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Adelante'),
+                onPressed: _adelante.isEmpty
+                    ? null
+                    : () => _recorrer(_adelante, _historial),
+                icon: const Icon(Icons.arrow_forward),
+              ),
+              IconButton(
+                tooltip: textoFijoVisible(context, 'Inicio'),
+                isSelected: _view == _View.home && !_letraAbierta,
+                onPressed: () => _navegar(_View.home),
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: Icon(Icons.home_rounded, color: colores.primary),
+              ),
+            ],
             const SizedBox(width: 12),
             Expanded(
               child: Align(
@@ -1485,71 +1581,105 @@ class _AppShellState extends State<AppShell> {
                   constraints: const BoxConstraints(maxWidth: 480),
                   child: ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _busqueda,
-                    builder: (context, value, _) => TextField(
-                      controller: _busqueda,
-                      focusNode: _focoBusqueda,
-                      onTap: () {
-                        if (_view != _View.podcasts) _navegar(_View.search);
-                        if (_letraAbierta) _cerrarLetra();
-                      },
-                      onChanged: (_) {
-                        if (_view != _View.podcasts) _navegar(_View.search);
-                      },
-                      decoration: InputDecoration(
-                        hintText: 'Buscar música y pódcasts',
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.search),
-                        suffixIcon: EstiloNeoFy.de(context).esExperimental
-                            ? Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (value.text.isNotEmpty)
+                    builder: (context, value, _) {
+                      final exp = EstiloNeoFy.de(context).esExperimental;
+                      final campo = TextField(
+                        controller: _busqueda,
+                        focusNode: _focoBusqueda,
+                        style: exp
+                            ? tema.textTheme.bodyLarge?.copyWith(fontSize: 15)
+                            : null,
+                        onTap: () {
+                          if (_view != _View.podcasts) _navegar(_View.search);
+                          if (_letraAbierta) _cerrarLetra();
+                        },
+                        onChanged: (_) {
+                          if (_view != _View.podcasts) _navegar(_View.search);
+                        },
+                        decoration: InputDecoration(
+                          hintText: textoFijoVisible(
+                            context,
+                            'Buscar música y pódcasts',
+                          ),
+                          isDense: !exp,
+                          contentPadding: exp
+                              ? const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                )
+                              : null,
+                          prefixIcon: const Icon(Icons.search),
+                          suffixIcon: exp
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (value.text.isNotEmpty)
+                                      IconButton(
+                                        tooltip: textoFijoVisible(
+                                          context,
+                                          'Borrar búsqueda',
+                                        ),
+                                        onPressed: _busqueda.clear,
+                                        icon: const Icon(Icons.clear),
+                                      ),
+                                    Container(
+                                      width: 1,
+                                      height: 18,
+                                      color: colores.outlineVariant,
+                                    ),
                                     IconButton(
-                                      tooltip: 'Borrar búsqueda',
+                                      tooltip: textoFijoVisible(
+                                        context,
+                                        'Explorar',
+                                      ),
+                                      isSelected: _view == _View.search &&
+                                          value.text.isEmpty &&
+                                          !_letraAbierta,
+                                      onPressed: () {
+                                        _busqueda.clear();
+                                        if (_letraAbierta) _cerrarLetra();
+                                        _navegar(_View.search);
+                                      },
+                                      icon: const Icon(Icons.explore_outlined),
+                                      selectedIcon: Icon(
+                                        Icons.explore,
+                                        color: colores.onSurface,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : (value.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: textoFijoVisible(
+                                        context,
+                                        'Borrar búsqueda',
+                                      ),
                                       onPressed: _busqueda.clear,
                                       icon: const Icon(Icons.clear),
-                                    ),
-                                  Container(
-                                    width: 1,
-                                    height: 18,
-                                    color: colores.outlineVariant,
+                                    )),
+                          filled: true,
+                          fillColor: colores.surfaceContainerHigh,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: exp
+                              ? OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide(
+                                    color: colores.onSurface,
+                                    width: 2,
                                   ),
-                                  IconButton(
-                                    tooltip: 'Explorar',
-                                    isSelected: _view == _View.search &&
-                                        value.text.isEmpty &&
-                                        !_letraAbierta,
-                                    onPressed: () {
-                                      _busqueda.clear();
-                                      if (_letraAbierta) _cerrarLetra();
-                                      _navegar(_View.search);
-                                    },
-                                    icon: const Icon(Icons.explore_outlined),
-                                    selectedIcon: Icon(
-                                      Icons.explore,
-                                      color: colores.primary,
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : (value.text.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Borrar búsqueda',
-                                    onPressed: _busqueda.clear,
-                                    icon: const Icon(Icons.clear),
-                                  )),
-                        filled: true,
-                        fillColor: colores.surfaceContainerHigh,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
+                                )
+                              : null,
                         ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
+                      );
+                      return exp ? SizedBox(height: 48, child: campo) : campo;
+                    },
                   ),
                 ),
               ),
@@ -2407,6 +2537,8 @@ class _Sidebar extends StatelessWidget {
     required this.player,
     required this.plegado,
     required this.anchoExpandidoPersonalizado,
+    this.sidebarExpandido = false,
+    this.onToggleExpandirSidebar,
     required this.onTogglePlegado,
     required this.onToggleExpanded,
     required this.onToggleArtistas,
@@ -2478,6 +2610,8 @@ class _Sidebar extends StatelessWidget {
   final PlayerController player;
   final bool plegado;
   final double anchoExpandidoPersonalizado;
+  final bool sidebarExpandido;
+  final VoidCallback? onToggleExpandirSidebar;
   final VoidCallback onTogglePlegado;
   final VoidCallback onToggleExpanded;
   final VoidCallback onToggleArtistas;
@@ -2538,29 +2672,38 @@ class _Sidebar extends StatelessWidget {
           builder: (context, espacio) {
             final opacidadTexto = ((espacio.maxWidth - 44) / 80).clamp(0.0, 1.0);
             final mostrarCrear = experimental && espacio.maxWidth >= 170;
-            final mostrarTextoCrear = espacio.maxWidth >= 205;
+            final mostrarExpandir = experimental &&
+                !plegado &&
+                onToggleExpandirSidebar != null &&
+                espacio.maxWidth >= 210;
             return Row(
               children: [
                 Semantics(
                   expanded: !plegado,
                   child: experimental
                       ? IconButton(
-                          tooltip: plegado
-                              ? 'Expandir barra lateral'
-                              : 'Contraer barra lateral',
+                          tooltip: textoFijoVisible(
+                            context,
+                            plegado
+                                ? 'Expandir barra lateral'
+                                : 'Contraer barra lateral',
+                          ),
                           onPressed: onTogglePlegado,
                           iconSize: 22,
                           style: estiloBotonBarraSpotify(colores),
                           icon: Icon(
                             plegado
-                                ? Icons.last_page_rounded
-                                : Icons.first_page_rounded,
+                                ? Icons.library_books_outlined
+                                : Icons.library_books_rounded,
                           ),
                         )
                       : IconButton.filledTonal(
-                    tooltip: plegado
-                        ? 'Expandir barra lateral'
-                        : 'Contraer barra lateral',
+                    tooltip: textoFijoVisible(
+                      context,
+                      plegado
+                          ? 'Expandir barra lateral'
+                          : 'Contraer barra lateral',
+                    ),
                     onPressed: onTogglePlegado,
                     icon: Icon(
                       plegado
@@ -2584,11 +2727,13 @@ class _Sidebar extends StatelessWidget {
                 if (espacio.maxWidth > 44) ...[
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsetsDirectional.only(start: 12),
+                      padding: EdgeInsetsDirectional.only(
+                        start: experimental ? 8 : 12,
+                      ),
                       child: Opacity(
                         opacity: opacidadTexto,
                         child: T(
-                          'Biblioteca',
+                          experimental ? 'Tu biblioteca' : 'Biblioteca',
                           maxLines: 1,
                           overflow: TextOverflow.clip,
                           style: experimental
@@ -2607,7 +2752,10 @@ class _Sidebar extends StatelessWidget {
                   Opacity(
                     opacity: ((espacio.maxWidth - 170) / 36).clamp(0.0, 1.0),
                     child: Tooltip(
-                      message: 'Crear playlist o carpeta',
+                      message: textoFijoVisible(
+                        context,
+                        'Crear playlist o carpeta',
+                      ),
                       child: PopupMenuButton<String>(
                         tooltip: '',
                         padding: EdgeInsets.zero,
@@ -2640,35 +2788,50 @@ class _Sidebar extends StatelessWidget {
                             ),
                           ),
                         ],
-                        child: Container(
-                          height: 32,
-                          padding: EdgeInsets.symmetric(
-                            horizontal: mostrarTextoCrear ? 10 : 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colores.onSurface.withValues(alpha: 0.07),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.add, size: 20, color: colores.onSurface),
-                              if (mostrarTextoCrear) ...[
-                                const SizedBox(width: 4),
-                                T(
-                                  'Crear',
-                                  style: tema.textTheme.bodyMedium?.copyWith(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ],
+                        child: SizedBox.square(
+                          dimension: 32,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colores.onSurface.withValues(alpha: 0.07),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.add,
+                              size: 20,
+                              color: colores.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
+                if (mostrarExpandir) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: textoFijoVisible(
+                      context,
+                      sidebarExpandido
+                          ? 'Reducir biblioteca'
+                          : 'Expandir biblioteca',
+                    ),
+                    onPressed: onToggleExpandirSidebar,
+                    iconSize: 18,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(32),
+                      fixedSize: const Size.square(32),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: colores.onSurfaceVariant,
+                      hoverColor: colores.onSurface.withValues(alpha: 0.08),
+                      shape: const CircleBorder(),
+                    ),
+                    icon: Icon(
+                      sidebarExpandido
+                          ? Icons.arrow_back_rounded
+                          : Icons.arrow_forward_rounded,
+                    ),
+                  ),
+                ],
               ],
             );
           },
@@ -2882,7 +3045,7 @@ class _Sidebar extends StatelessWidget {
                 children: [
                   if (filtroBiblioteca != 'todos') ...[
                     Tooltip(
-                      message: 'Mostrar todo',
+                      message: textoFijoVisible(context, 'Mostrar todo'),
                       child: InkWell(
                         onTap: onLimpiarFiltroBiblioteca,
                         customBorder: const CircleBorder(),
@@ -2901,11 +3064,37 @@ class _Sidebar extends StatelessWidget {
                     const SizedBox(width: 6),
                   ],
                   if (filtroBiblioteca == 'todos' ||
-                      filtroBiblioteca == 'playlists') ...[
+                      filtroBiblioteca == 'playlists' ||
+                      filtroBiblioteca.startsWith('playlists:')) ...[
                     _ChipFiltroBiblioteca(
                       etiqueta: 'Playlists',
-                      activo: filtroBiblioteca == 'playlists',
+                      activo: filtroBiblioteca == 'playlists' ||
+                          filtroBiblioteca.startsWith('playlists:'),
                       onTap: () => onCambiarFiltroBiblioteca('playlists'),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (filtroBiblioteca == 'playlists' ||
+                      filtroBiblioteca.startsWith('playlists:')) ...[
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'Tuyas',
+                      activo: filtroBiblioteca == 'playlists:tuyas',
+                      onTap: () => onCambiarFiltroBiblioteca('playlists:tuyas'),
+                    ),
+                    const SizedBox(width: 6),
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'De Spotify',
+                      activo: filtroBiblioteca == 'playlists:spotify',
+                      onTap: () =>
+                          onCambiarFiltroBiblioteca('playlists:spotify'),
+                    ),
+                  ],
+                  if (filtroBiblioteca == 'todos' ||
+                      filtroBiblioteca == 'podcasts') ...[
+                    _ChipFiltroBiblioteca(
+                      etiqueta: 'Pódcasts',
+                      activo: filtroBiblioteca == 'podcasts',
+                      onTap: () => onCambiarFiltroBiblioteca('podcasts'),
                     ),
                     if (filtroBiblioteca == 'todos') const SizedBox(width: 6),
                   ],
@@ -2939,7 +3128,7 @@ class _Sidebar extends StatelessWidget {
               children: [
                 if (filtroBiblioteca != 'todos')
                   Tooltip(
-                    message: 'Mostrar todo',
+                    message: textoFijoVisible(context, 'Mostrar todo'),
                     child: InkWell(
                       onTap: onLimpiarFiltroBiblioteca,
                       customBorder: const CircleBorder(),
@@ -3039,6 +3228,12 @@ class _Sidebar extends StatelessWidget {
                     ),
                   ),
                   _itemMenuBib('orden:recientes', 'Recientes', orden == 'recientes'),
+                  if (experimental)
+                    _itemMenuBib(
+                      'orden:anadidos',
+                      'Añadidos recientemente',
+                      orden == 'anadidos',
+                    ),
                   _itemMenuBib('orden:alfabetico', 'Alfabético', orden == 'alfabetico'),
                   _itemMenuBib('orden:creador', 'Creador', orden == 'creador'),
                   const PopupMenuDivider(height: 8),
@@ -3062,6 +3257,7 @@ class _Sidebar extends StatelessWidget {
                       if (!busquedaBibliotecaAbierta) ...[
                         T(
                           switch (orden) {
+                            'anadidos' => 'Añadidos recientemente',
                             'alfabetico' => 'Alfabético',
                             'creador' => 'Creador',
                             _ => 'Recientes',
@@ -3210,7 +3406,13 @@ class _Sidebar extends StatelessWidget {
             width: 20,
             child: activo ? const Icon(Icons.check, size: 16) : null,
           ),
-          T(etiqueta),
+          Flexible(
+            child: T(
+              etiqueta,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );
@@ -3221,12 +3423,29 @@ class _Sidebar extends StatelessWidget {
     required String orden,
     required String vista,
   }) {
-    final incluirPlaylists =
-        filtroBiblioteca == 'todos' || filtroBiblioteca == 'playlists';
+    final incluirPlaylists = filtroBiblioteca == 'todos' ||
+        filtroBiblioteca == 'playlists' ||
+        filtroBiblioteca.startsWith('playlists:');
+    final soloTuyas = filtroBiblioteca == 'playlists:tuyas';
+    final soloDeSpotify = filtroBiblioteca == 'playlists:spotify';
+    final incluirPodcasts = filtroBiblioteca == 'podcasts';
     final incluirArtistas =
         filtroBiblioteca == 'todos' || filtroBiblioteca == 'artistas';
     final incluirAlbumes =
         filtroBiblioteca == 'todos' || filtroBiblioteca == 'albumes';
+    final uid = player.currentUserId?.toLowerCase() ?? '';
+
+    bool pasaSubfiltroPlaylist(Playlist pl) {
+      final ownerId = pl.ownerId.toLowerCase();
+      final owner = pl.owner.toLowerCase();
+      final esDeSpotify = ownerId == 'spotify' || owner == 'spotify';
+      if (soloDeSpotify) return esDeSpotify;
+      if (soloTuyas) {
+        if (uid.isNotEmpty && ownerId.isNotEmpty) return ownerId == uid;
+        return !esDeSpotify;
+      }
+      return true;
+    }
 
     bool coincide(String texto, [String extra = '']) =>
         q.isEmpty ||
@@ -3244,13 +3463,19 @@ class _Sidebar extends StatelessWidget {
         q.isEmpty &&
         vista != 'cuadricula';
 
-    if (incluirPlaylists && coincide('Canciones que te gustan', 'playlist')) {
+    if (incluirPlaylists &&
+        !soloDeSpotify &&
+        coincide('Canciones que te gustan', 'playlist')) {
       const entrada = _BibLiked();
       if (settings.estaFijadoEnBiblioteca('neofy:liked')) {
         fijadas.add(entrada);
       } else {
         normales.add(entrada);
       }
+    }
+
+    if (incluirPodcasts && coincide('Pódcasts', 'programas episodios')) {
+      normales.add(const _BibPodcasts());
     }
 
     if (incluirPlaylists) {
@@ -3264,7 +3489,7 @@ class _Sidebar extends StatelessWidget {
           if (!carpetasPlegadas.contains(c.id)) {
             for (final id in c.playlistIds) {
               final pl = porId[id];
-              if (pl == null) continue;
+              if (pl == null || !pasaSubfiltroPlaylist(pl)) continue;
               final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
               if (pin) {
                 fijadas.add(_BibPlaylist(pl, fijada: true));
@@ -3275,13 +3500,14 @@ class _Sidebar extends StatelessWidget {
           }
         }
         for (final pl in playlists) {
-          if (enCarpeta.contains(pl.id)) continue;
+          if (enCarpeta.contains(pl.id) || !pasaSubfiltroPlaylist(pl)) continue;
           final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
           final entry = _BibPlaylist(pl, fijada: pin);
           (pin ? fijadas : normales).add(entry);
         }
       } else {
         for (final pl in playlists) {
+          if (!pasaSubfiltroPlaylist(pl)) continue;
           if (!coincide(pl.name, pl.owner)) continue;
           final pin = settings.estaFijadoEnBiblioteca('playlist:${pl.id}');
           final entry = _BibPlaylist(pl, fijada: pin);
@@ -3308,7 +3534,12 @@ class _Sidebar extends StatelessWidget {
       }
     }
 
-    if (orden == 'alfabetico') {
+    if (orden == 'anadidos') {
+      final invertidas = normales.reversed.toList(growable: false);
+      normales
+        ..clear()
+        ..addAll(invertidas);
+    } else if (orden == 'alfabetico') {
       normales.sort((a, b) => a.titulo.toLowerCase().compareTo(b.titulo.toLowerCase()));
     } else if (orden == 'creador') {
       normales.sort((a, b) {
@@ -3473,6 +3704,26 @@ class _Sidebar extends StatelessWidget {
             settings.toggleFijadoBiblioteca('artist:${artista.id}'),
           ),
         ),
+      _BibPodcasts() => FilaBibliotecaSpotify(
+          portada: (_) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xFF006450),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: const Center(
+              child: Icon(
+                Icons.podcasts_rounded,
+                color: Colors.white,
+                size: 24,
+              ),
+            ),
+          ),
+          titulo: textoFijoVisible(context, 'Pódcasts'),
+          subtitulo: textoFijoVisible(context, 'Programas y episodios'),
+          seleccionada: view == _View.podcasts || view == _View.podcast,
+          sonando: false,
+          onTap: () => onSelectView(_View.podcasts),
+        ),
       _BibAlbum(:final album, :final fijada) => _AlbumBibliotecaTile(
           album: album,
           selected: view == _View.album && albumSeleccionado?.id == album.id,
@@ -3507,6 +3758,7 @@ class _Sidebar extends StatelessWidget {
         view == _View.artist && artistaSeleccionado?.id == artista.id,
       _BibAlbum(:final album) =>
         view == _View.album && albumSeleccionado?.id == album.id,
+      _BibPodcasts() => view == _View.podcasts || view == _View.podcast,
       _BibCarpeta() => false,
     };
     final widgetFila = RegionContextual(
@@ -3554,7 +3806,7 @@ class _Sidebar extends StatelessWidget {
         _conDropDePlaylistEnCarpeta(context, carpeta: carpeta, child: widgetFila),
       _BibPlaylist(:final playlist) =>
         _conDragYDropPlaylist(context, playlist: playlist, child: widgetFila),
-      _BibArtista() || _BibAlbum() => widgetFila,
+      _BibArtista() || _BibAlbum() || _BibPodcasts() => widgetFila,
     };
   }
 
@@ -3575,6 +3827,16 @@ class _Sidebar extends StatelessWidget {
           ),
           child: const Center(
             child: Icon(Icons.favorite_rounded, color: Colors.white, size: 30),
+          ),
+        );
+      case _BibPodcasts():
+        caratula = DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xFF006450),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Center(
+            child: Icon(Icons.podcasts_rounded, color: Colors.white, size: 30),
           ),
         );
       case _BibCarpeta():
@@ -3641,7 +3903,7 @@ class _Sidebar extends StatelessWidget {
         ),
       _BibPlaylist(:final playlist) =>
         _conDragYDropPlaylist(context, playlist: playlist, child: widgetTarjeta),
-      _BibArtista() || _BibAlbum() => widgetTarjeta,
+      _BibArtista() || _BibAlbum() || _BibPodcasts() => widgetTarjeta,
     };
   }
 
@@ -3649,6 +3911,8 @@ class _Sidebar extends StatelessWidget {
     switch (entrada) {
       case _BibLiked():
         onSelectView(_View.liked);
+      case _BibPodcasts():
+        onSelectView(_View.podcasts);
       case _BibCarpeta(:final carpeta):
         onToggleCarpeta(carpeta.id);
       case _BibPlaylist(:final playlist):
@@ -3680,6 +3944,13 @@ class _Sidebar extends StatelessWidget {
                 : 'Fijar en Biblioteca',
             onTap: () =>
                 unawaited(settings.toggleFijadoBiblioteca('neofy:liked')),
+          ),
+        ],
+      _BibPodcasts() => [
+          OpcionEnSitio(
+            icono: Icons.podcasts_rounded,
+            texto: 'Abrir',
+            onTap: () => onSelectView(_View.podcasts),
           ),
         ],
       _BibCarpeta(:final carpeta) => [
@@ -3881,6 +4152,9 @@ class _Sidebar extends StatelessWidget {
   }
 
   Widget _contenidoRail(BuildContext context) {
+    if (EstiloNeoFy.de(context).esExperimental) {
+      return _contenidoRailExperimental(context);
+    }
     final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
     final artistas = artistasFavoritos;
     final listas = _playlistsPlanas();
@@ -4028,6 +4302,109 @@ class _Sidebar extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _contenidoRailExperimental(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    final listas = _playlistsPlanas();
+    final artistas = artistasFavoritos;
+    final albumes = albumesBiblioteca;
+
+    final elementos = <Widget>[
+      _conDropDePistaEnMeGusta(
+        context,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Center(
+            child: Tooltip(
+              message: textoFijoVisible(context, 'Canciones que te gustan'),
+              child: InkWell(
+                onTap: () => onSelectView(_View.liked),
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF450AF5), Color(0xFFC4EFD9)],
+                    ),
+                    borderRadius: BorderRadius.circular(6),
+                    border: view == _View.liked
+                        ? Border.all(color: colores.primary, width: 2)
+                        : null,
+                  ),
+                  child: const Center(
+                    child: Icon(
+                      Icons.favorite_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      for (final pl in listas)
+        _CaratulaRail(
+          key: ValueKey('rail-exp-playlist-${pl.id}'),
+          url: pl.art,
+          nombre: pl.name,
+          redonda: false,
+          seleccionada: view == _View.playlist && selected?.id == pl.id,
+          sonando: pl.uri == playingContextUri,
+          onTap: () => onSelectPlaylist(pl),
+        ),
+      for (final a in artistas)
+        _CaratulaRail(
+          key: ValueKey('rail-exp-artista-${a.id}'),
+          url: a.art ?? a.artGrande,
+          nombre: a.name,
+          redonda: true,
+          seleccionada: view == _View.artist && artistaSeleccionado?.id == a.id,
+          sonando: false,
+          onTap: () => onSelectArtista(a),
+        ),
+      for (final al in albumes)
+        _CaratulaRail(
+          key: ValueKey('rail-exp-album-${al.id}'),
+          url: al.art,
+          nombre: al.name,
+          redonda: false,
+          seleccionada: view == _View.album && albumSeleccionado?.id == al.id,
+          sonando: al.uri.isNotEmpty && al.uri == playingContextUri,
+          onTap: () => onSelectAlbum(al),
+        ),
+    ];
+
+    return Column(
+      key: const ValueKey('biblioteca-colapsada-experimental'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 8),
+        Center(
+          child: IconButton(
+            tooltip: textoFijoVisible(context, 'Expandir biblioteca'),
+            onPressed: onTogglePlegado,
+            icon: Icon(
+              Icons.view_sidebar_outlined,
+              color: colores.onSurfaceVariant,
+              size: 22,
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            children: elementos,
+          ),
+        ),
       ],
     );
   }
@@ -4678,11 +5055,15 @@ class _LikedLibraryTileState extends State<_LikedLibraryTile> {
             isPlaying: widget.isPlaying,
             onPlay: widget.onPlay,
             child: DecoratedBox(
-              decoration: BoxDecoration(
+              decoration: const BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [colors.primary, colors.tertiary],
+                  colors: [
+                    Color(0xFF450AF5),
+                    Color(0xFF8E8EE5),
+                    Color(0xFFC4EFD9),
+                  ],
                 ),
               ),
               child: const Icon(
@@ -5456,6 +5837,22 @@ class _BibLiked extends _EntradaBib {
 
   @override
   String get tipoCorto => 'Playlist';
+}
+
+class _BibPodcasts extends _EntradaBib {
+  const _BibPodcasts() : super(fijada: false);
+
+  @override
+  String get titulo => 'Pódcasts';
+
+  @override
+  String get subtitulo => 'Programas y episodios';
+
+  @override
+  String get creador => '';
+
+  @override
+  String get tipoCorto => 'Pódcasts';
 }
 
 class _BibCarpeta extends _EntradaBib {

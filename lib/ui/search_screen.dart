@@ -977,16 +977,68 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  static const List<String> _categoriasExplorar = [
-    'Éxitos',
-    'Lo último',
-    'Electrónica',
-    'Rock',
-    'Indie',
-    'Hip Hop',
-    'Chill',
-    'Acústico',
+  static const List<({String titulo, String consulta, Color color, IconData icono})>
+      _categoriasExplorar = [
+    (titulo: 'Música', consulta: 'Música', color: Color(0xFFDC148C), icono: Icons.music_note_rounded),
+    (titulo: 'Pódcasts', consulta: 'Pódcasts', color: Color(0xFF006450), icono: Icons.podcasts_rounded),
+    (titulo: 'Éxitos', consulta: 'Éxitos', color: Color(0xFF8D67AB), icono: Icons.trending_up_rounded),
+    (titulo: 'Lo último', consulta: 'Lo último', color: Color(0xFFE8115B), icono: Icons.new_releases_rounded),
+    (titulo: 'Pop', consulta: 'Pop', color: Color(0xFF148A08), icono: Icons.star_rounded),
+    (titulo: 'Latina', consulta: 'Latina', color: Color(0xFFE13300), icono: Icons.local_fire_department_rounded),
+    (titulo: 'Hip Hop', consulta: 'Hip Hop', color: Color(0xFFBC5900), icono: Icons.graphic_eq_rounded),
+    (titulo: 'Rock', consulta: 'Rock', color: Color(0xFF006450), icono: Icons.album_rounded),
+    (titulo: 'Electrónica', consulta: 'Electrónica', color: Color(0xFF1E3264), icono: Icons.equalizer_rounded),
+    (titulo: 'Indie', consulta: 'Indie', color: Color(0xFFE91429), icono: Icons.headphones_rounded),
+    (titulo: 'Chill', consulta: 'Chill', color: Color(0xFF477D95), icono: Icons.nightlight_round),
+    (titulo: 'Acústico', consulta: 'Acústico', color: Color(0xFF8C1932), icono: Icons.audiotrack_rounded),
+    (titulo: 'Entrenamiento', consulta: 'Entrenamiento', color: Color(0xFF777777), icono: Icons.fitness_center_rounded),
+    (titulo: 'Concentración', consulta: 'Concentración', color: Color(0xFF503750), icono: Icons.spa_rounded),
+    (titulo: 'Jazz', consulta: 'Jazz', color: Color(0xFF1E3264), icono: Icons.piano_rounded),
+    (titulo: 'Clásica', consulta: 'Clásica', color: Color(0xFF7D4B32), icono: Icons.music_video_rounded),
   ];
+
+  Widget _tarjetaExplorar(
+    ({String titulo, String consulta, Color color, IconData icono}) cat,
+  ) {
+    return Material(
+      color: cat.color,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _seleccionarBusquedaReciente(cat.consulta),
+        child: Stack(
+          children: [
+            Positioned(
+              right: -12,
+              bottom: -10,
+              child: Transform.rotate(
+                angle: 0.42,
+                child: Icon(
+                  cat.icono,
+                  size: 68,
+                  color: Colors.white.withValues(alpha: 0.22),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: T(
+                cat.titulo,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  height: 1.15,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _cuerpoVacioExperimental(ThemeData theme) {
     final recientes = widget.settings?.busquedasRecientes ?? const [];
@@ -1039,40 +1091,42 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ],
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 6),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
           child: T(
-            'Explorar categorías',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
+            'Explorar todo',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
             ),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final cat in _categoriasExplorar)
-                ActionChip(
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const StadiumBorder(),
-                  label: T(cat),
-                  onPressed: () => _seleccionarBusquedaReciente(cat),
-                ),
-            ],
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: GridView.builder(
+            key: const ValueKey('rejilla-explorar-todo'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _categoriasExplorar.length,
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 210,
+              mainAxisExtent: 108,
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+            ),
+            itemBuilder: (_, i) => _tarjetaExplorar(_categoriasExplorar[i]),
           ),
         ),
       ],
     );
 
-    if (tieneTop) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header,
-          Expanded(child: _cuerpoTop50(theme)),
-        ],
+    if (tieneTop && (_top50?.isNotEmpty ?? false)) {
+      return SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            header,
+            SizedBox(height: 420, child: _cuerpoTop50(theme)),
+          ],
+        ),
       );
     }
     return SingleChildScrollView(child: header);

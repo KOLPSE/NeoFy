@@ -1074,7 +1074,10 @@ class SpotifyPathfinderClient {
         tData.cast<String, dynamic>(),
         fallbackUri: fallbackUri,
       );
-      if (track != null) tracks.add(track);
+      if (track != null) {
+        final fecha = parsearFechaIso(raw['addedAt']);
+        tracks.add(fecha != null ? track.copyWith(addedAt: fecha) : track);
+      }
     }
     final total = (tracksNode['totalCount'] as num?)?.toInt();
     final hasMore =
@@ -1119,7 +1122,10 @@ class SpotifyPathfinderClient {
         tData.cast<String, dynamic>(),
         fallbackUri: itemV2['_uri']?.toString(),
       );
-      if (t != null) tracks.add(t);
+      if (t != null) {
+        final fecha = parsearFechaIso(raw['addedAt']);
+        tracks.add(fecha != null ? t.copyWith(addedAt: fecha) : t);
+      }
     }
     final total = (content['totalCount'] as num?)?.toInt();
     final hasMore =

@@ -22,6 +22,7 @@ class CabeceraColeccion extends StatelessWidget {
     this.onShuffle,
     this.etiquetaTipo,
     this.superior,
+    this.colorAcentoFondo,
     this.mostrarBarraAcciones = true,
     this.acciones = const [],
   });
@@ -34,6 +35,10 @@ class CabeceraColeccion extends StatelessWidget {
   final VoidCallback? onShuffle;
   final String? etiquetaTipo;
   final Widget? superior;
+
+  /// Color opcional para teñir el degradado superior en Experimental (p. ej.
+  /// morado en «Canciones que te gustan»).
+  final Color? colorAcentoFondo;
   final bool mostrarBarraAcciones;
   final List<Widget> acciones;
 
@@ -108,7 +113,9 @@ class CabeceraColeccion extends StatelessWidget {
                   : (constraints.maxWidth * 0.22).clamp(128.0, 232.0).toDouble())
             : (compacta ? 88.0 : 152.0);
         final fondo = colors.surfaceContainer;
-        final fondoSuave = Color.lerp(colors.surfaceContainerHigh, colors.primary, 0.14)!;
+        final fondoSuave = colorAcentoFondo != null
+            ? Color.lerp(colors.surfaceContainerHigh, colorAcentoFondo!, 0.62)!
+            : Color.lerp(colors.surfaceContainerHigh, colors.primary, 0.14)!;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

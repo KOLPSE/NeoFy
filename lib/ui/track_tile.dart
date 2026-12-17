@@ -69,11 +69,43 @@ abstract final class MedidasTablaPistas {
 
   /// Ancho de la columna Álbum para un ancho total dado; `null` si no cabe.
   static double? anchoAlbum(double anchoTotal) =>
-      anchoTotal >= 620 ? (anchoTotal - 2 * margen) * 0.30 : null;
+      anchoTotal >= 620
+          ? (anchoTotal - 2 * margen) * (anchoTotal >= 900 ? 0.25 : 0.30)
+          : null;
 
   /// Igual, descontando el [margenExterno] cuando la tabla lo lleva.
   static double? anchoAlbumEnTabla(double anchoTotal, double externo) =>
       anchoAlbum(anchoTotal - 2 * externo);
+
+  /// Ancho de la columna «Fecha de adición» en Experimental; `null` por debajo
+  /// de 900 px para priorizar título y álbum.
+  static double? anchoFecha(double anchoTotal) =>
+      anchoTotal >= 900 ? 124.0 : null;
+
+  /// Igual, descontando el [margenExterno] cuando la tabla lo lleva.
+  static double? anchoFechaEnTabla(double anchoTotal, double externo) =>
+      anchoFecha(anchoTotal - 2 * externo);
+}
+
+/// Formatea `Track.addedAt` de forma breve para la columna «Fecha de adición».
+String formatearFechaAdicion(
+  BuildContext context,
+  DateTime? fecha, {
+  DateTime? ahora,
+}) {
+  if (fecha == null) return '';
+  final local = fecha.toLocal();
+  final ref = (ahora ?? DateTime.now()).toLocal();
+  final diaRef = DateTime(ref.year, ref.month, ref.day);
+  final diaFecha = DateTime(local.year, local.month, local.day);
+  final diffDias = diaRef.difference(diaFecha).inDays;
+  if (diffDias == 0) return textoFijoVisible(context, 'Hoy');
+  if (diffDias == 1) return textoFijoVisible(context, 'Ayer');
+  const mesesEs = [
+    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
+    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
+  ];
+  return '${local.day} ${mesesEs[local.month - 1]} ${local.year}';
 }
 
 class TrackTile extends StatefulWidget {
@@ -88,6 +120,7 @@ class TrackTile extends StatefulWidget {
     this.showArt = true,
     this.contentPadding,
     this.mostrarAlbum = false,
+    this.mostrarFecha = false,
     this.mostrarPortada = true,
     this.margenExterno = 0,
   });
@@ -103,6 +136,9 @@ class TrackTile extends StatefulWidget {
   final bool showArt;
   final EdgeInsetsGeometry? contentPadding;
   final bool mostrarAlbum;
+
+  /// Tema Experimental: muestra la columna «Fecha de adición» desde 900 px.
+  final bool mostrarFecha;
 
   /// Tema Experimental: `false` quita la portada de la fila (en un álbum todas
   /// las pistas comparten carátula y Spotify no la repite).
@@ -153,9 +189,13 @@ class _TrackTileState extends State<TrackTile> {
           final anchoAlbum = widget.mostrarAlbum
               ? MedidasTablaPistas.anchoAlbum(anchoInterno)
               : null;
+          final anchoFecha = widget.mostrarFecha
+              ? MedidasTablaPistas.anchoFecha(anchoInterno)
+              : null;
           return _construirSpotify(
             context,
             anchoAlbum,
+            anchoFecha: anchoFecha,
             compacto: anchoInterno < MedidasTablaPistas.umbralCompacto,
           );
         }
@@ -431,6 +471,7 @@ class _TrackTileState extends State<TrackTile> {
   Widget _construirSpotify(
     BuildContext context,
     double? anchoAlbum, {
+    double? anchoFecha,
     bool compacto = false,
   }) {
     final theme = Theme.of(context);
@@ -588,21 +629,50 @@ class _TrackTileState extends State<TrackTile> {
                             overflow: TextOverflow.ellipsis,
                             style: estiloTitulo,
                           ),
-                          if (actions.onArtistaTap != null)
-                            LineaDeArtistas(
-                              artistas: track.listaDeArtistas,
-                              texto: track.artists,
-                              estilo: estiloGris,
-                              onAbrir: (a) =>
-                                  actions.onArtistaTap!(a.comoArtista),
-                            )
-                          else
-                            Text(
-                              track.artists,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: estiloGris,
-                            ),
+                          Row(
+                            children: [
+                              if (track.explicit) ...[
+                                Container(
+                                  key: const ValueKey('insignia-explicito'),
+                                  width: 16,
+                                  height: 16,
+                                  alignment: Alignment.center,
+                                  margin: const EdgeInsets.only(right: 6),
+                                  decoration: BoxDecoration(
+                                    color: colores.onSurfaceVariant
+                                        .withValues(alpha: 0.72),
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                  child: Text(
+                                    'E',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1,
+                                      color: colores.surface,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              Expanded(
+                                child: actions.onArtistaTap != null
+                                    ? LineaDeArtistas(
+                                        artistas: track.listaDeArtistas,
+                                        texto: track.artists,
+                                        estilo: estiloGris,
+                                        onAbrir: (a) => actions.onArtistaTap!(
+                                          a.comoArtista,
+                                        ),
+                                      )
+                                    : Text(
+                                        track.artists,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: estiloGris,
+                                      ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -616,6 +686,24 @@ class _TrackTileState extends State<TrackTile> {
                           child: Align(
                             alignment: AlignmentDirectional.centerStart,
                             child: album,
+                          ),
+                        ),
+                      ),
+                    if (anchoFecha != null)
+                      SizedBox(
+                        width: anchoFecha + MedidasTablaPistas.hueco,
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            left: MedidasTablaPistas.hueco,
+                          ),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              formatearFechaAdicion(context, track.addedAt),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: estiloGris,
+                            ),
                           ),
                         ),
                       ),
@@ -831,7 +919,7 @@ class _MiniEcualizadorState extends State<_MiniEcualizador>
   }
 }
 
-enum OrdenPistas { defecto, titulo, album, duracion }
+enum OrdenPistas { defecto, titulo, album, fecha, duracion }
 
 /// Filtra y ordena canciones localmente sin alterar la colección original.
 List<Track> filtrarYOrdenarPistas(
@@ -857,6 +945,9 @@ List<Track> filtrarYOrdenarPistas(
       OrdenPistas.defecto => 0,
       OrdenPistas.titulo => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
       OrdenPistas.album => a.album.toLowerCase().compareTo(b.album.toLowerCase()),
+      OrdenPistas.fecha => (a.addedAt?.millisecondsSinceEpoch ?? 0).compareTo(
+        b.addedAt?.millisecondsSinceEpoch ?? 0,
+      ),
       OrdenPistas.duracion => a.durationMs.compareTo(b.durationMs),
     };
     return ascendente ? cmp : -cmp;
@@ -969,6 +1060,7 @@ class EncabezadoPistas extends StatelessWidget {
     this.onCambiarOrden,
     this.margenExterno = 0,
     this.mostrarAlbum = true,
+    this.mostrarFecha = false,
   });
 
   /// Tema Experimental: mismo margen exterior que las filas ([TrackTile]).
@@ -977,6 +1069,10 @@ class EncabezadoPistas extends StatelessWidget {
   /// `false` en pantallas de álbum, donde las filas no muestran columna de
   /// álbum y dejar el título en la cabecera crearía un hueco vacío.
   final bool mostrarAlbum;
+
+  /// Tema Experimental: `true` en playlists y «Me gusta» para mostrar la
+  /// columna «Fecha de adición» cuando la tabla mide al menos 900 px.
+  final bool mostrarFecha;
   final OrdenPistas? orden;
   final bool ascendente;
   final void Function(OrdenPistas columna)? onCambiarOrden;
@@ -1058,8 +1154,16 @@ class EncabezadoPistas extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
+        final anchoInterno = constraints.maxWidth - 2 * margenExterno;
+        final compacto = anchoInterno < MedidasTablaPistas.umbralCompacto;
         final anchoAlbum = mostrarAlbum
             ? MedidasTablaPistas.anchoAlbumEnTabla(
+                constraints.maxWidth,
+                margenExterno,
+              )
+            : null;
+        final anchoFecha = mostrarFecha
+            ? MedidasTablaPistas.anchoFechaEnTabla(
                 constraints.maxWidth,
                 margenExterno,
               )
@@ -1118,27 +1222,44 @@ class EncabezadoPistas extends StatelessWidget {
                           ),
                         ),
                       ),
-                    const SizedBox(width: MedidasTablaPistas.hueco),
-                    SizedBox(
-                      width: MedidasTablaPistas.anchoUltima,
-                      child: Row(
-                        children: [
-                          const SizedBox(width: MedidasTablaPistas.anchoCelda),
-                          Expanded(
-                            child: Center(
-                              child: _celdaOrdenable(
-                                context,
-                                etiqueta: 'Duración',
-                                columna: OrdenPistas.duracion,
-                                style: style,
-                                icono: const Icon(Icons.schedule, size: 16),
+                    if (anchoFecha != null)
+                      SizedBox(
+                        width: anchoFecha + MedidasTablaPistas.hueco,
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            left: MedidasTablaPistas.hueco,
+                          ),
+                          child: _celdaOrdenable(
+                            context,
+                            etiqueta: 'Fecha de adición',
+                            columna: OrdenPistas.fecha,
+                            style: style,
+                          ),
+                        ),
+                      ),
+                    if (!compacto) ...[
+                      const SizedBox(width: MedidasTablaPistas.hueco),
+                      SizedBox(
+                        width: MedidasTablaPistas.anchoUltima,
+                        child: Row(
+                          children: [
+                            const SizedBox(width: MedidasTablaPistas.anchoCelda),
+                            Expanded(
+                              child: Center(
+                                child: _celdaOrdenable(
+                                  context,
+                                  etiqueta: 'Duración',
+                                  columna: OrdenPistas.duracion,
+                                  style: style,
+                                  icono: const Icon(Icons.schedule, size: 16),
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: MedidasTablaPistas.anchoCelda),
-                        ],
+                            const SizedBox(width: MedidasTablaPistas.anchoCelda),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -1219,39 +1340,84 @@ class EncabezadoPistas extends StatelessWidget {
 }
 
 Future<Playlist?> pickPlaylist(BuildContext context, List<Playlist> playlists) {
+  final experimental = EstiloNeoFy.de(context).esExperimental;
   return showDialogTraducido<Playlist>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: T('Añadir a una playlist'),
-      content: SizedBox(
-        width: 360,
-        height: 400,
-        child: playlists.isEmpty
-            ? const Center(child: T('No hay playlists cargadas.'))
-            : ListView.builder(
-                itemCount: playlists.length,
-                itemBuilder: (context, i) {
-                  final pl = playlists[i];
-                  return ListTile(
-                    dense: true,
-                    leading: ArtImage(url: pl.art, size: 32),
-                    title: Text(
-                      pl.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+    builder: (context) {
+      var filtro = '';
+      return StatefulBuilder(
+        builder: (context, setState) {
+          final q = filtro.trim().toLowerCase();
+          final filtradas = q.isEmpty
+              ? playlists
+              : playlists
+                    .where(
+                      (pl) =>
+                          pl.name.toLowerCase().contains(q) ||
+                          pl.owner.toLowerCase().contains(q),
+                    )
+                    .toList(growable: false);
+          return AlertDialog(
+            title: const T('Añadir a una playlist'),
+            content: SizedBox(
+              width: 360,
+              height: 400,
+              child: Column(
+                children: [
+                  if (experimental && playlists.isNotEmpty) ...[
+                    TextField(
+                      key: const ValueKey('buscar-playlist-picker'),
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        hintText: textoFijoVisible(
+                          context,
+                          'Buscar una playlist',
+                        ),
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      onChanged: (v) => setState(() => filtro = v),
                     ),
-                    onTap: () => Navigator.of(context).pop(pl),
-                  );
-                },
+                    const SizedBox(height: 8),
+                  ],
+                  Expanded(
+                    child: playlists.isEmpty
+                        ? const Center(child: T('No hay playlists cargadas.'))
+                        : filtradas.isEmpty
+                        ? const Center(child: T('Sin resultados.'))
+                        : ListView.builder(
+                            itemCount: filtradas.length,
+                            itemBuilder: (context, i) {
+                              final pl = filtradas[i];
+                              return ListTile(
+                                dense: true,
+                                leading: ArtImage(url: pl.art, size: 32),
+                                title: Text(
+                                  pl.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => Navigator.of(context).pop(pl),
+                              );
+                            },
+                          ),
+                  ),
+                ],
               ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: T('Cancelar'),
-        ),
-      ],
-    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const T('Cancelar'),
+              ),
+            ],
+          );
+        },
+      );
+    },
   );
 }
 

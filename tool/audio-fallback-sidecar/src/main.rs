@@ -108,10 +108,24 @@ enum StreamOpenError {
 }
 
 impl StreamOpenError {
+    fn from_probe_error(err: &symphonia::core::errors::Error) -> Self {
+        let msg = format!("Probe fallo: {err}");
+        if Self::es_http_403(&msg) {
+            Self::HttpStatus(403, msg)
+        } else {
+            Self::Decode(msg)
+        }
+    }
+
+    fn es_http_403(msg: &str) -> bool {
+        msg.contains("HTTP 403") || msg.contains("403:") || msg.contains("403 Forbidden")
+    }
+
     fn code(&self) -> String {
         match self {
             Self::HttpStatus(403, _) => "http_403".to_string(),
             Self::HttpStatus(code, _) => format!("http_{code}"),
+            Self::Io(msg) | Self::Decode(msg) if Self::es_http_403(msg) => "http_403".to_string(),
             Self::Io(_) => "io_error".to_string(),
             Self::Decode(_) => "decode_error".to_string(),
         }
@@ -448,7 +462,7 @@ impl AudioDeck {
                 },
                 &MetadataOptions::default(),
             )
-            .map_err(|e| StreamOpenError::Decode(format!("Probe fallo: {e}")))?;
+            .map_err(|e| StreamOpenError::from_probe_error(&e))?;
 
         let format = probed.format;
         let track = format
@@ -1571,5 +1585,21 @@ mod tests {
             Some(987_654)
         );
         assert_eq!(parse_content_range_total("bytes 0-1023/*"), None);
+    }
+
+    #[test]
+    fn probe_http_403_emits_http_403_code() {
+        let io_403 = symphonia::core::errors::Error::IoError(io::Error::new(
+            io::ErrorKind::Other,
+            "HTTP 403: Forbidden",
+        ));
+        let err = StreamOpenError::from_probe_error(&io_403);
+        assert_eq!(err.code(), "http_403");
+        assert!(err.message().contains("403"));
+
+        let decode_other = StreamOpenError::from_probe_error(
+            &symphonia::core::errors::Error::Unsupported("formato desconocido"),
+        );
+        assert_eq!(decode_other.code(), "decode_error");
     }
 }

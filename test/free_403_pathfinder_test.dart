@@ -1854,6 +1854,12 @@ class _DummyFallbackBackend implements PlaybackBackend {
   List<Track> get upNextTracks => const [];
 
   @override
+  int get diferenciaDuracionMs => 0;
+
+  @override
+  void limpiarColaManual() {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }
 

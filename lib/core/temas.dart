@@ -884,6 +884,20 @@ ThemeData construirThemeData(Tema tema) {
   final transparente = tema.cristal.activo || tema.fondo.hayAlgoQuePintar;
 
   final oscuro = tema.esOscuro;
+  final experimental = tema.id == kIdTemaExperimental;
+  WidgetStateProperty<BorderSide?> anilloFocoTeclado({
+    WidgetStateProperty<BorderSide?>? base,
+  }) {
+    return WidgetStateProperty.resolveWith((estados) {
+      if (estados.contains(WidgetState.focused) &&
+          FocusManager.instance.highlightMode ==
+              FocusHighlightMode.traditional) {
+        return const BorderSide(color: Colors.white, width: 2);
+      }
+      return base?.resolve(estados);
+    });
+  }
+
   final railApagado = Color.lerp(
     esquema.surface,
     oscuro ? Colors.white : Colors.black,
@@ -898,10 +912,12 @@ ThemeData construirThemeData(Tema tema) {
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
     hoverColor: esquema.primary.withValues(alpha: 0.06),
+    focusColor: experimental ? Colors.white.withValues(alpha: 0.12) : null,
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
         overlayColor: overlayDeBotonPlano(esquema),
         splashFactory: NoSplash.splashFactory,
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
     scaffoldBackgroundColor:
@@ -968,6 +984,7 @@ ThemeData construirThemeData(Tema tema) {
           ),
         ),
         overlayColor: overlayDeBotonRelleno(esquema),
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -978,7 +995,9 @@ ThemeData construirThemeData(Tema tema) {
           ),
         ),
         overlayColor: overlayDeBotonPlano(esquema),
-        side: bordeDeBotonContorneado(esquema),
+        side: experimental
+            ? anilloFocoTeclado(base: bordeDeBotonContorneado(esquema))
+            : bordeDeBotonContorneado(esquema),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
@@ -989,8 +1008,21 @@ ThemeData construirThemeData(Tema tema) {
           ),
         ),
         overlayColor: overlayDeBotonPlano(esquema),
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
+    elevatedButtonTheme: experimental
+        ? ElevatedButtonThemeData(
+            style: ButtonStyle(
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(radioBoton),
+                ),
+              ),
+              side: anilloFocoTeclado(),
+            ),
+          )
+        : null,
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((estados) {
         if (estados.contains(WidgetState.selected)) return pulgarEncendido;

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:http/http.dart' as http;
 
 import '../core/app_config.dart' show kLimiteDesfaseLetraMs;
@@ -11,6 +12,7 @@ import '../core/detector_voz.dart';
 import '../core/letras_service.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
+import '../core/seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import '../core/sincronizacion_voz.dart';
 import 'art_image.dart';
 import 'letra_sincronizada.dart';
@@ -46,9 +48,13 @@ typedef _SegmentoKaraoke = ({String anterior, String actual, String siguiente});
 
 class _LyricsViewState extends State<LyricsView>
     with SingleTickerProviderStateMixin {
+  static const int _pasoFinoMs = 500;
+
   late Future<ResultadoLetra?> _request;
+  ResultadoLetra? _ultimoResultado;
   var _cargas = 0;
-  var _segundosCargados = 0;
+  var _duracionCargadaMs = 0;
+  late bool _motorFallbackCargado;
   bool get _letrasPropio => widget.letrasService == null;
   late final LetrasService _letras =
       widget.letrasService ?? LetrasService(cliente: widget.cliente);
@@ -77,7 +83,11 @@ class _LyricsViewState extends State<LyricsView>
   void initState() {
     super.initState();
     final config = widget.player.config;
-    _desfaseGuardado = config.desfasesLetraMs[widget.track.uri] ?? 0;
+    _motorFallbackCargado = widget.player.enModoFallback;
+    _desfaseGuardado = config.desfaseLetraPara(
+      widget.track.uri,
+      esFallback: _motorFallbackCargado,
+    );
     _desfaseMs = _desfaseGuardado;
     _modoLetra = config.modoLetraPorPalabras
         ? ModoVisualizacionLetra.palabras
@@ -122,7 +132,8 @@ class _LyricsViewState extends State<LyricsView>
       widget.player.addListener(_revisarDuracion);
     }
     if (oldWidget.track.uri == widget.track.uri &&
-        _segundosDe(_pista.durationMs) != _segundosCargados) {
+        (_pista.durationMs - _duracionCargadaMs).abs() >
+            kToleranciaDuracionLetraMs) {
       _request = _load();
     }
     if (oldWidget.fuenteVoz != widget.fuenteVoz) {
@@ -244,8 +255,6 @@ class _LyricsViewState extends State<LyricsView>
     }
   }
 
-  static int _segundosDe(int ms) => (ms / 1000).round();
-
   /// La pista tal como la conoce el reproductor ahora: en el respaldo Free la
   /// duración puede corregirse cuando el audio resuelto dura otra cosa, y la
   /// letra elegida para la duración anterior deja de valer.
@@ -257,7 +266,25 @@ class _LyricsViewState extends State<LyricsView>
   }
 
   void _revisarDuracion() {
-    if (!mounted || _segundosDe(_pista.durationMs) == _segundosCargados) return;
+    if (!mounted) return;
+    final esFallback = widget.player.enModoFallback;
+    if (esFallback != _motorFallbackCargado) {
+      _motorFallbackCargado = esFallback;
+      final nuevoDesfase = widget.player.config.desfaseLetraPara(
+        widget.track.uri,
+        esFallback: esFallback,
+      );
+      if (!_ajustando) {
+        _desfaseGuardado = nuevoDesfase;
+        _desfaseMs = nuevoDesfase;
+      }
+      setState(() {});
+      _sincronizarTiempo();
+    }
+    if ((_pista.durationMs - _duracionCargadaMs).abs() <=
+        kToleranciaDuracionLetraMs) {
+      return;
+    }
     setState(() {
       _request = _load();
     });
@@ -307,33 +334,39 @@ class _LyricsViewState extends State<LyricsView>
     } catch (_) {}
   }
 
-  Future<void> _guardarDesfase() async {
+  Future<void> _ajustarRapidoDesfase(int deltaMs) async {
+    if (_guardando || _lineas.isEmpty) return;
+    final nuevo = (_desfaseMs + deltaMs).clamp(
+      -kLimiteDesfaseLetraMs,
+      kLimiteDesfaseLetraMs,
+    );
+    if (nuevo == _desfaseMs) return;
+    _previsualizarDesfase(nuevo);
+    await _guardarDesfase(cerrarPanel: false);
+  }
+
+  Future<void> _guardarDesfase({bool cerrarPanel = true}) async {
     if (_desfaseMs == _desfaseGuardado) {
-      setState(() => _ajustando = false);
+      if (cerrarPanel) setState(() => _ajustando = false);
       return;
     }
     setState(() => _guardando = true);
     final uri = widget.track.uri;
     final config = widget.player.config;
-    final antes = config.desfasesLetraMs[uri];
-    if (_desfaseMs == 0) {
-      config.desfasesLetraMs.remove(uri);
-    } else {
-      config.desfasesLetraMs[uri] = _desfaseMs;
-    }
+    final esFallback = widget.player.enModoFallback;
+    final antes = Map<String, int>.from(config.desfasesLetraMs);
+    config.fijarDesfaseLetra(uri, _desfaseMs, esFallback: esFallback);
     try {
       await config.save();
       if (!mounted) return;
       setState(() {
         _desfaseGuardado = _desfaseMs;
-        _ajustando = false;
+        if (cerrarPanel) _ajustando = false;
       });
     } catch (_) {
-      if (antes == null) {
-        config.desfasesLetraMs.remove(uri);
-      } else {
-        config.desfasesLetraMs[uri] = antes;
-      }
+      config.desfasesLetraMs
+        ..clear()
+        ..addAll(antes);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: T('No se pudo guardar la sincronización.')),
@@ -347,10 +380,11 @@ class _LyricsViewState extends State<LyricsView>
   Future<ResultadoLetra?> _load({bool forzar = false}) async {
     final carga = ++_cargas;
     final pista = _pista;
-    _segundosCargados = _segundosDe(pista.durationMs);
+    _duracionCargadaMs = pista.durationMs;
     final resultado = await _letras.obtener(pista, forzar: forzar);
     // Una respuesta tardía de una carga anterior no pisa a la más reciente.
     if (!mounted || carga != _cargas) return resultado;
+    _ultimoResultado = resultado;
     _lineas = resultado != null && !resultado.instrumental
         ? resultado.lineas
         : const <LineaDeLetra>[];
@@ -506,14 +540,15 @@ class _LyricsViewState extends State<LyricsView>
           child: FutureBuilder<ResultadoLetra?>(
             future: _request,
             builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
+              if (snapshot.connectionState != ConnectionState.done &&
+                  _ultimoResultado == null) {
                 return Center(
                   child: CircularProgressIndicator(
                     color: inmersivo ? Colors.white70 : null,
                   ),
                 );
               }
-              if (snapshot.hasError) {
+              if (snapshot.hasError && _ultimoResultado == null) {
                 return Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -534,7 +569,9 @@ class _LyricsViewState extends State<LyricsView>
                   ),
                 );
               }
-              final lyrics = snapshot.data;
+              final lyrics = snapshot.connectionState == ConnectionState.done
+                  ? snapshot.data
+                  : _ultimoResultado;
               if (lyrics == null) {
                 return Center(
                   child: T(
@@ -601,6 +638,50 @@ class _LyricsViewState extends State<LyricsView>
                   child: textoPlano,
                 );
               }
+              if (widget.player.audioFallbackDifiereDeSpotify && !_sincVoz) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      key: const ValueKey('ofrecer-sincronizacion-voz'),
+                      padding: EdgeInsets.fromLTRB(
+                        inmersivo ? 8 : 18,
+                        8,
+                        inmersivo ? 8 : 18,
+                        0,
+                      ),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          T(
+                            'El audio difiere de la pista original.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: inmersivo
+                                  ? Colors.white70
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _cambiarSincronizacionVoz(true),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              minimumSize: const Size(0, 28),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const T('Activar sincronización por voz'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(child: _synced(lyrics)),
+                  ],
+                );
+              }
               return _synced(lyrics);
             },
           ),
@@ -613,17 +694,35 @@ class _LyricsViewState extends State<LyricsView>
       ],
     );
 
-    if (inmersivo) return cuerpo;
+    final vista = inmersivo
+        ? cuerpo
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  colors.primaryContainer,
+                  colors.surface,
+                  colors.surface,
+                ],
+              ),
+            ),
+            child: cuerpo,
+          );
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.primaryContainer, colors.surface, colors.surface],
-        ),
-      ),
-      child: cuerpo,
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.bracketLeft, alt: true): () =>
+            unawaited(_ajustarRapidoDesfase(-_pasoFinoMs)),
+        const SingleActivator(LogicalKeyboardKey.minus, alt: true): () =>
+            unawaited(_ajustarRapidoDesfase(-_pasoFinoMs)),
+        const SingleActivator(LogicalKeyboardKey.bracketRight, alt: true): () =>
+            unawaited(_ajustarRapidoDesfase(_pasoFinoMs)),
+        const SingleActivator(LogicalKeyboardKey.equal, alt: true): () =>
+            unawaited(_ajustarRapidoDesfase(_pasoFinoMs)),
+      },
+      child: Focus(child: vista),
     );
   }
 
@@ -638,6 +737,21 @@ class _LyricsViewState extends State<LyricsView>
           const T('Sincronización de esta canción'),
           Row(
             children: [
+              Tooltip(
+                message: 'Retrasar la letra 0,5 s',
+                child: TextButton(
+                  key: const ValueKey('desfase-menos-500'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _guardando || _desfaseMs <= -kLimiteDesfaseLetraMs
+                      ? null
+                      : () => _previsualizarDesfase(_desfaseMs - _pasoFinoMs),
+                  child: const Text('-0,5 s'),
+                ),
+              ),
               IconButton(
                 tooltip: 'Retrasar la letra 100 ms',
                 icon: const Icon(Icons.remove),
@@ -667,6 +781,21 @@ class _LyricsViewState extends State<LyricsView>
                 onPressed: _guardando || _desfaseMs >= kLimiteDesfaseLetraMs
                     ? null
                     : () => _previsualizarDesfase(_desfaseMs + 100),
+              ),
+              Tooltip(
+                message: 'Adelantar la letra 0,5 s',
+                child: TextButton(
+                  key: const ValueKey('desfase-mas-500'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _guardando || _desfaseMs >= kLimiteDesfaseLetraMs
+                      ? null
+                      : () => _previsualizarDesfase(_desfaseMs + _pasoFinoMs),
+                  child: const Text('+0,5 s'),
+                ),
               ),
               SizedBox(
                 width: 80,

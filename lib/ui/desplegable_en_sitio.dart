@@ -16,6 +16,8 @@ class OpcionEnSitio {
     this.destructiva = false,
     this.confirmacion,
     this.textoConfirmar,
+    this.separadorAntes = false,
+    this.subopciones,
   });
 
   final IconData icono;
@@ -30,6 +32,12 @@ class OpcionEnSitio {
   /// sale un diálogo.
   final String? confirmacion;
   final String? textoConfirmar;
+
+  /// Tema Experimental: dibuja una línea separadora antes de esta opción.
+  final bool separadorAntes;
+
+  /// Submenú opcional al elegir esta entrada en el menú contextual.
+  final List<OpcionEnSitio>? subopciones;
 }
 
 /// Menú contextual al estilo Material Expressive: en vez de flotar en un

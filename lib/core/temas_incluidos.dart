@@ -63,7 +63,7 @@ const Tema temaNeoFyExperimental = Tema(
   radio: 8,
   radioBoton: 22,
   radioCaratula: 4,
-  tipografia: Tipografia(pesoTitulos: 700),
+  tipografia: Tipografia(familia: 'Figtree', pesoTitulos: 700),
   colores: Paleta(
     primario: Color(0xFF1ED760),
     sobrePrimario: Color(0xFF071A0E),

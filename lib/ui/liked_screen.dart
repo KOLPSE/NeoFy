@@ -232,6 +232,7 @@ class _LikedScreenState extends State<LikedScreen> {
         likes: likes,
         leadingNumber: i + 1,
         mostrarAlbum: mostrarAlbum,
+        mostrarFecha: EstiloNeoFy.de(context).esExperimental,
         margenExterno: EstiloNeoFy.de(context).esExperimental
             ? MedidasTablaPistas.margenExterno
             : 0,
@@ -290,14 +291,16 @@ class _LikedScreenState extends State<LikedScreen> {
                   SliverToBoxAdapter(
                     child: CabeceraColeccion(
                       etiquetaTipo: 'Playlist',
+                      colorAcentoFondo: const Color(0xFF5038A0),
                       caratula: DecoratedBox(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
+                          gradient: const LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                             colors: [
-                              theme.colorScheme.primary,
-                              theme.colorScheme.tertiary,
+                              Color(0xFF450AF5),
+                              Color(0xFF8E8EE5),
+                              Color(0xFFC4EFD9),
                             ],
                           ),
                           borderRadius: BorderRadius.circular(4),
@@ -361,6 +364,7 @@ class _LikedScreenState extends State<LikedScreen> {
                       alto: altoEncabezadoPistas(context),
                       builder: (context, _, _) => EncabezadoPistas(
                         margenExterno: MedidasTablaPistas.margenExterno,
+                        mostrarFecha: true,
                         orden: _orden,
                         ascendente: _ascendente,
                         onCambiarOrden: _cambiarOrden,

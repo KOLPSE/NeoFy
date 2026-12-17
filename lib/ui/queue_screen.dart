@@ -9,6 +9,7 @@ import '../core/player_state.dart';
 import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'controles_neofy.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -22,6 +23,7 @@ class QueueScreen extends StatefulWidget {
     this.home,
     this.playlists = const [],
     this.contextoTitulo,
+    this.onAbrirContexto,
     this.onAbrirArtista,
     this.onAbrirAlbumDePista,
   });
@@ -33,6 +35,7 @@ class QueueScreen extends StatefulWidget {
   final HomeStore? home;
   final List<Playlist> playlists;
   final String? contextoTitulo;
+  final VoidCallback? onAbrirContexto;
   final void Function(Artist)? onAbrirArtista;
   final void Function(Track)? onAbrirAlbumDePista;
 
@@ -219,17 +222,90 @@ class _QueueScreenState extends State<QueueScreen> {
     },
   );
 
-  Widget _cabeceraSeccionCola(ThemeData theme, String texto) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-    child: T(
-      texto,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: theme.textTheme.labelSmall?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
+  void _borrarColaManual() {
+    final urisManuales = Set<String>.from(widget.player.colaManual);
+    widget.player.limpiarColaManual();
+    setState(() {
+      _queue = _queue
+          .where((t) => !urisManuales.contains(t.uri))
+          .toList(growable: false);
+    });
+  }
+
+  Widget _cabeceraSeccionCola(
+    ThemeData theme,
+    String texto, {
+    bool mostrarBorrarCola = false,
+    String? nombreContextoEnlace,
+    VoidCallback? onAbrirOrigen,
+  }) {
+    final estiloTitulo = theme.textTheme.titleMedium?.copyWith(
+      fontSize: 16,
+      fontWeight: FontWeight.w700,
+      color: theme.colorScheme.onSurface,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: nombreContextoEnlace != null && onAbrirOrigen != null
+                ? InkWell(
+                    key: const ValueKey('enlace-origen-cola'),
+                    onTap: onAbrirOrigen,
+                    borderRadius: BorderRadius.circular(4),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: textoFijoVisible(context, 'Siguiente de: '),
+                          ),
+                          TextSpan(
+                            text: nombreContextoEnlace,
+                            style: TextStyle(
+                              decoration: TextDecoration.underline,
+                              decorationColor: theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.55),
+                            ),
+                          ),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: estiloTitulo,
+                    ),
+                  )
+                : T(
+                    texto,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: estiloTitulo,
+                  ),
+          ),
+          if (mostrarBorrarCola) ...[
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: const ValueKey('boton-borrar-cola'),
+              onPressed: _borrarColaManual,
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                side: BorderSide(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.30),
+                ),
+                shape: const StadiumBorder(),
+                textStyle: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              child: const T('Borrar cola'),
+            ),
+          ],
+        ],
       ),
-    ),
-  );
+    );
+  }
 
   Widget _listaColaExperimental(ThemeData theme) {
     final pendientesManual = List<String>.from(widget.player.colaManual);
@@ -246,22 +322,36 @@ class _QueueScreenState extends State<QueueScreen> {
     }
 
     final tituloContexto = widget.contextoTitulo?.trim();
-    final etiquetaSiguiente =
-        (tituloContexto != null &&
-            tituloContexto.isNotEmpty &&
-            tituloContexto != 'Reproduciendo')
-        ? 'Siguiente de: $tituloContexto'
-        : 'A continuación';
+    final tieneContexto = tituloContexto != null &&
+        tituloContexto.isNotEmpty &&
+        tituloContexto != 'Reproduciendo';
+    final current = widget.player.state.track;
+    final onAbrirOrigen = widget.onAbrirContexto ??
+        (current != null &&
+                current.album.isNotEmpty &&
+                widget.onAbrirAlbumDePista != null
+            ? () => widget.onAbrirAlbumDePista!(current)
+            : null);
 
     final entradas = <_EntradaCola>[];
     if (manuales.isNotEmpty) {
-      entradas.add(const _EntradaHeaderCola('Siguiente en la cola'));
+      entradas.add(
+        const _EntradaHeaderCola(
+          'Siguiente en la cola',
+          mostrarBorrarCola: true,
+        ),
+      );
       for (var i = 0; i < manuales.length; i++) {
         entradas.add(_EntradaPistaCola(manuales[i], i + 1));
       }
     }
     if (contexto.isNotEmpty) {
-      entradas.add(_EntradaHeaderCola(etiquetaSiguiente));
+      entradas.add(
+        _EntradaHeaderCola(
+          tieneContexto ? 'Siguiente de: $tituloContexto' : 'A continuación',
+          nombreContextoEnlace: tieneContexto ? tituloContexto : null,
+        ),
+      );
       for (var i = 0; i < contexto.length; i++) {
         entradas.add(_EntradaPistaCola(contexto[i], manuales.length + i + 1));
       }
@@ -271,7 +361,18 @@ class _QueueScreenState extends State<QueueScreen> {
       addAutomaticKeepAlives: false,
       itemCount: entradas.length,
       itemBuilder: (context, i) => switch (entradas[i]) {
-        _EntradaHeaderCola(:final texto) => _cabeceraSeccionCola(theme, texto),
+        _EntradaHeaderCola(
+          :final texto,
+          :final mostrarBorrarCola,
+          :final nombreContextoEnlace,
+        ) =>
+          _cabeceraSeccionCola(
+            theme,
+            texto,
+            mostrarBorrarCola: mostrarBorrarCola,
+            nombreContextoEnlace: nombreContextoEnlace,
+            onAbrirOrigen: onAbrirOrigen,
+          ),
         _EntradaPistaCola(:final track, :final numero) => TrackTile(
           track: track,
           likes: track.isEpisode ? null : widget.likes,
@@ -292,19 +393,31 @@ class _QueueScreenState extends State<QueueScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+          padding: experimental
+              ? const EdgeInsets.fromLTRB(16, 14, 12, 6)
+              : const EdgeInsets.fromLTRB(20, 20, 20, 12),
           child: Row(
             children: [
-              T('Cola', style: theme.textTheme.headlineSmall),
+              T(
+                'Cola',
+                style: experimental
+                    ? theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      )
+                    : theme.textTheme.headlineSmall,
+              ),
               const Spacer(),
               IconButton(
                 tooltip: 'Actualizar',
+                iconSize: experimental ? 18 : null,
                 icon: const Icon(Icons.refresh),
                 onPressed: widget.player.puedeReproducir ? _load : null,
               ),
               if (widget.onClose != null)
                 IconButton(
                   tooltip: 'Cerrar cola',
+                  iconSize: experimental ? 18 : null,
                   onPressed: widget.onClose,
                   icon: const Icon(Icons.close),
                 ),
@@ -312,28 +425,38 @@ class _QueueScreenState extends State<QueueScreen> {
           ),
         ),
         if (widget.home != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: SegmentadoNeoFy<bool>(
-              seleccion: _verRecientes,
-              onChanged: (recientes) {
-                setState(() => _verRecientes = recientes);
-                if (_verRecientes) unawaited(widget.home!.cargar());
-              },
-              segmentos: const [
-                SegmentoNeoFy(valor: false, etiqueta: 'A continuación'),
-                SegmentoNeoFy(valor: true, etiqueta: 'Recientes'),
-              ],
-            ),
-          ),
+          experimental
+              ? _pestanasColaExperimental(theme)
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: SegmentadoNeoFy<bool>(
+                    seleccion: _verRecientes,
+                    onChanged: (recientes) {
+                      setState(() => _verRecientes = recientes);
+                      if (_verRecientes) unawaited(widget.home!.cargar());
+                    },
+                    segmentos: const [
+                      SegmentoNeoFy(valor: false, etiqueta: 'A continuación'),
+                      SegmentoNeoFy(valor: true, etiqueta: 'Recientes'),
+                    ],
+                  ),
+                ),
         if (!_verRecientes && current != null) ...[
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: experimental
+                ? const EdgeInsets.fromLTRB(16, 8, 16, 4)
+                : const EdgeInsets.symmetric(horizontal: 20),
             child: T(
-              'SONANDO AHORA',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              experimental ? 'Sonando ahora' : 'SONANDO AHORA',
+              style: experimental
+                  ? theme.textTheme.titleMedium?.copyWith(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.onSurface,
+                    )
+                  : theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
             ),
           ),
           TrackTile(
@@ -401,6 +524,67 @@ class _QueueScreenState extends State<QueueScreen> {
       ],
     );
   }
+
+  /// Pestañas de texto subrayadas al estilo Spotify («Cola» y
+  /// «Reproducidas recientemente»), sin selector segmentado.
+  Widget _pestanasColaExperimental(ThemeData theme) {
+    final colores = theme.colorScheme;
+    Widget pestana(String etiqueta, bool esRecientes) {
+      final activa = _verRecientes == esRecientes;
+      return InkWell(
+        onTap: () {
+          if (_verRecientes == esRecientes) return;
+          setState(() => _verRecientes = esRecientes);
+          if (esRecientes) unawaited(widget.home!.cargar());
+        },
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: activa ? colores.primary : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          child: T(
+            etiqueta,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: activa ? colores.onSurface : colores.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: colores.onSurface.withValues(alpha: 0.10),
+            ),
+          ),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              pestana('Cola', false),
+              const SizedBox(width: 18),
+              pestana('Reproducidas recientemente', true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 sealed class _EntradaCola {
@@ -408,8 +592,14 @@ sealed class _EntradaCola {
 }
 
 class _EntradaHeaderCola extends _EntradaCola {
-  const _EntradaHeaderCola(this.texto);
+  const _EntradaHeaderCola(
+    this.texto, {
+    this.mostrarBorrarCola = false,
+    this.nombreContextoEnlace,
+  });
   final String texto;
+  final bool mostrarBorrarCola;
+  final String? nombreContextoEnlace;
 }
 
 class _EntradaPistaCola extends _EntradaCola {

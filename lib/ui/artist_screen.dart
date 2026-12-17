@@ -13,6 +13,9 @@ import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'cabecera_coleccion.dart';
+import 'desplegable_en_sitio.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'home_screen.dart';
 import 'menu_contextual.dart';
 import 'movimiento.dart';
@@ -69,6 +72,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
   bool _tracksExpandidoCache = false;
   List<Track> _popularesCache = const [];
   bool _verMasPopulares = false;
+  bool _verMasBio = false;
   String _filtroDiscografia = 'populares';
 
   @override
@@ -461,6 +465,12 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     ),
                   ),
                 ),
+              if (experimental && (_artista.biografia?.trim().isNotEmpty ?? false)) ...[
+                _titulo('Acerca de'),
+                SliverToBoxAdapter(
+                  child: _seccionAcercaDeExperimental(context),
+                ),
+              ],
               const SliverToBoxAdapter(child: SizedBox(height: 28)),
             ],
           ],
@@ -549,9 +559,8 @@ class _ArtistScreenState extends State<ArtistScreen> {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
     final art = _artista.artGrande ?? _artista.art ?? widget.artist.art;
-    final generos = _artista.genres.take(3).join(' · ');
-    final bio = _artista.biografia?.trim();
-    final altoHero = anchoMax >= 700 ? 250.0 : 210.0;
+    final altoHero = anchoMax >= 700 ? 340.0 : 240.0;
+    final compacto = anchoMax < 700;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -576,7 +585,11 @@ class _ArtistScreenState extends State<ArtistScreen> {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Color.lerp(colores.surfaceContainerHigh, colores.primary, 0.25)!,
+                        Color.lerp(
+                          colores.surfaceContainerHigh,
+                          colores.primary,
+                          0.25,
+                        )!,
                         colores.surface,
                       ],
                     ),
@@ -599,68 +612,40 @@ class _ArtistScreenState extends State<ArtistScreen> {
               Positioned(
                 left: kPaddingPerfil,
                 right: kPaddingPerfil,
-                bottom: 16,
+                bottom: 20,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    T(
-                      'Artista',
-                      style: tema.textTheme.labelMedium?.copyWith(
-                        color: colores.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    TituloAjustableColeccion(
+                      texto: _artista.name,
+                      color: colores.onSurface,
+                      tamanos: compacto
+                          ? TituloAjustableColeccion.tamanosCompactos
+                          : TituloAjustableColeccion.tamanosAnchos,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _artista.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: (anchoMax >= 700
-                              ? tema.textTheme.displaySmall
-                              : tema.textTheme.headlineLarge)
-                          ?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.8,
-                      ),
-                    ),
-                    if (_cifrasArtista.isNotEmpty || generos.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Row(
+                    if (_cifrasArtista.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
                         children: [
                           for (var i = 0; i < _cifrasArtista.length; i++) ...[
                             if (i > 0)
                               Text(
-                                ' · ',
-                                style: tema.textTheme.bodyMedium?.copyWith(
-                                  color: colores.onSurfaceVariant,
+                                '·',
+                                style: tema.textTheme.bodyLarge?.copyWith(
+                                  fontSize: 15,
+                                  color: colores.onSurface.withValues(alpha: 0.85),
                                 ),
                               ),
                             T(
                               _cifrasArtista[i],
-                              style: tema.textTheme.bodyMedium?.copyWith(
-                                color: colores.onSurfaceVariant,
+                              style: tema.textTheme.bodyLarge?.copyWith(
+                                fontSize: 15,
+                                color: colores.onSurface.withValues(alpha: 0.9),
                               ),
                             ),
                           ],
-                          if (_cifrasArtista.isNotEmpty && generos.isNotEmpty)
-                            Text(
-                              ' · ',
-                              style: tema.textTheme.bodyMedium?.copyWith(
-                                color: colores.onSurfaceVariant,
-                              ),
-                            ),
-                          if (generos.isNotEmpty)
-                            Flexible(
-                              child: Text(
-                                generos,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: tema.textTheme.bodySmall?.copyWith(
-                                  color: colores.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ],
@@ -671,11 +656,16 @@ class _ArtistScreenState extends State<ArtistScreen> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 6, kPaddingPerfil, 10),
+          padding: const EdgeInsets.fromLTRB(
+            kPaddingPerfil,
+            10,
+            kPaddingPerfil,
+            14,
+          ),
           child: Row(
             children: [
               Tooltip(
-                message: 'Reproducir',
+                message: textoFijoVisible(context, 'Reproducir'),
                 child: Material(
                   color: colores.primary,
                   shape: const CircleBorder(),
@@ -684,36 +674,158 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     onTap: _reproducir,
                     customBorder: const CircleBorder(),
                     child: SizedBox.square(
-                      dimension: 48,
+                      dimension: 56,
                       child: Icon(
                         Icons.play_arrow_rounded,
-                        size: 28,
+                        size: 32,
                         color: colores.onPrimary,
                       ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              IconButton(
+              const SizedBox(width: 12),
+              BotonAccionColeccion(
                 tooltip: 'Aleatorio',
+                icono: Icons.shuffle_rounded,
+                tamanoIcono: 28,
                 onPressed: _aleatorio,
-                icon: const Icon(Icons.shuffle_rounded),
               ),
               const SizedBox(width: 8),
               ArtistFavoriteButton(
                 favoritos: widget.favoritos,
                 artista: _artista,
               ),
+              const SizedBox(width: 8),
+              Builder(
+                builder: (btnCtx) => BotonAccionColeccion(
+                  tooltip: 'Más opciones',
+                  icono: Icons.more_horiz_rounded,
+                  tamanoIcono: 28,
+                  onPressed: () {
+                    final box = btnCtx.findRenderObject() as RenderBox?;
+                    if (box == null) return;
+                    final pos = box.localToGlobal(
+                      Offset(0, box.size.height),
+                    );
+                    final opciones = <OpcionEnSitio>[
+                      if (_urisPopulares.isNotEmpty)
+                        OpcionEnSitio(
+                          icono: Icons.queue_music,
+                          texto: 'Añadir a la cola',
+                          onTap: () {
+                            unawaited(() async {
+                              for (final u in _urisPopulares.take(5)) {
+                                await widget.player.addToQueue(u);
+                              }
+                              _toast('Añadida a la cola');
+                            }());
+                          },
+                        ),
+                      ...accionesContextualesDeArtista(
+                        context,
+                        artist: _artista,
+                        seguido: widget.favoritos.esFavorito(_artista.id),
+                        onToggleSeguir: () =>
+                            unawaited(widget.favoritos.toggle(_artista)),
+                      ),
+                    ];
+                    unawaited(mostrarMenuContextual(context, pos, opciones));
+                  },
+                ),
+              ),
             ],
           ),
         ),
-        if (bio != null && bio.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 0, kPaddingPerfil, 8),
-            child: BiografiaTraducida(texto: bio),
-          ),
       ],
+    );
+  }
+
+  Widget _seccionAcercaDeExperimental(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    final art = _artista.artGrande ?? _artista.art ?? widget.artist.art;
+    final bio = _artista.biografia!.trim();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kPaddingPerfil, 0, kPaddingPerfil, 8),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colores.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (art != null) ...[
+                      ClipOval(
+                        child: ArtImage(
+                          url: art,
+                          size: 64,
+                          radius: 0,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _artista.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tema.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_cifrasArtista.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            T(
+                              _cifrasArtista.first,
+                              style: tema.textTheme.bodyMedium?.copyWith(
+                                color: colores.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (_verMasBio)
+                  BiografiaTraducida(texto: bio)
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 68),
+                    child: ClipRect(
+                      child: SingleChildScrollView(
+                        physics: const NeverScrollableScrollPhysics(),
+                        child: BiografiaTraducida(texto: bio),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => setState(() => _verMasBio = !_verMasBio),
+                  child: T(_verMasBio ? 'Mostrar menos' : 'Ver más'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

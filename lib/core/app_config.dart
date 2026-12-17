@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.3.113';
+const String kVersion = '1.7.3.114';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -331,6 +331,34 @@ class AppConfig {
       onError: (Object _, StackTrace _) {},
     );
     return guardado;
+  }
+
+  /// Clave de almacenamiento del desfase de letra por canción y motor
+  /// (`premium` o `free`) para que el ajuste de cada motor no pise al otro.
+  static String claveDesfaseLetra(String uri, {required bool esFallback}) =>
+      '$uri|${esFallback ? 'free' : 'premium'}';
+
+  /// Devuelve el desfase guardado en milisegundos para [uri] y el motor activo.
+  /// En Premium respeta claves antiguas sin sufijo de motor por compatibilidad.
+  int desfaseLetraPara(String uri, {required bool esFallback}) {
+    final clave = claveDesfaseLetra(uri, esFallback: esFallback);
+    final especifico = desfasesLetraMs[clave];
+    if (especifico != null) return especifico;
+    return esFallback ? 0 : (desfasesLetraMs[uri] ?? 0);
+  }
+
+  /// Fija o elimina el desfase guardado en milisegundos para [uri] y el motor.
+  void fijarDesfaseLetra(String uri, int ms, {required bool esFallback}) {
+    final clave = claveDesfaseLetra(uri, esFallback: esFallback);
+    final acotado = ms.clamp(-kLimiteDesfaseLetraMs, kLimiteDesfaseLetraMs);
+    if (acotado == 0) {
+      desfasesLetraMs.remove(clave);
+    } else {
+      desfasesLetraMs[clave] = acotado;
+    }
+    if (!esFallback) {
+      desfasesLetraMs.remove(uri);
+    }
   }
 
   Future<void> _escribirConfig() async {
