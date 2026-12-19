@@ -84,7 +84,10 @@ void main() {
     menusEnElemento.value = false;
     await t.pumpWidget(_app(child: _fila()));
 
-    expect(find.byType(PopupMenuButton<int>), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('disparador-menu-flotante')),
+      findsOneWidget,
+    );
     expect(find.text('Favoritas'), findsOneWidget);
   });
 }

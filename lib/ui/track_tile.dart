@@ -13,6 +13,7 @@ import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
 import 'now_playing_bar.dart' show formatMs;
+import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 
 class TrackActions {
@@ -56,6 +57,32 @@ abstract final class MedidasTablaPistas {
   static const double margenExterno = 24;
   static const double hueco = 16;
   static const double anchoNumero = 24;
+
+  /// Ancho mínimo de la columna «#» en filas compactas (panel de Cola).
+  static const double anchoNumeroCompacto = 20;
+
+  /// Ancho de la columna «#» para una lista de [totalFilas] canciones. Con
+  /// dos cifras basta el ancho de Spotify (24 px); a partir de la canción 100
+  /// se ensancha por cifra para que 2100 no se lea como «21». Cabecera y
+  /// filas llaman a esta misma función con el mismo total, así las columnas
+  /// siguen alineadas.
+  static double anchoNumeroPara(int? totalFilas, {bool compacto = false}) {
+    final base = compacto ? anchoNumeroCompacto : anchoNumero;
+    final cifras = _cifras(totalFilas);
+    if (cifras <= 2) return base;
+    final porCifra = compacto ? 8.5 : 9.5;
+    return math.max(base, (cifras * porCifra + 4).ceilToDouble());
+  }
+
+  /// Igual que [anchoNumeroPara] para la fila clásica (texto de 12 px y
+  /// 28 px de base).
+  static double anchoNumeroClasicoPara(int? totalFilas) {
+    final cifras = _cifras(totalFilas);
+    if (cifras <= 2) return 28;
+    return math.max(28.0, (cifras * 7.5 + 6).ceilToDouble());
+  }
+
+  static int _cifras(int? n) => '${math.max(1, n ?? 1)}'.length;
   static const double anchoPortada = 40;
   static const double anchoCelda = 32;
 
@@ -94,6 +121,7 @@ String formatearFechaAdicion(
   DateTime? ahora,
 }) {
   if (fecha == null) return '';
+  if (!esFechaDeAdicionValida(fecha)) return '';
   final local = fecha.toLocal();
   final ref = (ahora ?? DateTime.now()).toLocal();
   final diaRef = DateTime(ref.year, ref.month, ref.day);
@@ -117,6 +145,7 @@ class TrackTile extends StatefulWidget {
     this.isCurrent = false,
     this.isPlaying = false,
     this.leadingNumber,
+    this.totalFilas,
     this.showArt = true,
     this.contentPadding,
     this.mostrarAlbum = false,
@@ -130,6 +159,11 @@ class TrackTile extends StatefulWidget {
   final bool isCurrent;
   final bool isPlaying;
   final int? leadingNumber;
+
+  /// Número de filas de la lista (o el mayor número que puede salir en «#»).
+  /// Fija el ancho de la columna para todas las filas y la cabecera; si es
+  /// `null` se usa el propio [leadingNumber].
+  final int? totalFilas;
 
   final LikedStore? likes;
 
@@ -284,25 +318,44 @@ class _TrackTileState extends State<TrackTile> {
       }
     }
     if (experimental) {
+      // FittedBox es la red de seguridad: si una fuente de sistema tiene
+      // cifras más anchas que el cálculo, el número encoge en vez de perder
+      // cifras por la derecha.
       return Center(
-        child: Text(
-          '${widget.leadingNumber}',
-          maxLines: 1,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            fontSize: compacto ? 14 : 16,
-            color: isCurrent ? colores.primary : colores.onSurfaceVariant,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            '${widget.leadingNumber}',
+            maxLines: 1,
+            softWrap: false,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontSize: compacto ? 14 : 16,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: isCurrent ? colores.primary : colores.onSurfaceVariant,
+            ),
           ),
         ),
       );
     }
-    return Text(
-      '${widget.leadingNumber}',
-      style: theme.textTheme.bodySmall?.copyWith(
-        color: colores.onSurfaceVariant,
+    return Align(
+      alignment: Alignment.centerRight,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          '${widget.leadingNumber}',
+          maxLines: 1,
+          softWrap: false,
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: colores.onSurfaceVariant,
+          ),
+          textAlign: TextAlign.right,
+        ),
       ),
-      textAlign: TextAlign.right,
     );
   }
+
+  int? get _totalParaAncho => widget.totalFilas ?? widget.leadingNumber;
 
   Widget _construir(BuildContext context, double? anchoAlbum) {
     final theme = Theme.of(context);
@@ -365,7 +418,9 @@ class _TrackTileState extends State<TrackTile> {
             children: [
               if (widget.leadingNumber != null)
                 SizedBox(
-                  width: 28,
+                  width: MedidasTablaPistas.anchoNumeroClasicoPara(
+                    _totalParaAncho,
+                  ),
                   child: _numeroOIndicador(theme, experimental),
                 ),
               const SizedBox(width: 8),
@@ -602,7 +657,10 @@ class _TrackTileState extends State<TrackTile> {
                   children: [
                     if (widget.leadingNumber != null) ...[
                       SizedBox(
-                        width: compacto ? 20 : MedidasTablaPistas.anchoNumero,
+                        width: MedidasTablaPistas.anchoNumeroPara(
+                          _totalParaAncho,
+                          compacto: compacto,
+                        ),
                         child: _numeroOIndicador(
                           theme,
                           true,
@@ -698,12 +756,27 @@ class _TrackTileState extends State<TrackTile> {
                           ),
                           child: Align(
                             alignment: AlignmentDirectional.centerStart,
-                            child: Text(
-                              formatearFechaAdicion(context, track.addedAt),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: estiloGris,
-                            ),
+                            child: track.addedAt == null
+                                ? Tooltip(
+                                    message: textoFijoVisible(
+                                      context,
+                                      'Spotify no indica cuándo se añadió',
+                                    ),
+                                    child: Text(
+                                      '—',
+                                      key: const ValueKey('fecha-desconocida'),
+                                      style: estiloGris,
+                                    ),
+                                  )
+                                : Text(
+                                    formatearFechaAdicion(
+                                      context,
+                                      track.addedAt,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: estiloGris,
+                                  ),
                           ),
                         ),
                       ),
@@ -980,73 +1053,83 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
     final estiloCampo = Theme.of(context).textTheme.bodyMedium?.copyWith(
       fontSize: 14,
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        MedidasTablaPistas.margenExterno,
-        4,
-        MedidasTablaPistas.margenExterno,
-        8,
-      ),
-      child: Row(
-        children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 260),
-            child: SizedBox(
-              height: 32,
-              child: TextField(
-                controller: controlador,
-                onChanged: onCambiarConsulta,
-                style: estiloCampo,
-                decoration: InputDecoration(
-                  hintText: textoFijoVisible(context, 'Buscar en esta lista'),
-                  hintStyle: estiloCampo?.copyWith(
-                    color: colores.onSurfaceVariant,
-                  ),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 6),
-                  prefixIcon: const Icon(Icons.search, size: 18),
-                  suffixIcon: controlador.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: textoFijoVisible(context, 'Borrar filtro'),
-                          iconSize: 16,
-                          padding: EdgeInsets.zero,
-                          onPressed: () {
-                            controlador.clear();
-                            onCambiarConsulta('');
-                          },
-                          icon: const Icon(Icons.close),
-                        ),
-                  filled: true,
-                  fillColor: colores.onSurface.withValues(alpha: 0.10),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(4),
-                    borderSide: BorderSide.none,
+    // En Experimental el panel es #121212 pero la barra de acciones y la
+    // cabecera de columnas pintan `surface` (#000000): sin fondo propio esta
+    // franja quedaba gris entre dos bandas negras.
+    final fondo = EstiloNeoFy.de(context).esExperimental
+        ? colores.surface
+        : Colors.transparent;
+    return ColoredBox(
+      key: const ValueKey('fondo-barra-filtro-pistas'),
+      color: fondo,
+        child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          MedidasTablaPistas.margenExterno,
+          4,
+          MedidasTablaPistas.margenExterno,
+          8,
+        ),
+        child: Row(
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: SizedBox(
+                height: 32,
+                child: TextField(
+                  controller: controlador,
+                  onChanged: onCambiarConsulta,
+                  style: estiloCampo,
+                  decoration: InputDecoration(
+                    hintText: textoFijoVisible(context, 'Buscar en esta lista'),
+                    hintStyle: estiloCampo?.copyWith(
+                      color: colores.onSurfaceVariant,
+                    ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: controlador.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: textoFijoVisible(context, 'Borrar filtro'),
+                            iconSize: 16,
+                            padding: EdgeInsets.zero,
+                            onPressed: () {
+                              controlador.clear();
+                              onCambiarConsulta('');
+                            },
+                            icon: const Icon(Icons.close),
+                          ),
+                    filled: true,
+                    fillColor: colores.onSurface.withValues(alpha: 0.10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(4),
+                      borderSide: BorderSide.none,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 12),
-          if (consulta.isNotEmpty)
-            T(
-              '$visibles de $total canciones',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colores.onSurfaceVariant,
+            const SizedBox(width: 12),
+            if (consulta.isNotEmpty)
+              T(
+                '$visibles de $total canciones',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colores.onSurfaceVariant,
+                ),
               ),
-            ),
-          const Spacer(),
-          if (orden != OrdenPistas.defecto)
-            TextButton.icon(
-              onPressed: onRestablecerOrden,
-              icon: const Icon(Icons.restart_alt, size: 16),
-              label: const T('Restablecer orden'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                foregroundColor: colores.primary,
+            const Spacer(),
+            if (orden != OrdenPistas.defecto)
+              TextButton.icon(
+                onPressed: onRestablecerOrden,
+                icon: const Icon(Icons.restart_alt, size: 16),
+                label: const T('Restablecer orden'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: colores.primary,
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1061,7 +1144,12 @@ class EncabezadoPistas extends StatelessWidget {
     this.margenExterno = 0,
     this.mostrarAlbum = true,
     this.mostrarFecha = false,
+    this.totalFilas,
   });
+
+  /// Mismo total que reciben las filas ([TrackTile.totalFilas]) para que la
+  /// columna «#» mida lo mismo en cabecera y filas.
+  final int? totalFilas;
 
   /// Tema Experimental: mismo margen exterior que las filas ([TrackTile]).
   final double margenExterno;
@@ -1187,7 +1275,10 @@ class EncabezadoPistas extends StatelessWidget {
                 child: Row(
                   children: [
                     SizedBox(
-                      width: MedidasTablaPistas.anchoNumero,
+                      width: MedidasTablaPistas.anchoNumeroPara(
+                        totalFilas,
+                        compacto: compacto,
+                      ),
                       child: Center(
                         child: _celdaOrdenable(
                           context,
@@ -1293,7 +1384,8 @@ class EncabezadoPistas extends StatelessWidget {
             child: Row(
               children: [
                 SizedBox(
-                  width: 34,
+                  width: MedidasTablaPistas.anchoNumeroClasicoPara(totalFilas) +
+                      6,
                   child: _celdaOrdenable(
                     context,
                     etiqueta: '#',
@@ -1339,87 +1431,14 @@ class EncabezadoPistas extends StatelessWidget {
   }
 }
 
-Future<Playlist?> pickPlaylist(BuildContext context, List<Playlist> playlists) {
-  final experimental = EstiloNeoFy.de(context).esExperimental;
-  return showDialogTraducido<Playlist>(
-    context: context,
-    builder: (context) {
-      var filtro = '';
-      return StatefulBuilder(
-        builder: (context, setState) {
-          final q = filtro.trim().toLowerCase();
-          final filtradas = q.isEmpty
-              ? playlists
-              : playlists
-                    .where(
-                      (pl) =>
-                          pl.name.toLowerCase().contains(q) ||
-                          pl.owner.toLowerCase().contains(q),
-                    )
-                    .toList(growable: false);
-          return AlertDialog(
-            title: const T('Añadir a una playlist'),
-            content: SizedBox(
-              width: 360,
-              height: 400,
-              child: Column(
-                children: [
-                  if (experimental && playlists.isNotEmpty) ...[
-                    TextField(
-                      key: const ValueKey('buscar-playlist-picker'),
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        hintText: textoFijoVisible(
-                          context,
-                          'Buscar una playlist',
-                        ),
-                        prefixIcon: const Icon(Icons.search, size: 18),
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      onChanged: (v) => setState(() => filtro = v),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  Expanded(
-                    child: playlists.isEmpty
-                        ? const Center(child: T('No hay playlists cargadas.'))
-                        : filtradas.isEmpty
-                        ? const Center(child: T('Sin resultados.'))
-                        : ListView.builder(
-                            itemCount: filtradas.length,
-                            itemBuilder: (context, i) {
-                              final pl = filtradas[i];
-                              return ListTile(
-                                dense: true,
-                                leading: ArtImage(url: pl.art, size: 32),
-                                title: Text(
-                                  pl.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onTap: () => Navigator.of(context).pop(pl),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const T('Cancelar'),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  );
-}
+/// Selector de playlist: el panel propio con filtro, portadas y teclado
+/// ([elegirPlaylistNeoFy]). Con [ancla] se abre pegado al control que lo
+/// pidió.
+Future<Playlist?> pickPlaylist(
+  BuildContext context,
+  List<Playlist> playlists, {
+  Rect? ancla,
+}) => elegirPlaylistNeoFy(context, playlists, ancla: ancla);
 
 class PlaylistSearchTile extends StatelessWidget {
   const PlaylistSearchTile({

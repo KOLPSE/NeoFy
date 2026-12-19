@@ -212,6 +212,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
       mostrarPortada: false,
       margenExterno: experimental ? MedidasTablaPistas.margenExterno : 0,
       leadingNumber: i + 1,
+      totalFilas: _tracks.length,
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
       actions: TrackActions(
@@ -343,9 +344,10 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
                   alto: altoEncabezadoPistas(context),
-                  builder: (context, _, _) => const EncabezadoPistas(
+                  builder: (context, _, _) => EncabezadoPistas(
                     margenExterno: MedidasTablaPistas.margenExterno,
                     mostrarAlbum: false,
+                    totalFilas: _tracks.length,
                   ),
                 ),
               ),

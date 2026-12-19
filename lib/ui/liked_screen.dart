@@ -178,6 +178,18 @@ class _LikedScreenState extends State<LikedScreen> {
         : 'Cargando… ${likes.biblioteca.length} de $total';
   }
 
+  /// Oculta la columna «Fecha de adición» si ninguna canción la trae.
+  bool _hayFechas(LikedStore likes) =>
+      likes.biblioteca.any((t) => t.addedAt != null);
+
+  /// Mayor número de la columna «#»; usa el total anunciado mientras carga
+  /// para que el ancho no salte al pasar de 99 a 100 canciones.
+  int _totalFilas(LikedStore likes) {
+    final anunciado = likes.totalBiblioteca ?? 0;
+    final leidas = likes.biblioteca.length;
+    return anunciado > leidas ? anunciado : leidas;
+  }
+
   Widget _construirTile(
     int i,
     LikedStore likes,
@@ -231,8 +243,10 @@ class _LikedScreenState extends State<LikedScreen> {
         track: t,
         likes: likes,
         leadingNumber: i + 1,
+        totalFilas: _totalFilas(likes),
         mostrarAlbum: mostrarAlbum,
-        mostrarFecha: EstiloNeoFy.de(context).esExperimental,
+        mostrarFecha: EstiloNeoFy.de(context).esExperimental &&
+            _hayFechas(likes),
         margenExterno: EstiloNeoFy.de(context).esExperimental
             ? MedidasTablaPistas.margenExterno
             : 0,
@@ -364,7 +378,8 @@ class _LikedScreenState extends State<LikedScreen> {
                       alto: altoEncabezadoPistas(context),
                       builder: (context, _, _) => EncabezadoPistas(
                         margenExterno: MedidasTablaPistas.margenExterno,
-                        mostrarFecha: true,
+                        mostrarFecha: _hayFechas(likes),
+                        totalFilas: _totalFilas(likes),
                         orden: _orden,
                         ascendente: _ascendente,
                         onCambiarOrden: _cambiarOrden,
@@ -440,7 +455,7 @@ class _LikedScreenState extends State<LikedScreen> {
                   ),
                 ],
               ),
-              const EncabezadoPistas(),
+              EncabezadoPistas(totalFilas: _totalFilas(likes)),
             ] else
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),

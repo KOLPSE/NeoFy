@@ -162,10 +162,24 @@ enum ModoTransicion {
   };
 }
 
+/// Tamaños de la caché de audio de Premium que se ofrecen en Ajustes (MB).
+/// librespot guarda ahí lo que suena y lo reutiliza sin volver a descargarlo.
+const List<int> kOpcionesCacheAudioMb = [512, 1024, 2048, 5120, 10240];
+const int kCacheAudioPorDefectoMb = 1024;
+
+/// Devuelve [valor] si es uno de los tamaños ofrecidos; si no, el de serie.
+int cacheAudioValida(Object? valor) =>
+    valor is int && kOpcionesCacheAudioMb.contains(valor)
+    ? valor
+    : kCacheAudioPorDefectoMb;
+
 class AppConfig {
   String clientId;
   int initialVolume;
   int bitrate;
+
+  /// Límite de la caché de audio de librespot en MB.
+  int cacheAudioMb;
 
   bool performanceMode;
 
@@ -219,6 +233,7 @@ class AppConfig {
     this.clientId = kDefaultClientId,
     this.initialVolume = 60,
     this.bitrate = 320,
+    this.cacheAudioMb = kCacheAudioPorDefectoMb,
     this.performanceMode = false,
     this.discordRpcEnabled = false,
     this.discordClientId = kDiscordClientId,
@@ -264,6 +279,7 @@ class AppConfig {
         clientId: (map['clientId'] as String?) ?? kDefaultClientId,
         initialVolume: (map['initialVolume'] as int?) ?? 60,
         bitrate: (map['bitrate'] as int?) ?? 320,
+        cacheAudioMb: cacheAudioValida(map['cacheAudioMb']),
         performanceMode: (map['performanceMode'] as bool?) ?? false,
         discordRpcEnabled: (map['discordRpcEnabled'] as bool?) ?? false,
         discordClientId:
@@ -367,6 +383,7 @@ class AppConfig {
         'clientId': clientId,
         'initialVolume': initialVolume,
         'bitrate': bitrate,
+        'cacheAudioMb': cacheAudioMb,
         'performanceMode': performanceMode,
         'discordRpcEnabled': discordRpcEnabled,
         'discordClientId': discordClientId,

@@ -28,6 +28,9 @@ struct ListaCacheada {
     nombre: String,
     total: usize,
     pistas: Vec<SpotifyUri>,
+    /// Fecha de adición de cada pista (ms desde epoch, en el mismo orden que
+    /// `pistas`); 0 cuando Spotify no la envía.
+    fechas: Vec<i64>,
 }
 
 struct CacheAcotada<V> {
@@ -208,25 +211,32 @@ async fn playlist(
     let offset = pag.offset.unwrap_or(0);
     let limit = pag.limit.unwrap_or(50).clamp(1, 100);
 
-    let pagina: Vec<SpotifyUri> = lista
+    let pagina: Vec<(SpotifyUri, i64)> = lista
         .pistas
         .iter()
+        .zip(lista.fechas.iter().copied().chain(std::iter::repeat(0)))
         .skip(offset)
         .take(limit)
-        .cloned()
+        .map(|(uri, fecha)| (uri.clone(), fecha))
         .collect();
 
     let mut tareas = tokio::task::JoinSet::new();
-    for (i, uri) in pagina.into_iter().enumerate() {
+    for (i, (uri, fecha)) in pagina.into_iter().enumerate() {
         let s = estado.session.clone();
-        tareas.spawn(async move { (i, Track::get(&s, &uri).await) });
+        tareas.spawn(async move { (i, fecha, Track::get(&s, &uri).await) });
     }
 
     let mut recogidas: Vec<(usize, Value)> = Vec::new();
     while let Some(res) = tareas.join_next().await {
 
-        if let Ok((i, Ok(t))) = res {
-            recogidas.push((i, track_a_json(&t)));
+        if let Ok((i, fecha, Ok(t))) = res {
+            let mut v = track_a_json(&t);
+            // Misma clave que la Web API (`added_at`) para que el cliente la
+            // lea sin parseo especial; sin fecha se omite y la columna pone «—».
+            if let Some(iso) = fecha_hora_iso_ms(fecha) {
+                v["added_at"] = Value::String(iso);
+            }
+            recogidas.push((i, v));
         }
     }
 
@@ -258,6 +268,12 @@ async fn obtener_lista(estado: &Estado, id: &str) -> Result<Arc<ListaCacheada>, 
 
     let total_declarado = pl.length.max(0) as usize;
     let mut pistas: Vec<SpotifyUri> = pl.contents.items.iter().map(|item| item.id.clone()).collect();
+    let mut fechas: Vec<i64> = pl
+        .contents
+        .items
+        .iter()
+        .map(|item| item.attributes.timestamp.as_timestamp_ms())
+        .collect();
 
     let batch_size = 100;
     while pl.contents.is_truncated || pistas.len() < total_declarado {
@@ -305,6 +321,7 @@ async fn obtener_lista(estado: &Estado, id: &str) -> Result<Arc<ListaCacheada>, 
         for item in contents.items.iter() {
             if let Ok(t_uri) = SpotifyUri::from_uri(item.uri()) {
                 pistas.push(t_uri);
+                fechas.push(item.attributes.get_or_default().timestamp());
                 anadidas += 1;
             }
         }
@@ -322,6 +339,7 @@ async fn obtener_lista(estado: &Estado, id: &str) -> Result<Arc<ListaCacheada>, 
         nombre: pl.name().to_string(),
         total: total_declarado.max(pistas.len()),
         pistas,
+        fechas,
     });
     estado.listas.lock().await.insert(id.to_string(), lista.clone());
     Ok(lista)
@@ -574,6 +592,26 @@ fn tipo_de_album(a: &Album) -> String {
 
 fn fecha_iso(d: &librespot_core::date::Date) -> String {
     format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+}
+
+/// Fecha y hora UTC en ISO 8601 a partir de milisegundos desde epoch. `None`
+/// para 0, negativos o valores imposibles: Spotify deja el campo a cero en
+/// listas generadas y en pistas añadidas antes de que guardara la fecha.
+fn fecha_hora_iso_ms(ms: i64) -> Option<String> {
+    if ms <= 0 {
+        return None;
+    }
+    let d = librespot_core::date::Date::from_timestamp_ms(ms).ok()?;
+    let utc = d.as_utc();
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second()
+    ))
 }
 
 fn imagenes_de(imgs: &Images) -> Vec<Value> {
@@ -1146,6 +1184,16 @@ mod tests {
         assert_eq!(conciertos[0]["city"], json!("Barcelona"));
         assert_eq!(conciertos[0]["venue"], json!("Palau Sant Jordi"));
         assert_eq!(conciertos[0]["date_iso"], json!("2027-03-19T21:00:00Z"));
+    }
+
+    #[test]
+    fn fecha_hora_iso_ms_descarta_ceros_y_formatea_utc() {
+        assert_eq!(fecha_hora_iso_ms(0), None);
+        assert_eq!(fecha_hora_iso_ms(-5), None);
+        assert_eq!(
+            fecha_hora_iso_ms(1_700_000_000_000).as_deref(),
+            Some("2023-11-14T22:13:20Z")
+        );
     }
 
     #[test]

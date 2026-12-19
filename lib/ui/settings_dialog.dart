@@ -1,13 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../core/app_config.dart';
+import '../core/diagnostico_audio.dart';
+import '../core/librespot.dart';
 import '../core/resource_monitor.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import '../core/updater.dart';
 import 'controles_neofy.dart';
+import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 
 Future<void> mostrarAjustes(
@@ -19,9 +24,12 @@ Future<void> mostrarAjustes(
   List<Widget> apariencia = const [],
   List<Widget> audio = const [],
 }) {
-  return showDialogTraducido<void>(
+  return mostrarPanelNeoFy<void>(
     context: context,
-    builder: (context) => PanelAjustes(
+    key: const ValueKey('panel-ajustes'),
+    titulo: 'Ajustes',
+    ancho: 428,
+    contenido: (ctx) => PanelAjustes(
       monitor: monitor,
       settings: settings,
       updater: updater,
@@ -29,6 +37,12 @@ Future<void> mostrarAjustes(
       apariencia: apariencia,
       audio: audio,
     ),
+    acciones: (ctx) => [
+      TextButton(
+        onPressed: () => Navigator.of(ctx).pop(),
+        child: T('Cerrar'),
+      ),
+    ],
   );
 }
 
@@ -178,18 +192,11 @@ class PanelAjustes extends StatelessWidget {
         ),
       );
     }
-    return AlertDialog(
-      title: const T('Ajustes'),
-      content: SizedBox(
-        width: 380,
-        child: SingleChildScrollView(child: controles),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: T('Cerrar'),
-        ),
-      ],
+    // Dentro del panel propio ([mostrarAjustes]): título y «Cerrar» los
+    // pinta el panel.
+    return SizedBox(
+      width: 380,
+      child: SingleChildScrollView(child: controles),
     );
   }
 
@@ -360,6 +367,255 @@ class _ReiniciarAudioState extends State<ReiniciarAudioDeNeoFy> {
           child: T('Reiniciar'),
         ),
       ],
+    );
+  }
+}
+
+/// Copia al portapapeles el estado del motor de audio, el equipo y las
+/// últimas líneas del log para poder diagnosticar cortes o silencios en
+/// Premium sin pedir al usuario que busque ficheros.
+class DiagnosticoDeAudio extends StatefulWidget {
+  const DiagnosticoDeAudio({
+    super.key,
+    required this.settings,
+    required this.librespot,
+    this.errorReproductor,
+  });
+
+  final Settings settings;
+  final LibrespotManager librespot;
+  final String? errorReproductor;
+
+  @override
+  State<DiagnosticoDeAudio> createState() => _DiagnosticoDeAudioState();
+}
+
+class _DiagnosticoDeAudioState extends State<DiagnosticoDeAudio> {
+  bool _copiando = false;
+
+  Future<void> _copiar() async {
+    setState(() => _copiando = true);
+    try {
+      final datos = DatosDiagnosticoAudio(
+        sistema: '${Platform.operatingSystem} '
+            '${Platform.operatingSystemVersion}',
+        nucleos: Platform.numberOfProcessors,
+        bitrate: widget.settings.bitrate,
+        modoRendimiento: widget.settings.performanceMode,
+        estadoLibrespot: widget.librespot.status,
+        log: widget.librespot.logTail.reversed.take(60).toList().reversed
+            .toList(),
+        mmcss: await estadoMmcss(),
+        errorReproductor: widget.errorReproductor,
+      );
+      await Clipboard.setData(
+        ClipboardData(text: textoDiagnosticoAudio(datos)),
+      );
+      if (!mounted) return;
+      final aviso = await traducirTexto(
+        context,
+        'Diagnóstico copiado. Pégalo en tu mensaje de soporte.',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(aviso), duration: const Duration(seconds: 3)),
+      );
+    } finally {
+      if (mounted) setState(() => _copiando = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              T('Diagnóstico de audio', style: theme.textTheme.bodyMedium),
+              const SizedBox(height: 2),
+              T(
+                'Si suena lento o se queda en silencio, copia este informe '
+                'y envíalo a soporte.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        OutlinedButton(
+          key: const ValueKey('copiar-diagnostico-audio'),
+          onPressed: _copiando ? null : () => unawaited(_copiar()),
+          child: T('Copiar'),
+        ),
+      ],
+    );
+  }
+}
+
+/// «1,4 GB», «850 MB». Son datos, no texto de interfaz: no se traducen.
+String formatearTamanoCache(int bytes) {
+  const mb = 1024 * 1024;
+  if (bytes < 1024 * mb) return '${(bytes / mb).round()} MB';
+  final gb = bytes / (1024 * mb);
+  final texto = gb >= 10 ? gb.round().toString() : gb.toStringAsFixed(1);
+  return '${texto.replaceAll('.', ',')} GB';
+}
+
+String etiquetaLimiteCache(int mb) =>
+    mb >= 1024 && mb % 1024 == 0 ? '${mb ~/ 1024} GB' : '$mb MB';
+
+/// Tamaño de la caché de audio de Premium y botón para vaciarla. Es la
+/// alternativa posible a descargar playlists: lo que ya sonó se guarda en el
+/// equipo y vuelve a sonar al instante y sin gastar datos.
+class CacheDeAudio extends StatefulWidget {
+  const CacheDeAudio({
+    super.key,
+    required this.settings,
+    required this.onReiniciar,
+    this.onVaciar,
+    this.medir,
+  });
+
+  final Settings settings;
+
+  /// Reabre librespot para que aplique el nuevo límite.
+  final Future<void> Function() onReiniciar;
+
+  /// Borra la caché. Null oculta el botón.
+  final Future<void> Function()? onVaciar;
+
+  /// Bytes ocupados ahora. Por defecto mide la carpeta de librespot.
+  final Future<int> Function()? medir;
+
+  @override
+  State<CacheDeAudio> createState() => _CacheDeAudioState();
+}
+
+class _CacheDeAudioState extends State<CacheDeAudio> {
+  int? _ocupado;
+  bool _vaciando = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_medir());
+  }
+
+  Future<void> _medir() async {
+    final medir = widget.medir ?? LibrespotManager.tamanoCacheAudio;
+    try {
+      final bytes = await medir();
+      if (mounted) setState(() => _ocupado = bytes);
+    } catch (_) {
+      if (mounted) setState(() => _ocupado = null);
+    }
+  }
+
+  Future<void> _vaciar() async {
+    final vaciar = widget.onVaciar;
+    if (vaciar == null) return;
+    final ok = await confirmarNeoFy(
+      context,
+      titulo: 'Vaciar caché de audio',
+      mensaje:
+          'Las canciones ya escuchadas se volverán a descargar al '
+          'reproducirlas. La música se corta un momento mientras se vacía.',
+      textoConfirmar: 'Vaciar',
+      destructiva: true,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _vaciando = true);
+    try {
+      await vaciar();
+    } finally {
+      if (mounted) setState(() => _vaciando = false);
+      await _medir();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ocupado = _ocupado;
+    return AnimatedBuilder(
+      animation: widget.settings,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    T('Caché de audio', style: theme.textTheme.bodyMedium),
+                    const SizedBox(height: 2),
+                    T(
+                      'Lo que escuchas se guarda en el equipo y vuelve a '
+                      'sonar al instante, sin gastar datos.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SelectorNeoFy<int>(
+                key: const ValueKey('selector-cache-audio'),
+                valor: widget.settings.cacheAudioMb,
+                etiquetaSemantica: 'Caché de audio',
+                anchoMinimo: 110,
+                opciones: [
+                  for (final mb in kOpcionesCacheAudioMb)
+                    OpcionSelector(
+                      valor: mb,
+                      etiqueta: etiquetaLimiteCache(mb),
+                      traducir: false,
+                    ),
+                ],
+                onChanged: (mb) async {
+                  if (mb == widget.settings.cacheAudioMb) return;
+                  await widget.settings.setCacheAudioMb(mb);
+                  await widget.onReiniciar();
+                  await _medir();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  ocupado == null ? '' : formatearTamanoCache(ocupado),
+                  key: const ValueKey('ocupado-cache-audio'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (widget.onVaciar != null)
+                TextButton(
+                  key: const ValueKey('vaciar-cache-audio'),
+                  onPressed: _vaciando || ocupado == 0
+                      ? null
+                      : () => unawaited(_vaciar()),
+                  child: T(_vaciando ? 'Vaciando…' : 'Vaciar'),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

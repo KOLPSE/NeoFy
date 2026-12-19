@@ -18,6 +18,7 @@ import 'package:neofy/ui/controles_neofy.dart';
 import 'package:neofy/ui/desplegable_en_sitio.dart';
 import 'package:neofy/ui/liked_screen.dart';
 import 'package:neofy/ui/menu_contextual.dart';
+import 'package:neofy/ui/paneles_neofy.dart';
 import 'package:neofy/ui/queue_screen.dart';
 import 'package:neofy/ui/texto_traducido.dart';
 import 'package:neofy/ui/track_tile.dart';
@@ -463,7 +464,13 @@ void main() {
         expect(find.text('Copiar enlace'), findsOneWidget);
         expect(find.byIcon(Icons.queue_music), findsNothing);
         expect(find.byIcon(Icons.link_rounded), findsNothing);
-        expect(find.byType(PopupMenuDivider), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(ListaMenuNeoFy<int>),
+            matching: find.byType(Divider),
+          ),
+          findsOneWidget,
+        );
       },
     );
   });

@@ -216,6 +216,19 @@ class SpotifyApi {
 
   final Map<String, DateTime> _penalizadas = {};
 
+  /// Frenos cortos (Retry-After de pocos segundos) en `/me/player`. No son
+  /// la cuota agotada del Modo Desarrollo: solo piden espaciar las órdenes,
+  /// así que no se anuncian como tal.
+  final Map<String, DateTime> _frenosCortos = {};
+
+  /// Aviso cuando Spotify frena unos segundos las órdenes de reproducción.
+  static const String avisoFrenoReproduccion =
+      'Spotify pide ir más despacio: espera un par de segundos entre cambios '
+      'de canción.';
+
+  static bool _esFamiliaReproduccion(String path) =>
+      _familia(path) == '/me/player';
+
   static String _familia(String path) {
     final tramos = path.split('/').where((t) => t.isNotEmpty).toList();
     if (tramos.isEmpty) return '/';
@@ -226,11 +239,24 @@ class SpotifyApi {
   }
 
   Duration? esperaDe(String path) {
-    final hasta = _penalizadas[_familia(path)];
+    final familia = _familia(path);
+    final hasta = _penalizadas[familia];
+    if (hasta != null) {
+      final queda = hasta.difference(DateTime.now());
+      if (!queda.isNegative) return queda;
+      _penalizadas.remove(familia);
+    }
+    return null;
+  }
+
+  /// Tiempo que queda de un freno corto sobre [path], si lo hay.
+  Duration? frenoCortoDe(String path) {
+    final familia = _familia(path);
+    final hasta = _frenosCortos[familia];
     if (hasta == null) return null;
     final queda = hasta.difference(DateTime.now());
     if (!queda.isNegative) return queda;
-    _penalizadas.remove(_familia(path));
+    _frenosCortos.remove(familia);
     return null;
   }
 
@@ -267,6 +293,9 @@ class SpotifyApi {
     void Function(int ms)? alMedirRespuesta,
   }) async {
     if (esperaDe(path) != null) throw ApiException(429, avisoDeCuota ?? '');
+    if (frenoCortoDe(path) != null) {
+      throw ApiException(429, avisoFrenoReproduccion);
+    }
 
     final token = await auth.accessToken();
     final uri = Uri.https(_base, '/v1$path', query);
@@ -334,6 +363,16 @@ class SpotifyApi {
     }
     if (res.statusCode == 429) {
       final wait = int.tryParse(res.headers['retry-after'] ?? '') ?? 3;
+      // Las órdenes de reproducción no se reintentan tras dormir: un «siguiente»
+      // que llega 4 s tarde ya no es lo que el usuario quiere y, apiladas con
+      // las nuevas, alargan el bloqueo de /me/player. Se frena la familia el
+      // tiempo pedido y la siguiente orden del usuario sale limpia.
+      if (_esFamiliaReproduccion(path) &&
+          wait <= _esperaMaximaEn429.inSeconds) {
+        _frenosCortos[_familia(path)] =
+            DateTime.now().add(Duration(seconds: wait < 1 ? 1 : wait));
+        throw ApiException(429, avisoFrenoReproduccion);
+      }
       if (wait > _esperaMaximaEn429.inSeconds || reintentos429 <= 0) {
         _penalizadas[_familia(path)] =
             DateTime.now().add(Duration(seconds: wait));
@@ -356,6 +395,7 @@ class SpotifyApi {
       return reintentar(_esperaParaTransitorio(res, idx));
     }
     _penalizadas.remove(_familia(path));
+    _frenosCortos.remove(_familia(path));
     if (res.statusCode >= 400) {
       throw ApiException(res.statusCode, _extractMessage(res));
     }
@@ -1218,6 +1258,53 @@ class SpotifyApi {
     return resultado;
   }
 
+  /// Programa (`spotify:show:…`) de cada episodio ya visto en una ficha de
+  /// pódcast: así se puede reproducir con su contexto sin otra petición.
+  final Map<String, String> _programaPorEpisodio = {};
+
+  void recordarProgramaDeEpisodios(String programaUri, Iterable<String> uris) {
+    if (!programaUri.startsWith('spotify:show:')) return;
+    for (final uri in uris) {
+      if (uri.startsWith('spotify:episode:')) {
+        _programaPorEpisodio[uri] = programaUri;
+      }
+    }
+    // Tope para que una sesión larga no acumule miles de entradas.
+    while (_programaPorEpisodio.length > 600) {
+      _programaPorEpisodio.remove(_programaPorEpisodio.keys.first);
+    }
+  }
+
+  /// URI del programa al que pertenece un episodio, o `null` si no se puede
+  /// saber. Spotify rechaza con «Restriction violated» muchos episodios
+  /// enviados como URI suelta; dentro de su programa sí los reproduce.
+  Future<String?> programaDeEpisodio(String uri) async {
+    if (!uri.startsWith('spotify:episode:')) return null;
+    final conocido = _programaPorEpisodio[uri];
+    if (conocido != null) return conocido;
+    final id = uri.substring('spotify:episode:'.length);
+    try {
+      final programa = await _conRespaldoWeb<String?>(
+        requiereCuentaWebPara403: false,
+        rest: () async {
+          final j = await _request(
+            'GET',
+            '/episodes/${Uri.encodeComponent(id)}',
+          ) as Map<String, dynamic>?;
+          final showUri = (j?['show'] as Map?)?['uri'];
+          return showUri is String && showUri.startsWith('spotify:show:')
+              ? showUri
+              : null;
+        },
+        pathfinder: () => _pathfinder.programaDeEpisodio(id),
+      );
+      if (programa != null) _programaPorEpisodio[uri] = programa;
+      return programa;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<({String album, String pista})?> contextoDePista(String uri) {
     if (!uri.startsWith('spotify:track:')) return Future.value(null);
     final id = uri.substring('spotify:track:'.length);
@@ -1556,6 +1643,10 @@ class SpotifyApi {
               .where((episode) => episode.track.isEpisode)
               .toList();
           catalog.registrarTodas(eps.map((e) => e.track));
+          recordarProgramaDeEpisodios(
+            'spotify:show:$showId',
+            eps.map((e) => e.track.uri),
+          );
           return ApiPage(
             items: eps,
             hasMore: page['next'] != null && raw.isNotEmpty,
@@ -1570,6 +1661,10 @@ class SpotifyApi {
             limit: 20,
           );
           catalog.registrarTodas(page.items.map((e) => e.track));
+          recordarProgramaDeEpisodios(
+            'spotify:show:$showId',
+            page.items.map((e) => e.track.uri),
+          );
           return page;
         },
       );

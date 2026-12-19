@@ -1839,6 +1839,22 @@ class SpotifyPathfinderClient {
     );
   }
 
+  /// Programa de un episodio (`getEpisodeOrChapter`). Solo funciona si el
+  /// hash de la operación se ha leído del reproductor web; si no, `null`.
+  Future<String?> programaDeEpisodio(String episodeId) async {
+    if (metadata.hashFor('getEpisodeOrChapter').isEmpty) return null;
+    final data = await query('getEpisodeOrChapter', {
+      'uri': 'spotify:episode:$episodeId',
+    }, allowAnonymousFallback: true);
+    final node = data['episodeUnionV2'];
+    if (node is! Map) return null;
+    final podcast = node['podcastV2'];
+    final uri = podcast is Map
+        ? ((podcast['data'] as Map?)?['uri'] ?? podcast['uri'])?.toString()
+        : null;
+    return uri != null && uri.startsWith('spotify:show:') ? uri : null;
+  }
+
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
     String showId, {
     int offset = 0,

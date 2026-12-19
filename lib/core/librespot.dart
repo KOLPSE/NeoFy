@@ -8,20 +8,76 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'app_config.dart';
 import 'procesos.dart';
+import 'prioridad_proceso.dart';
 
 enum LibrespotStatus { stopped, starting, running, failed }
 
+/// Valor de `--cache-size-limit` para librespot: «1G», «512M»…
+String argumentoLimiteCache(int mb) =>
+    mb >= 1024 && mb % 1024 == 0 ? '${mb ~/ 1024}G' : '${mb}M';
+
+/// Suma el tamaño de los ficheros de [carpeta]; 0 si no existe.
+Future<int> tamanoDeCarpeta(Directory carpeta) async {
+  if (!await carpeta.exists()) return 0;
+  var total = 0;
+  try {
+    await for (final e in carpeta.list(recursive: true, followLinks: false)) {
+      if (e is File) {
+        try {
+          total += await e.length();
+        } on FileSystemException {
+          // Un fichero que librespot está rotando: se ignora.
+        }
+      }
+    }
+  } on FileSystemException {
+    return total;
+  }
+  return total;
+}
+
+/// Borra lo que hay dentro de [carpeta] sin borrar la carpeta. Lo que no se
+/// pueda borrar (abierto por otro proceso) se deja y se sigue con el resto.
+Future<void> borrarContenidoDeCarpeta(Directory carpeta) async {
+  if (!await carpeta.exists()) return;
+  await for (final e in carpeta.list(followLinks: false)) {
+    try {
+      await e.delete(recursive: true);
+    } on FileSystemException {
+      // Se queda para la próxima vez.
+    }
+  }
+}
+
 bool esFalloDeAudio(String linea) {
-  if (!linea.contains('ERROR')) return false;
   final l = linea.toLowerCase();
-  return l.contains('audio sink') ||
+  // Códigos WASAPI de dispositivo perdido o invalidado: rodio/cpal los
+  // imprimen a veces como aviso, sin la palabra ERROR, y el audio se queda
+  // mudo hasta reabrir la salida.
+  if (l.contains('audclnt_e_device_invalidated') ||
+      l.contains('audclnt_e_service_not_running') ||
+      l.contains('device is no longer available') ||
+      l.contains('device no longer available')) {
+    return true;
+  }
+  if (!linea.contains('ERROR') && !linea.contains('WARN')) return false;
+  final esDelSink = l.contains('audio sink') ||
       l.contains('audiosink') ||
       l.contains('rodio') ||
       l.contains('cpal') ||
+      l.contains('wasapi') ||
       l.contains('pulseaudio') ||
       l.contains('alsa') ||
       l.contains('audio backend') ||
       l.contains('output device');
+  if (!esDelSink) return false;
+  if (linea.contains('ERROR')) return true;
+  // Un WARN del sink solo cuenta si habla de stream o dispositivo perdido;
+  // los avisos de formato o de volumen no justifican reabrir el audio.
+  return (l.contains('stream') &&
+          (l.contains('error') || l.contains('lost'))) ||
+      l.contains('disconnected') ||
+      l.contains('invalidated');
 }
 
 class LibrespotManager extends ChangeNotifier {
@@ -133,8 +189,8 @@ class LibrespotManager extends ChangeNotifier {
       '--bitrate', '${config.bitrate}',
       '--backend', Platform.isWindows ? 'rodio' : 'pulseaudio',
       '--system-cache', _credencialesDir.path,
-      '--cache', p.join(cacheDir().path, 'audio'),
-      '--cache-size-limit', '1G',
+      '--cache', directorioCacheAudio().path,
+      '--cache-size-limit', argumentoLimiteCache(config.cacheAudioMb),
       '--initial-volume', '100',
       // El mixer se queda al 100 %: el volumen lo mueve la sesión de audio
       // del proceso (instantáneo). Si Connect también atenuara, se apilarían.
@@ -156,6 +212,10 @@ class LibrespotManager extends ChangeNotifier {
       _proc = proc;
       _startedAt = DateTime.now();
       anotarPid('librespot', proc.pid);
+      // En CPU de 2 núcleos y Windows sin MMCSS, el hilo de audio compite con
+      // todo lo demás: una prioridad «por encima de lo normal» evita los
+      // vaciados del búfer sin llegar a tiempo real.
+      subirPrioridadDeAudio(proc.pid);
 
       _subOut = proc.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -170,6 +230,29 @@ class LibrespotManager extends ChangeNotifier {
       _setStatus(LibrespotStatus.running);
     } catch (e) {
       _setStatus(LibrespotStatus.failed, error: 'No se pudo lanzar librespot: $e');
+    }
+  }
+
+  /// Carpeta donde librespot guarda el audio ya escuchado.
+  static Directory directorioCacheAudio() =>
+      Directory(p.join(cacheDir().path, 'audio'));
+
+  /// Bytes que ocupa ahora la caché de audio.
+  static Future<int> tamanoCacheAudio([Directory? carpeta]) =>
+      tamanoDeCarpeta(carpeta ?? directorioCacheAudio());
+
+  /// Borra el audio guardado. librespot tiene los ficheros abiertos, así que
+  /// se para antes y vuelve a arrancar después si estaba en marcha.
+  Future<void> vaciarCacheAudio() async {
+    final estaba = _proc != null || _status == LibrespotStatus.starting;
+    if (estaba) await stop();
+    try {
+      await borrarContenidoDeCarpeta(directorioCacheAudio());
+    } finally {
+      if (estaba) {
+        _restartAttempts = 0;
+        await start();
+      }
     }
   }
 

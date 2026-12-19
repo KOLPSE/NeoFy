@@ -34,6 +34,7 @@ import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'fila_biblioteca_spotify.dart';
+import 'paneles_neofy.dart';
 import 'movimiento.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
@@ -202,6 +203,7 @@ class _AppShellState extends State<AppShell> {
     super.initState();
     _estabaReqWebCatalog = widget.auth.webCatalogRequired.value;
     widget.auth.webCatalogRequired.addListener(_onCambioWebCatalogRequired);
+    widget.player.episodioRestringido.addListener(_onEpisodioRestringido);
     _escuchaSidebar = Listenable.merge([
       widget.carpetas,
       widget.favoritos,
@@ -338,6 +340,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     widget.auth.webCatalogRequired.removeListener(_onCambioWebCatalogRequired);
+    widget.player.episodioRestringido.removeListener(_onEpisodioRestringido);
     if (_pantallaCompleta &&
         !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -523,10 +526,12 @@ class _AppShellState extends State<AppShell> {
     String pista = 'Mi playlist',
     String inicial = '',
   }) {
-    return showDialogTraducido<String>(
+    return mostrarPanelNeoFy<String>(
       context: context,
-      builder: (context) => _DialogoNombre(
-        titulo: titulo,
+      key: const ValueKey('panel-pedir-nombre'),
+      titulo: titulo,
+      ancho: 380,
+      contenido: (ctx) => _DialogoNombre(
         etiqueta: etiqueta,
         boton: boton,
         pista: pista,
@@ -566,43 +571,76 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _moverPlaylist(Playlist pl) async {
     const fuera = '__fuera__';
-    final elegida = await showDialogTraducido<String>(
+    final carpetas = widget.carpetas.carpetas;
+    final actual = widget.carpetas.carpetaDe(pl.id);
+    final elegida = await mostrarPanelNeoFy<String>(
       context: context,
-      builder: (context) {
-        final carpetas = widget.carpetas.carpetas;
-        final actual = widget.carpetas.carpetaDe(pl.id);
-        return SimpleDialog(
-          title: T('Mover a carpeta'),
-          children: [
-            for (final c in carpetas)
-              SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(c.id),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(c.nombre,
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ),
-                    if (c.id == actual?.id)
-                      const Icon(Icons.check, size: 18),
-                  ],
-                ),
-              ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(fuera),
-              child: Row(
-                children: [
-                  const Expanded(child: T('Fuera de cualquier carpeta')),
-                  if (actual == null) const Icon(Icons.check, size: 18),
-                ],
-              ),
+      key: const ValueKey('panel-mover-a-carpeta'),
+      titulo: 'Mover a carpeta',
+      subtitulo: Text(pl.name),
+      ancho: 340,
+      contenido: (ctx) => ListaMenuNeoFy<String>(
+        onElegir: (v) => Navigator.of(ctx).pop(v),
+        entradas: [
+          for (final c in carpetas)
+            EntradaMenuNeoFy<String>(
+              valor: c.id,
+              texto: c.nombre,
+              traducir: false,
+              marcada: c.id == actual?.id,
             ),
-          ],
-        );
-      },
+          EntradaMenuNeoFy<String>(
+            valor: fuera,
+            texto: 'Fuera de cualquier carpeta',
+            separadorAntes: carpetas.isNotEmpty,
+            marcada: actual == null,
+          ),
+        ],
+      ),
     );
     if (elegida == null) return;
     await widget.carpetas.moverPlaylist(pl.id, elegida == fuera ? null : elegida);
+  }
+
+  /// Spotify no deja sonar el episodio aquí ni dentro de su programa: se
+  /// explica el motivo y se ofrece abrirlo en la app oficial.
+  void _onEpisodioRestringido() {
+    final uri = widget.player.episodioRestringido.value;
+    if (uri == null || !mounted) return;
+    unawaited(() async {
+      final texto = await traducirTexto(
+        context,
+        PlayerController.avisoEpisodioRestringido,
+      );
+      if (!mounted) return;
+      final accion = textoFijoVisible(context, 'Abrir en Spotify');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          key: const ValueKey('aviso-episodio-restringido'),
+          content: Text(texto),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: accion,
+            onPressed: () => unawaited(_abrirEpisodioEnSpotify(uri)),
+          ),
+        ),
+      );
+    }());
+  }
+
+  Future<void> _abrirEpisodioEnSpotify(String uri) async {
+    try {
+      if (await launchUrl(Uri.parse(uri), mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // Sin el protocolo spotify: registrado se prueba el enlace web.
+    }
+    final id = uri.split(':').last;
+    await launchUrl(
+      Uri.parse('https://open.spotify.com/episode/$id'),
+      mode: LaunchMode.externalApplication,
+    );
   }
 
   void _avisar(String mensaje) {
@@ -1924,6 +1962,18 @@ class _AppShellState extends State<AppShell> {
                     admiteAutomix: datos.isPremium,
                   ),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
+                  if (datos.isPremium)
+                    CacheDeAudio(
+                      settings: widget.settings,
+                      onReiniciar: widget.onReiniciarAudio,
+                      onVaciar: widget.librespot.vaciarCacheAudio,
+                    ),
+                  if (datos.isPremium)
+                    DiagnosticoDeAudio(
+                      settings: widget.settings,
+                      librespot: widget.librespot,
+                      errorReproductor: widget.player.lastError,
+                    ),
                 ],
               ],
             );
@@ -2441,16 +2491,16 @@ class _SelectorDeReproductorState<V> extends State<_SelectorDeReproductor<V>> {
   Widget build(BuildContext context) => widget.builder(context, _valor);
 }
 
+/// Campo y botones del panel de «Nueva playlist» / «Renombrar carpeta».
+/// El título lo pinta el panel propio ([mostrarPanelNeoFy]).
 class _DialogoNombre extends StatefulWidget {
   const _DialogoNombre({
-    required this.titulo,
     required this.etiqueta,
     required this.boton,
     required this.pista,
     required this.inicial,
   });
 
-  final String titulo;
   final String etiqueta;
   final String boton;
   final String pista;
@@ -2472,25 +2522,33 @@ class _DialogoNombreState extends State<_DialogoNombre> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: T(widget.titulo),
-      content: TextField(
-        controller: _controlador,
-        autofocus: true,
-        decoration: InputDecoration(
-          labelText: widget.etiqueta,
-          hintText: widget.pista,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _controlador,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: textoFijoVisible(context, widget.etiqueta),
+            hintText: widget.pista,
+          ),
+          onSubmitted: (v) => Navigator.of(context).pop(v),
         ),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: T('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(_controlador.text),
-          child: T(widget.boton),
+        const SizedBox(height: 20),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: T('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(_controlador.text),
+              child: T(widget.boton),
+            ),
+          ],
         ),
       ],
     );
@@ -2756,38 +2814,28 @@ class _Sidebar extends StatelessWidget {
                         context,
                         'Crear playlist o carpeta',
                       ),
-                      child: PopupMenuButton<String>(
-                        tooltip: '',
-                        padding: EdgeInsets.zero,
-                        onSelected: (opcion) {
+                      child: _BotonMenuNeoFy<String>(
+                        key: const ValueKey('boton-crear-biblioteca'),
+                        mostrarIconos: true,
+                        entradas: const [
+                          EntradaMenuNeoFy(
+                            valor: 'playlist',
+                            texto: 'Nueva playlist',
+                            icono: Icons.playlist_add,
+                          ),
+                          EntradaMenuNeoFy(
+                            valor: 'carpeta',
+                            texto: 'Nueva carpeta',
+                            icono: Icons.create_new_folder_outlined,
+                          ),
+                        ],
+                        onElegir: (opcion) {
                           if (opcion == 'playlist') {
                             unawaited(onCreatePlaylist());
                           } else if (opcion == 'carpeta') {
                             unawaited(onCreateCarpeta());
                           }
                         },
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(
-                            value: 'playlist',
-                            child: Row(
-                              children: [
-                                Icon(Icons.playlist_add, size: 18),
-                                SizedBox(width: 10),
-                                T('Nueva playlist'),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'carpeta',
-                            child: Row(
-                              children: [
-                                Icon(Icons.create_new_folder_outlined, size: 18),
-                                SizedBox(width: 10),
-                                T('Nueva carpeta'),
-                              ],
-                            ),
-                          ),
-                        ],
                         child: SizedBox.square(
                           dimension: 32,
                           child: DecoratedBox(
@@ -3208,46 +3256,59 @@ class _Sidebar extends StatelessWidget {
                 const Spacer(),
               ],
               const SizedBox(width: 6),
-              PopupMenuButton<String>(
+              _BotonMenuNeoFy<String>(
+                key: const ValueKey('boton-orden-vista-biblioteca'),
                 tooltip: 'Orden y vista',
-                padding: EdgeInsets.zero,
-                onSelected: (v) {
+                ancho: 220,
+                onElegir: (v) {
                   if (v.startsWith('orden:')) {
                     unawaited(settings.setBibliotecaOrden(v.substring(6)));
                   } else if (v.startsWith('vista:')) {
                     unawaited(settings.setBibliotecaVista(v.substring(6)));
                   }
                 },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    enabled: false,
-                    height: 26,
-                    child: T(
-                      'Ordenar por',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                    ),
+                entradas: [
+                  const EntradaMenuNeoFy.cabecera('Ordenar por'),
+                  EntradaMenuNeoFy(
+                    valor: 'orden:recientes',
+                    texto: 'Recientes',
+                    marcada: orden == 'recientes',
                   ),
-                  _itemMenuBib('orden:recientes', 'Recientes', orden == 'recientes'),
                   if (experimental)
-                    _itemMenuBib(
-                      'orden:anadidos',
-                      'Añadidos recientemente',
-                      orden == 'anadidos',
+                    EntradaMenuNeoFy(
+                      valor: 'orden:anadidos',
+                      texto: 'Añadidos recientemente',
+                      marcada: orden == 'anadidos',
                     ),
-                  _itemMenuBib('orden:alfabetico', 'Alfabético', orden == 'alfabetico'),
-                  _itemMenuBib('orden:creador', 'Creador', orden == 'creador'),
-                  const PopupMenuDivider(height: 8),
-                  const PopupMenuItem(
-                    enabled: false,
-                    height: 26,
-                    child: T(
-                      'Ver como',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                    ),
+                  EntradaMenuNeoFy(
+                    valor: 'orden:alfabetico',
+                    texto: 'Alfabético',
+                    marcada: orden == 'alfabetico',
                   ),
-                  _itemMenuBib('vista:lista', 'Lista', vista == 'lista'),
-                  _itemMenuBib('vista:compacta', 'Compacta', vista == 'compacta'),
-                  _itemMenuBib('vista:cuadricula', 'Cuadrícula', vista == 'cuadricula'),
+                  EntradaMenuNeoFy(
+                    valor: 'orden:creador',
+                    texto: 'Creador',
+                    marcada: orden == 'creador',
+                  ),
+                  const EntradaMenuNeoFy.cabecera(
+                    'Ver como',
+                    separadorAntes: true,
+                  ),
+                  EntradaMenuNeoFy(
+                    valor: 'vista:lista',
+                    texto: 'Lista',
+                    marcada: vista == 'lista',
+                  ),
+                  EntradaMenuNeoFy(
+                    valor: 'vista:compacta',
+                    texto: 'Compacta',
+                    marcada: vista == 'compacta',
+                  ),
+                  EntradaMenuNeoFy(
+                    valor: 'vista:cuadricula',
+                    texto: 'Cuadrícula',
+                    marcada: vista == 'cuadricula',
+                  ),
                 ],
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -3393,28 +3454,6 @@ class _Sidebar extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-
-  PopupMenuItem<String> _itemMenuBib(String valor, String etiqueta, bool activo) {
-    return PopupMenuItem<String>(
-      value: valor,
-      height: 36,
-      child: Row(
-        children: [
-          SizedBox(
-            width: 20,
-            child: activo ? const Icon(Icons.check, size: 16) : null,
-          ),
-          Flexible(
-            child: T(
-              etiqueta,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -6140,5 +6179,48 @@ class _AlbumBibliotecaTileState extends State<_AlbumBibliotecaTile> {
         ),
       ),
     );
+  }
+}
+
+/// Botón que abre un menú propio anclado a sí mismo (sustituye a los
+/// PopupMenuButton de Material).
+class _BotonMenuNeoFy<V> extends StatelessWidget {
+  const _BotonMenuNeoFy({
+    super.key,
+    required this.entradas,
+    required this.onElegir,
+    required this.child,
+    this.tooltip,
+    this.ancho = 240,
+    this.mostrarIconos = false,
+  });
+
+  final List<EntradaMenuNeoFy<V>> entradas;
+  final ValueChanged<V> onElegir;
+  final Widget child;
+  final String? tooltip;
+  final double ancho;
+  final bool mostrarIconos;
+
+  Future<void> _abrir(BuildContext context) async {
+    final v = await mostrarMenuDesde<V>(
+      context,
+      entradas: entradas,
+      ancho: ancho,
+      mostrarIconos: mostrarIconos,
+    );
+    if (v != null) onElegir(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final boton = InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => unawaited(_abrir(context)),
+      child: child,
+    );
+    final mensaje = tooltip;
+    if (mensaje == null) return boton;
+    return Tooltip(message: textoFijoVisible(context, mensaje), child: boton);
   }
 }

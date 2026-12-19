@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/settings.dart' show menusEnElemento, modoRendimiento;
 import '../core/temas.dart';
 import 'movimiento.dart';
+import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 
 /// Una opción de un [DesplegableEnSitio].
@@ -43,7 +44,8 @@ class OpcionEnSitio {
 /// Menú contextual al estilo Material Expressive: en vez de flotar en un
 /// overlay, las opciones (y el aviso de borrar) ocupan el hueco del propio
 /// elemento — logo, nombre y «N canciones». Si el usuario apaga la
-/// preferencia global, vuelve al [PopupMenuButton] de siempre.
+/// preferencia global, el «⋯» abre el menú propio anclado al botón
+/// ([mostrarMenuNeoFy]).
 ///
 /// [constructor] recibe el disparador ya montado y devuelve el elemento
 /// cerrado con ese disparador colocado donde toque (lo normal es el
@@ -97,23 +99,13 @@ class _DesplegableEnSitioState extends State<DesplegableEnSitio> {
         setState(() => _pendiente = op);
         return;
       }
-      final ok = await showDialogTraducido<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          content: T(op.confirmacion!),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const T('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: T(op.textoConfirmar ?? 'Confirmar'),
-            ),
-          ],
-        ),
+      final ok = await confirmarNeoFy(
+        context,
+        mensaje: op.confirmacion!,
+        textoConfirmar: op.textoConfirmar ?? 'Confirmar',
+        destructiva: op.destructiva,
       );
-      if (ok != true) return;
+      if (!ok) return;
     }
     _cerrar();
     op.onTap();
@@ -160,25 +152,32 @@ class _DesplegableEnSitioState extends State<DesplegableEnSitio> {
   }
 
   Widget _disparadorFlotante() {
-    return PopupMenuButton<int>(
-      icon: Icon(widget.icono, size: 18, color: widget.colorIcono),
-      tooltip: widget.tooltip,
-      padding: EdgeInsets.zero,
-      onSelected: (i) =>
-          unawaited(_elegir(widget.opciones[i], enSitio: false)),
-      itemBuilder: (context) => [
+    return Builder(
+      builder: (botonCtx) => IconButton(
+        key: const ValueKey('disparador-menu-flotante'),
+        icon: Icon(widget.icono, size: 18, color: widget.colorIcono),
+        tooltip: widget.tooltip,
+        padding: EdgeInsets.zero,
+        onPressed: () => unawaited(_abrirMenuFlotante(botonCtx)),
+      ),
+    );
+  }
+
+  Future<void> _abrirMenuFlotante(BuildContext botonCtx) async {
+    final i = await mostrarMenuDesde<int>(
+      botonCtx,
+      entradas: [
         for (var i = 0; i < widget.opciones.length; i++)
-          PopupMenuItem(
-            value: i,
-            child: T(
-              widget.opciones[i].texto,
-              style: widget.opciones[i].destructiva
-                  ? TextStyle(color: Theme.of(context).colorScheme.error)
-                  : null,
-            ),
+          EntradaMenuNeoFy<int>(
+            valor: i,
+            texto: widget.opciones[i].texto,
+            destructiva: widget.opciones[i].destructiva,
+            separadorAntes: widget.opciones[i].separadorAntes,
           ),
       ],
     );
+    if (i == null || !mounted) return;
+    await _elegir(widget.opciones[i], enSitio: false);
   }
 
   Widget _disparadorEnSitio() {

@@ -9,6 +9,7 @@ import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'cabecera_coleccion.dart';
+import 'movimiento.dart' show Plegable;
 import 'now_playing_bar.dart' show formatMs;
 import 'texto_traducido.dart';
 
@@ -78,6 +79,13 @@ class _PodcastScreenState extends State<PodcastScreen> {
       if (mounted) setState(() => _loading = false);
     }
   }
+
+  /// Reproduce el episodio dentro de su programa: enviarlo como URI suelta
+  /// hace que Spotify responda «Restriction violated» en muchos pódcasts.
+  Future<void> _reproducir(Track track) => widget.player.playEpisodio(
+    track,
+    programaUri: 'spotify:show:${widget.podcast.id}',
+  );
 
   Future<void> _abrirEnSpotify(Track track) async {
     try {
@@ -249,10 +257,7 @@ class _PodcastScreenState extends State<PodcastScreen> {
                                         clipBehavior: Clip.antiAlias,
                                         child: InkWell(
                                           onTap: () => puedeReproducirAqui
-                                              ? widget.player.playTrack(
-                                                  track.uri,
-                                                  pista: track,
-                                                )
+                                              ? _reproducir(track)
                                               : _abrirEnSpotify(track),
                                           child: const SizedBox.square(
                                             dimension: 32,
@@ -297,45 +302,44 @@ class _PodcastScreenState extends State<PodcastScreen> {
                   ),
                 );
               }
-              return ExpansionTile(
+              return _EpisodioPlegable(
                 key: PageStorageKey(track.uri),
-                leading: ArtImage(url: track.artSmall ?? podcast.art, size: 48),
-                title: Text(track.name),
-                subtitle: Text(
-                  [
-                    release,
-                    formatMs(track.durationMs),
-                  ].where((s) => s.isNotEmpty).join(' · '),
-                ),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      // En Free no hay audio directo del episodio: emparejarlo
-                      // con YouTube Music reproduciría otra cosa.
-                      if (episode.playable &&
-                          widget.player.puedeReproducir &&
-                          !widget.player.enModoFallback)
-                        FilledButton.tonalIcon(
-                          onPressed: () => widget.player.playTrack(track.uri, pista: track),
-                          icon: const Icon(Icons.play_arrow),
-                          label: const T('Reproducir aquí'),
+                portada: track.artSmall ?? podcast.art,
+                titulo: track.name,
+                detalle: [
+                  release,
+                  formatMs(track.durationMs),
+                ].where((s) => s.isNotEmpty).join(' · '),
+                contenido: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        // En Free no hay audio directo del episodio:
+                        // emparejarlo con YouTube Music reproduciría otra cosa.
+                        if (episode.playable &&
+                            widget.player.puedeReproducir &&
+                            !widget.player.enModoFallback)
+                          FilledButton.tonalIcon(
+                            onPressed: () => _reproducir(track),
+                            icon: const Icon(Icons.play_arrow),
+                            label: const T('Reproducir aquí'),
+                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => _abrirEnSpotify(track),
+                          icon: const Icon(Icons.open_in_new),
+                          label: const T('Abrir episodio en Spotify'),
                         ),
-                      OutlinedButton.icon(
-                        onPressed: () => _abrirEnSpotify(track),
-                        icon: const Icon(Icons.open_in_new),
-                        label: const T('Abrir episodio en Spotify'),
-                      ),
+                      ],
+                    ),
+                    if (episode.description.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text(episode.description),
                     ],
-                  ),
-                  if (episode.description.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(episode.description),
                   ],
-                ],
+                ),
               );
             },
           ),
@@ -365,6 +369,96 @@ class _PodcastScreenState extends State<PodcastScreen> {
                   ? const T('No hay episodios disponibles.')
                   : const SizedBox.shrink(),
             ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Episodio plegable de los temas clásicos: cabecera con portada, título y
+/// fecha, y al pulsar se despliega con la animación propia ([Plegable]) en
+/// vez del ExpansionTile de Material.
+class _EpisodioPlegable extends StatefulWidget {
+  const _EpisodioPlegable({
+    super.key,
+    required this.portada,
+    required this.titulo,
+    required this.detalle,
+    required this.contenido,
+  });
+
+  final String? portada;
+  final String titulo;
+  final String detalle;
+  final Widget contenido;
+
+  @override
+  State<_EpisodioPlegable> createState() => _EpisodioPlegableState();
+}
+
+class _EpisodioPlegableState extends State<_EpisodioPlegable> {
+  late bool _abierto =
+      PageStorage.maybeOf(context)?.readState(context) as bool? ?? false;
+
+  void _alternar() {
+    setState(() => _abierto = !_abierto);
+    PageStorage.maybeOf(context)?.writeState(context, _abierto);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final colores = tema.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: _alternar,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                ArtImage(url: widget.portada, size: 48),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.titulo,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: tema.textTheme.bodyLarge,
+                      ),
+                      if (widget.detalle.isNotEmpty)
+                        Text(
+                          widget.detalle,
+                          style: tema.textTheme.bodySmall?.copyWith(
+                            color: colores.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                AnimatedRotation(
+                  turns: _abierto ? 0.5 : 0,
+                  duration: const Duration(milliseconds: 200),
+                  child: Icon(
+                    Icons.expand_more,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Plegable(
+          abierto: _abierto,
+          contenidoCerrado: const SizedBox(width: double.infinity),
+          contenidoAbierto: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: widget.contenido,
           ),
         ),
       ],

@@ -132,9 +132,14 @@ typedef _MallocTrimC = Int32 Function(IntPtr);
 typedef _MallocTrimDart = int Function(int);
 
 class ResourceMonitor extends ChangeNotifier {
-  ResourceMonitor({required this.pidsDeSidecars});
+  ResourceMonitor({required this.pidsDeSidecars, this.pidsParaPodar});
 
   final List<int?> Function() pidsDeSidecars;
+
+  /// Procesos auxiliares que se pueden podar al pasar del techo. Si es
+  /// `null`, los mismos que se miden. Permite dejar fuera el audio mientras
+  /// suena.
+  final List<int?> Function()? pidsParaPodar;
 
   static const _intervalo = Duration(seconds: 3);
 
@@ -242,7 +247,7 @@ class ResourceMonitor extends ChangeNotifier {
         nuevo.total > techo &&
         ahora.difference(_ultimaPoda) > _entrePodas) {
       _ultimaPoda = ahora;
-      devolverMemoriaAlSistema(pidsDeSidecars());
+      devolverMemoriaAlSistema((pidsParaPodar ?? pidsDeSidecars)());
     }
 
     if (nuevo.pareceIgualQue(uso)) return;

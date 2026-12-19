@@ -22,9 +22,11 @@ import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'letra_sincronizada.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
+import 'paneles_neofy.dart';
 import 'queue_screen.dart';
 import 'texto_traducido.dart';
 import 'titulo_desplazable.dart';
+import 'track_tile.dart' show pickPlaylist;
 
 /// Sidebar derecho de Reproducción Actual (y Cola integrada) de NeoFy.
 ///
@@ -384,23 +386,9 @@ class _RightSidebarState extends State<RightSidebar> {
       _notificar('No tienes playlists cargadas para añadir la canción.');
       return;
     }
-    final elegida = await showDialogTraducido<Playlist>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: const T('Añadir a lista'),
-        children: [
-          for (final pl in editables)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(pl),
-              child: Text(
-                pl.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-      ),
-    );
+    // Mismo selector que las filas de canciones (antes había un segundo
+    // diálogo distinto aquí, sin filtro ni portadas).
+    final elegida = await pickPlaylist(context, editables);
     if (elegida == null || !mounted) return;
     try {
       await widget.api.addToPlaylist(elegida.id, [track.uri]);
@@ -484,54 +472,40 @@ class _RightSidebarState extends State<RightSidebar> {
 
   void _mostrarTodosLosCreditos(Track track, CreditosDePista creditos) {
     unawaited(
-      showDialog<void>(
+      mostrarPanelNeoFy<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        key: const ValueKey('panel-creditos-completos'),
+        titulo: 'Créditos',
+        subtitulo: Text(track.name),
+        ancho: 428,
+        contenido: (ctx) => SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const T('Créditos'),
-              Text(
-                track.name,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              for (final p in creditos.personas)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _filaCredito(p, enDialogo: true),
                 ),
-              ),
+              if (creditos.fuentes.isNotEmpty) ...[
+                const Divider(),
+                Text(
+                  'Fuentes: ${creditos.fuentes.join(', ')}',
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ),
-          content: SizedBox(
-            width: 380,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final p in creditos.personas)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: _filaCredito(p, enDialogo: true),
-                    ),
-                  if (creditos.fuentes.isNotEmpty) ...[
-                    const Divider(),
-                    Text(
-                      'Fuentes: ${creditos.fuentes.join(', ')}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const T('Cerrar'),
-            ),
-          ],
         ),
+        acciones: (ctx) => [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const T('Cerrar'),
+          ),
+        ],
       ),
     );
   }

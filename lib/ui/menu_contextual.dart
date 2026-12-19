@@ -5,11 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../core/liked_store.dart';
 import '../core/models.dart';
-import '../core/settings.dart' show modoRendimiento;
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'desplegable_en_sitio.dart';
 import 'now_playing_bar.dart' show formatMs;
+import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
 
@@ -41,196 +41,110 @@ Future<void> copiarEnlaceSpotify(BuildContext context, String uri) async {
     );
 }
 
-/// Muestra un diálogo limpio con los créditos básicos de la pista.
+/// Muestra un panel limpio con los créditos básicos de la pista.
 Future<void> mostrarCreditosDePista(BuildContext context, Track pista) {
-  final tema = Theme.of(context);
-  final colores = tema.colorScheme;
-  return showDialogTraducido<void>(
+  return mostrarPanelNeoFy<void>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      key: const ValueKey('dialogo-creditos-pista'),
-      title: const T('Créditos'),
-      content: SizedBox(
-        width: 360,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                ArtImage(url: pista.artSmall, size: 48, radius: 6),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+    key: const ValueKey('dialogo-creditos-pista'),
+    titulo: 'Créditos',
+    ancho: 408,
+    contenido: (ctx) {
+      final tema = Theme.of(ctx);
+      final colores = tema.colorScheme;
+      final estiloEtiqueta = tema.textTheme.labelMedium?.copyWith(
+        color: colores.onSurfaceVariant,
+        fontWeight: FontWeight.w600,
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ArtImage(url: pista.artSmall, size: 48, radius: 6),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      pista.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: tema.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (pista.artists.isNotEmpty)
                       Text(
-                        pista.name,
-                        maxLines: 2,
+                        pista.artists,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: tema.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                        style: tema.textTheme.bodySmall?.copyWith(
+                          color: colores.onSurfaceVariant,
                         ),
                       ),
-                      if (pista.artists.isNotEmpty)
-                        Text(
-                          pista.artists,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tema.textTheme.bodySmall?.copyWith(
-                            color: colores.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            T(
-              'Intérprete',
-              style: tema.textTheme.labelMedium?.copyWith(
-                color: colores.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
               ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          T('Intérprete', style: estiloEtiqueta),
+          const SizedBox(height: 2),
+          Text(
+            pista.artists.isNotEmpty ? pista.artists : '—',
+            style: tema.textTheme.bodyMedium,
+          ),
+          if (pista.album.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            T('Álbum', style: estiloEtiqueta),
             const SizedBox(height: 2),
-            Text(
-              pista.artists.isNotEmpty ? pista.artists : '—',
-              style: tema.textTheme.bodyMedium,
-            ),
-            if (pista.album.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              T(
-                'Álbum',
-                style: tema.textTheme.labelMedium?.copyWith(
-                  color: colores.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(pista.album, style: tema.textTheme.bodyMedium),
-            ],
-            if (pista.durationMs > 0) ...[
-              const SizedBox(height: 12),
-              T(
-                'Duración',
-                style: tema.textTheme.labelMedium?.copyWith(
-                  color: colores.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(formatMs(pista.durationMs), style: tema.textTheme.bodyMedium),
-            ],
+            Text(pista.album, style: tema.textTheme.bodyMedium),
           ],
-        ),
+          if (pista.durationMs > 0) ...[
+            const SizedBox(height: 12),
+            T('Duración', style: estiloEtiqueta),
+            const SizedBox(height: 2),
+            Text(formatMs(pista.durationMs), style: tema.textTheme.bodyMedium),
+          ],
+        ],
+      );
+    },
+    acciones: (ctx) => [
+      TextButton(
+        onPressed: () => Navigator.of(ctx).pop(),
+        child: const T('Cerrar'),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const T('Cerrar'),
-        ),
-      ],
-    ),
+    ],
   );
 }
 
-/// Abre un menú contextual flotante junto a [posicionGlobal] con las [opciones].
+/// Abre el menú contextual propio junto a [posicionGlobal] con las
+/// [opciones]. Las que piden confirmación abren el panel de confirmar y las
+/// que tienen submenú abren otro menú al lado.
 Future<void> mostrarMenuContextual(
   BuildContext context,
   Offset posicionGlobal,
   List<OpcionEnSitio> opciones,
 ) async {
   if (opciones.isEmpty) return;
-  final overlayObj = Overlay.of(context).context.findRenderObject();
-  if (overlayObj is! RenderBox) return;
-
-  final tema = Theme.of(context);
-  final colores = tema.colorScheme;
   final experimental = EstiloNeoFy.de(context).esExperimental;
-  final local = overlayObj.globalToLocal(posicionGlobal);
-  final rect = RelativeRect.fromRect(
-    Rect.fromLTWH(local.dx, local.dy, 1, 1),
-    Offset.zero & overlayObj.size,
-  );
-
-  final entries = <PopupMenuEntry<int>>[];
-  for (var i = 0; i < opciones.length; i++) {
-    final op = opciones[i];
-    if (experimental && op.separadorAntes && i > 0) {
-      entries.add(const PopupMenuDivider(height: 8));
-    }
-    entries.add(
-      PopupMenuItem<int>(
-        value: i,
-        height: experimental ? 40 : 38,
-        padding: experimental
-            ? const EdgeInsets.symmetric(horizontal: 14)
-            : null,
-        child: experimental
-            ? Row(
-                children: [
-                  Expanded(
-                    child: T(
-                      op.texto,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: tema.textTheme.bodyMedium?.copyWith(
-                        fontSize: 14,
-                        color: op.destructiva
-                            ? colores.error
-                            : colores.onSurface,
-                      ),
-                    ),
-                  ),
-                  if (op.subopciones != null && op.subopciones!.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Icon(
-                      Icons.chevron_right,
-                      size: 16,
-                      color: colores.onSurfaceVariant,
-                    ),
-                  ],
-                ],
-              )
-            : Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    op.icono,
-                    size: 18,
-                    color: op.destructiva
-                        ? colores.error
-                        : colores.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: T(
-                      op.texto,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: tema.textTheme.bodyMedium?.copyWith(
-                        color: op.destructiva ? colores.error : null,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-      ),
-    );
-  }
-
-  final indice = await showMenu<int>(
-    context: context,
-    position: rect,
-    color: experimental ? const Color(0xFF282828) : null,
-    surfaceTintColor: experimental ? Colors.transparent : null,
-    shape: experimental
-        ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))
-        : null,
-    elevation: modoRendimiento.value ? 2 : 8,
-    items: entries,
+  final indice = await mostrarMenuNeoFy<int>(
+    context,
+    punto: posicionGlobal,
+    mostrarIconos: !experimental,
+    entradas: [
+      for (var i = 0; i < opciones.length; i++)
+        EntradaMenuNeoFy<int>(
+          valor: i,
+          texto: opciones[i].texto,
+          icono: opciones[i].icono,
+          destructiva: opciones[i].destructiva,
+          separadorAntes: experimental && opciones[i].separadorAntes,
+          conSubmenu: opciones[i].subopciones?.isNotEmpty ?? false,
+        ),
+    ],
   );
   if (indice == null || indice < 0 || indice >= opciones.length) return;
   final elegida = opciones[indice];
@@ -248,30 +162,14 @@ Future<void> mostrarMenuContextual(
     return;
   }
   if (!context.mounted) return;
-  final ok = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: T(elegida.texto),
-      content: T(elegida.confirmacion!),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const T('Cancelar'),
-        ),
-        FilledButton(
-          style: elegida.destructiva
-              ? FilledButton.styleFrom(
-                  backgroundColor: Theme.of(ctx).colorScheme.error,
-                  foregroundColor: Theme.of(ctx).colorScheme.onError,
-                )
-              : null,
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: T(elegida.textoConfirmar ?? 'Confirmar'),
-        ),
-      ],
-    ),
+  final ok = await confirmarNeoFy(
+    context,
+    titulo: elegida.texto,
+    mensaje: elegida.confirmacion!,
+    textoConfirmar: elegida.textoConfirmar ?? 'Confirmar',
+    destructiva: elegida.destructiva,
   );
-  if (ok == true) elegida.onTap();
+  if (ok) elegida.onTap();
 }
 
 /// Envuelve [child] para abrir un menú contextual al hacer clic derecho.

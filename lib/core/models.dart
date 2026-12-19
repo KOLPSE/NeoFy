@@ -411,12 +411,36 @@ class ArtistaDePista {
 /// Parsea una fecha ISO-8601 tanto desde Web API (`String`) como desde
 /// Pathfinder (`{"isoString": "..."}`).
 DateTime? parsearFechaIso(Object? raw) {
-  if (raw is String && raw.isNotEmpty) return DateTime.tryParse(raw);
-  if (raw is Map) {
+  DateTime? fecha;
+  if (raw is String && raw.isNotEmpty) {
+    fecha = DateTime.tryParse(raw);
+    final ms = fecha == null ? int.tryParse(raw.trim()) : null;
+    if (ms != null) fecha = _fechaDesdeEpoch(ms);
+  } else if (raw is num) {
+    fecha = _fechaDesdeEpoch(raw.toInt());
+  } else if (raw is Map) {
     final iso = raw['isoString'] ?? raw['iso_string'];
-    if (iso is String && iso.isNotEmpty) return DateTime.tryParse(iso);
+    if (iso is String && iso.isNotEmpty) {
+      fecha = DateTime.tryParse(iso);
+    } else {
+      final marca = raw['timestamp'] ?? raw['timestampMs'] ?? raw['ms'];
+      if (marca != null) return parsearFechaIso(marca);
+    }
   }
-  return null;
+  return esFechaDeAdicionValida(fecha) ? fecha : null;
+}
+
+/// Spotify devuelve `1970-01-01T00:00:00Z` (o 0) cuando no guardó la fecha de
+/// adición: en listas generadas y en pistas añadidas hace muchos años. Eso no
+/// es una fecha real y pintarla como «1 ene 1970» confunde más que un guion.
+bool esFechaDeAdicionValida(DateTime? fecha) =>
+    fecha != null && fecha.toUtc().year > 1971;
+
+/// Milisegundos (o segundos, si el número es pequeño) desde epoch.
+DateTime? _fechaDesdeEpoch(int valor) {
+  if (valor <= 0) return null;
+  final ms = valor < 100000000000 ? valor * 1000 : valor;
+  return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
 }
 
 class Track {

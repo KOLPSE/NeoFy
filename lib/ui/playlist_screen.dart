@@ -67,6 +67,19 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   bool _viaSidecar = false;
 
+  /// Mayor número que puede salir en la columna «#»: el total anunciado por
+  /// Spotify si ya se conoce, para que el ancho no cambie al paginar.
+  int get _totalFilas => [
+    _tracks.length,
+    _total ?? 0,
+    widget.playlist.trackCount,
+  ].reduce((a, b) => a > b ? a : b);
+
+  /// La columna «Fecha de adición» solo se muestra si al menos una pista la
+  /// trae: los respaldos (embed web) y las listas generadas no la tienen y
+  /// una columna entera de guiones solo ocupa sitio.
+  bool get _hayFechas => _tracks.any((t) => t.addedAt != null);
+
   /// "Dueño · N canciones"; omite el número mientras no se conozca.
   String _detalleConteo({String extra = ''}) {
     final n = _total ?? (widget.playlist.trackCount > 0 ? widget.playlist.trackCount : null);
@@ -243,11 +256,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       track: t,
       likes: widget.likes,
       mostrarAlbum: nocturno,
-      mostrarFecha: EstiloNeoFy.de(context).esExperimental,
+      mostrarFecha: EstiloNeoFy.de(context).esExperimental && _hayFechas,
       margenExterno: EstiloNeoFy.de(context).esExperimental
           ? MedidasTablaPistas.margenExterno
           : 0,
       leadingNumber: i + 1,
+      totalFilas: _totalFilas,
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
       actions: TrackActions(
@@ -400,7 +414,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   alto: altoEncabezadoPistas(context),
                   builder: (context, _, _) => EncabezadoPistas(
                     margenExterno: MedidasTablaPistas.margenExterno,
-                    mostrarFecha: true,
+                    mostrarFecha: _hayFechas,
+                    totalFilas: _totalFilas,
                     orden: _orden,
                     ascendente: _ascendente,
                     onCambiarOrden: _cambiarOrden,
@@ -481,7 +496,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             onPlay: () => widget.player.playContext(widget.playlist.uri),
             acciones: [seguir],
           ),
-          const EncabezadoPistas(),
+          EncabezadoPistas(totalFilas: _totalFilas),
         ] else
           Padding(
             padding: const EdgeInsets.all(20),

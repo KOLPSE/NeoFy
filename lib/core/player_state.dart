@@ -46,6 +46,11 @@ class PlayerController extends ChangeNotifier {
   Playback state = Playback.empty;
   String? ourDeviceId;
   String? lastError;
+
+  /// URI del último episodio que Spotify se negó a reproducir aquí incluso
+  /// dentro de su programa (episodios en vídeo o exclusivos de la app
+  /// oficial). La interfaz lo escucha para ofrecer «Abrir en Spotify».
+  final ValueNotifier<String?> episodioRestringido = ValueNotifier(null);
   bool premiumChecked = false;
   bool isPremium = true;
   PlaybackBackend? _fallbackBackend;
@@ -334,6 +339,90 @@ class PlayerController extends ChangeNotifier {
 
   bool get hayAlgoPorRetomar => _porRetomar != null;
 
+  // ── Cambios rápidos de canción ────────────────────────────────────────────
+  //
+  // Cada clic en una canción o en siguiente/anterior era una petición propia a
+  // /me/player sin esperar a la anterior: llegaban desordenadas, se pisaban en
+  // librespot y, con un 429, los reintentos apilados dejaban el audio mudo.
+
+  /// Generación de la última orden de «reproducir esto»: solo la más reciente
+  /// llega a Spotify; las que se quedaron esperando se descartan.
+  int _generacionPlay = 0;
+  Future<void>? _playEnCurso;
+
+  /// Saltos (siguiente = +1, anterior = −1) pulsados mientras otro salto
+  /// estaba en vuelo. Se envían después, uno a uno y con tope.
+  int _saltosPendientes = 0;
+  Future<void>? _saltoEnCurso;
+  static const int maxSaltosEncadenados = 4;
+
+  /// Pista para la que ya se intentó despertar el audio atascado.
+  String? _recuperacionIntentadaPara;
+
+  /// Ejecuta [accion] cuando termina la orden de reproducción anterior, y solo
+  /// si nadie ha pedido otra cosa mientras tanto («el último gana»). La
+  /// primera orden sale al instante: un clic suelto no espera nada.
+  Future<void> _ultimoGana(Future<void> Function() accion) async {
+    final mia = ++_generacionPlay;
+    while (_playEnCurso != null) {
+      try {
+        await _playEnCurso;
+      } catch (_) {
+        // El error ya se ha mostrado en su propia orden.
+      }
+      if (mia != _generacionPlay || _disposed) return;
+    }
+    if (mia != _generacionPlay || _disposed) return;
+    final tarea = accion();
+    _playEnCurso = tarea;
+    try {
+      await tarea;
+    } finally {
+      if (identical(_playEnCurso, tarea)) _playEnCurso = null;
+    }
+  }
+
+  /// `true` si hay órdenes de reproducción en vuelo o pendientes.
+  @visibleForTesting
+  bool get hayOrdenesEnCurso => _playEnCurso != null || _saltoEnCurso != null;
+
+  /// Serializa siguiente/anterior: si ya hay un salto en vuelo, el nuevo se
+  /// acumula (siguiente y anterior se compensan) y se envía al terminar.
+  Future<void> _saltoSerializado(int direccion) {
+    final enCurso = _saltoEnCurso;
+    if (enCurso != null) {
+      _saltosPendientes = (_saltosPendientes + direccion).clamp(
+        -maxSaltosEncadenados,
+        maxSaltosEncadenados,
+      );
+      return enCurso;
+    }
+    final tarea = _ejecutarSaltos(direccion);
+    _saltoEnCurso = tarea;
+    return tarea.whenComplete(() {
+      if (identical(_saltoEnCurso, tarea)) _saltoEnCurso = null;
+    });
+  }
+
+  Future<void> _ejecutarSaltos(int primera) async {
+    _saltosPendientes = 0;
+    try {
+      await (primera > 0 ? _nextAhora() : _previousAhora());
+      while (_saltosPendientes != 0 && !_disposed && !enModoFallback) {
+        // Spotify ha pedido frenar: los saltos acumulados ya no tienen sentido.
+        if (api.frenoCortoDe('/me/player') != null ||
+            api.esperaDe('/me/player') != null) {
+          break;
+        }
+        final dir = _saltosPendientes.sign;
+        _saltosPendientes -= dir;
+        await (dir > 0 ? _nextAhora() : _previousAhora());
+      }
+    } finally {
+      _saltosPendientes = 0;
+    }
+  }
+
   void _fijarPosicion(int ms) {
     _lastSyncedProgress = ms;
     _ultimoAnclajeMs = _relojDePosicion.elapsedMilliseconds;
@@ -605,6 +694,10 @@ class PlayerController extends ChangeNotifier {
             avanzo ||
             (pistaCambio && next.progressMs > 0) ||
             esperandoMs >= _limiteEsperaConfirmacionMs;
+        final atascado = next.isPlaying &&
+            !avanzo &&
+            esperandoMs >= _limiteEsperaConfirmacionMs;
+        if (atascado) _despertarAudioAtascado(next);
         if (confirmado) {
           _liberarConfirmacionReloj();
         } else {
@@ -675,6 +768,20 @@ class PlayerController extends ChangeNotifier {
       }
       _schedulePoll(siguienteEspera);
     }
+  }
+
+  /// Spotify dice que suena pero la posición no avanza tras un cambio de
+  /// canción: librespot se ha quedado sin audio (típico tras varios saltos
+  /// seguidos). Un seek a la posición actual le obliga a reabrir el stream.
+  /// Se intenta una sola vez por pista para no entrar en bucle.
+  void _despertarAudioAtascado(Playback next) {
+    final uri = next.track?.uri;
+    if (uri == null || uri.isEmpty || _recuperacionIntentadaPara == uri) return;
+    if (_playEnCurso != null || _saltoEnCurso != null) return;
+    _recuperacionIntentadaPara = uri;
+    unawaited(
+      api.seek(next.progressMs).then((_) {}, onError: (Object _) {}),
+    );
   }
 
   Playback _conservarVolumenPendiente(Playback next) {
@@ -877,7 +984,9 @@ class PlayerController extends ChangeNotifier {
       } else if (e.isForbidden && siProhibido != null && await siProhibido()) {
         return false;
       } else {
-        lastError = e.isForbidden
+        lastError = e.message == avisoEpisodioRestringido
+            ? e.message
+            : e.isForbidden
             ? 'Spotify rechazó la acción: ${e.message}'
             : '$e';
         notifyListeners();
@@ -952,6 +1061,12 @@ class PlayerController extends ChangeNotifier {
   Future<void> next() async {
     if (enModoFallback) return _fallbackBackend!.next();
     if (!isPremium) return;
+    return _saltoSerializado(1);
+  }
+
+  Future<void> _nextAhora() async {
+    if (enModoFallback) return _fallbackBackend!.next();
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
     if (guardada != null) return _retomarGuardada(guardada);
@@ -981,6 +1096,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
+    if (enModoFallback) return _fallbackBackend!.previous();
+    if (!isPremium) return;
+    return _saltoSerializado(-1);
+  }
+
+  Future<void> _previousAhora() async {
     if (enModoFallback) return _fallbackBackend!.previous();
     if (!isPremium) return;
     _mandoDelUsuario = true;
@@ -1520,7 +1641,7 @@ class PlayerController extends ChangeNotifier {
     _aleatorioInteligente = false;
     _lastContextUri = contextUri;
     _lastUris = null;
-    await _withDevice(
+    await _ultimoGana(() => _withDevice(
       () async {
         try {
           await api.play(
@@ -1544,7 +1665,7 @@ class PlayerController extends ChangeNotifier {
         }
       },
       autoPlayEnFallback: false,
-    );
+    ));
     if (enModoFallback) {
       await _fallbackBackend!.playContext(
         contextUri,
@@ -1587,10 +1708,10 @@ class PlayerController extends ChangeNotifier {
     // Spotify solo admite offset con un contexto de álbum o playlist.
     // Para una cola de URIs, la primera de la petición es la que debe sonar.
     final cola = uris.sublist(inicio);
-    await _withDevice(
+    await _ultimoGana(() => _withDevice(
       () => _reproducirUris(cola, posicionMs: posicionMs),
       autoPlayEnFallback: false,
-    );
+    ));
     if (enModoFallback) {
       await _fallbackBackend!.playLista(
         uris,
@@ -1613,14 +1734,64 @@ class PlayerController extends ChangeNotifier {
     _aleatorioInteligente = false;
     _lastContextUri = null;
     _lastUris = null;
-    await _withDevice(
+    await _ultimoGana(() => _withDevice(
       () => _reproducirUris([uri]),
       autoPlayEnFallback: false,
-    );
+    ));
     if (enModoFallback) {
       await _fallbackBackend!.playTrack(uri, pista: pista);
     }
   }
+
+  /// Reproduce un episodio de pódcast. Con [programaUri] (la ficha del
+  /// pódcast ya lo conoce) se envía como `context_uri` del programa con el
+  /// episodio de `offset`, que es como lo hace la app oficial; sin él se
+  /// prueba la URI suelta y, si Spotify responde «Restriction violated», se
+  /// busca su programa y se reintenta con ese contexto.
+  Future<void> playEpisodio(Track episodio, {String? programaUri}) async {
+    if (enModoFallback) {
+      return _fallbackBackend!.playTrack(episodio.uri, pista: episodio);
+    }
+    if (!isPremium) return;
+    _mandoDelUsuario = true;
+    _porRetomar = null;
+    _colaLocalActiva = false;
+    _albumDeRespaldoActual = null;
+    _marcarArranque(episodio.uri);
+    _aleatorioInteligente = false;
+    episodioRestringido.value = null;
+    final programa = programaUri != null &&
+            programaUri.startsWith('spotify:show:')
+        ? programaUri
+        : null;
+    _lastContextUri = programa;
+    _lastUris = programa == null ? List.unmodifiable([episodio.uri]) : null;
+    await _ultimoGana(() => _withDevice(
+      () async {
+        if (programa != null) {
+          try {
+            await api.play(
+              deviceId: ourDeviceId,
+              contextUri: programa,
+              offsetUri: episodio.uri,
+            );
+            return;
+          } on ApiException catch (e) {
+            if (!e.isPlaybackRestriction) rethrow;
+            // Algunos programas no aceptan offset por URI: se prueba la URI
+            // suelta (y su propio respaldo) antes de rendirse.
+          }
+        }
+        await _reproducirUris([episodio.uri]);
+      },
+      autoPlayEnFallback: false,
+    ));
+  }
+
+  /// Mensaje claro cuando ni la URI suelta ni el programa funcionan.
+  static const String avisoEpisodioRestringido =
+      'Spotify no permite reproducir este episodio fuera de su app '
+      '(suele pasar con episodios en vídeo o exclusivos). Ábrelo en Spotify.';
 
   Future<void> _reproducirUris(List<String> uris, {int? posicionMs}) async {
     final revision = _revisionPosicion;
@@ -1629,9 +1800,12 @@ class PlayerController extends ChangeNotifier {
       _colaLocalActiva = false;
       _albumDeRespaldoActual = null;
     } on ApiException catch (e) {
-      if (!e.isPlaybackRestriction || !uris.first.startsWith('spotify:track:')) {
-        rethrow;
+      if (!e.isPlaybackRestriction) rethrow;
+      if (uris.first.startsWith('spotify:episode:')) {
+        await _reproducirEpisodioEnPrograma(uris.first, e, revision, posicionMs);
+        return;
       }
+      if (!uris.first.startsWith('spotify:track:')) rethrow;
       if (_disposed || revision != _revisionPosicion) return;
       final contexto = await api.contextoDePista(uris.first);
       if (_disposed || revision != _revisionPosicion) return;
@@ -1647,6 +1821,44 @@ class PlayerController extends ChangeNotifier {
         _albumDeRespaldoActual = contexto.album;
       }
     }
+  }
+
+  Future<void> _reproducirEpisodioEnPrograma(
+    String episodio,
+    ApiException original,
+    int revision,
+    int? posicionMs,
+  ) async {
+    if (_disposed || revision != _revisionPosicion) return;
+    final programa = await api.programaDeEpisodio(episodio);
+    if (_disposed || revision != _revisionPosicion) return;
+    if (programa == null) {
+      _marcarEpisodioRestringido(episodio);
+      throw ApiException(original.status, avisoEpisodioRestringido);
+    }
+    try {
+      await api.play(
+        deviceId: ourDeviceId,
+        contextUri: programa,
+        offsetUri: episodio,
+        positionMs: posicionMs,
+      );
+      _lastContextUri = programa;
+      _lastUris = null;
+      _colaLocalActiva = false;
+      _albumDeRespaldoActual = null;
+    } on ApiException catch (e) {
+      if (!e.isPlaybackRestriction) rethrow;
+      _marcarEpisodioRestringido(episodio);
+      throw ApiException(e.status, avisoEpisodioRestringido);
+    }
+  }
+
+  void _marcarEpisodioRestringido(String uri) {
+    // Se pone a null antes para que dos fallos seguidos con el mismo episodio
+    // vuelvan a avisar.
+    episodioRestringido.value = null;
+    episodioRestringido.value = uri;
   }
 
   Future<void> addToQueue(String uri, {Track? pista}) async {
@@ -1673,6 +1885,7 @@ class PlayerController extends ChangeNotifier {
     _fallbackBackend?.dispose();
     progressMs.dispose();
     currentUri.dispose();
+    episodioRestringido.dispose();
     super.dispose();
   }
 }

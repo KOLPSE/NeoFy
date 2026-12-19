@@ -42,6 +42,7 @@ class Settings extends ChangeNotifier {
   bool get sidebarDerechoPlegado => config.sidebarDerechoPlegado;
   double? get anchoSidebarDerecho => config.anchoSidebarDerecho;
   int get bitrate => config.bitrate;
+  int get cacheAudioMb => config.cacheAudioMb;
   CanalActualizacion get canalActualizacion => config.canalActualizacion;
   bool get esCanalPreview =>
       config.canalActualizacion == CanalActualizacion.preview;
@@ -140,6 +141,14 @@ class Settings extends ChangeNotifier {
   Future<void> setBitrate(int valor) async {
     if (config.bitrate == valor) return;
     config.bitrate = valor;
+    notifyListeners();
+    await config.save();
+  }
+
+  Future<void> setCacheAudioMb(int mb) async {
+    final valido = cacheAudioValida(mb);
+    if (config.cacheAudioMb == valido) return;
+    config.cacheAudioMb = valido;
     notifyListeners();
     await config.save();
   }

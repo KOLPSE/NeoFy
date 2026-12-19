@@ -53,6 +53,16 @@ class LikedStore extends ChangeNotifier {
   bool _cacheActualizada = false;
   int _cambiosPendientes = 0;
 
+  /// Formato de `biblioteca.json`. La versión 2 guarda `addedAt` en cada
+  /// pista; una caché anterior sin ninguna fecha se completa en segundo plano
+  /// una sola vez para que la columna «Fecha de adición» no salga vacía.
+  static const int versionCache = 2;
+  bool _cacheSinFechas = false;
+  bool _refrescandoFechas = false;
+
+  /// `true` mientras se completan las fechas de una caché antigua.
+  bool get refrescandoFechas => _refrescandoFechas;
+
   bool get tieneUrisDeBiblioteca => _urisCargadas && _guardadas.isNotEmpty;
   Iterable<String> get urisGuardadas => _guardadas;
 
@@ -88,6 +98,8 @@ class LikedStore extends ChangeNotifier {
       biblioteca
         ..clear()
         ..addAll(parsed.pistas);
+      _cacheSinFechas = (parsed.version ?? 1) < versionCache &&
+          parsed.pistas.every((t) => t.addedAt == null);
       seedSaved(parsed.pistas.map((t) => t.uri));
       totalBiblioteca = parsed.total ?? parsed.pistas.length;
       _bibliotecaCompleta = true;
@@ -146,6 +158,7 @@ class LikedStore extends ChangeNotifier {
     final temporal = File('${destino.path}.tmp');
     try {
       final contenido = jsonEncode({
+        'version': versionCache,
         'total': totalBiblioteca ?? biblioteca.length,
         'pistas': [for (final t in biblioteca) t.aLocal()],
       });
@@ -162,6 +175,9 @@ class LikedStore extends ChangeNotifier {
     if (_cargandoBiblioteca) return;
     if (!forzar) {
       await cargarDesdeDisco();
+      if (_bibliotecaCompleta && _cacheSinFechas) {
+        unawaited(completarFechasDeCache());
+      }
       if (_bibliotecaCompleta || _cargandoBiblioteca) return;
     }
     if (_disposed) return;
@@ -193,6 +209,58 @@ class LikedStore extends ChangeNotifier {
     } finally {
       _cargandoBiblioteca = false;
       if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Relee la biblioteca de Spotify sin vaciar la lista visible y solo copia
+  /// las fechas de adición a las pistas que ya están en memoria: así no se
+  /// pierden altas o bajas hechas mientras tanto ni parpadea la pantalla.
+  Future<void> completarFechasDeCache() {
+    final enCurso = _completandoFechas;
+    if (enCurso != null) return enCurso;
+    if (_cargandoBiblioteca || _disposed) return Future.value();
+    final tarea = _completarFechas();
+    _completandoFechas = tarea;
+    return tarea.whenComplete(() => _completandoFechas = null);
+  }
+
+  Future<void>? _completandoFechas;
+
+  Future<void> _completarFechas() async {
+    _cacheSinFechas = false;
+    _refrescandoFechas = true;
+    try {
+      final fechas = <String, DateTime>{};
+      var offset = 0;
+      var quedan = true;
+      while (quedan && !_disposed) {
+        final page = await api.savedTracks(limit: 50, offset: offset);
+        for (final t in page.items) {
+          final f = t.addedAt;
+          if (f != null) fechas[t.uri] = f;
+        }
+        offset += page.rawCount;
+        quedan = page.hasMore && page.rawCount > 0;
+      }
+      if (_disposed || _cargandoBiblioteca || fechas.isEmpty) return;
+      var cambios = 0;
+      for (var i = 0; i < biblioteca.length; i++) {
+        final t = biblioteca[i];
+        final f = fechas[t.uri];
+        if (f != null && t.addedAt == null) {
+          biblioteca[i] = t.copyWith(addedAt: f);
+          cambios++;
+        }
+      }
+      if (cambios > 0) {
+        notifyListeners();
+        await _guardarEnDisco();
+      }
+    } catch (_) {
+      // Sin red o sin permiso: la columna seguirá con guiones hasta el
+      // próximo «Volver a leer la biblioteca».
+    } finally {
+      _refrescandoFechas = false;
     }
   }
 
@@ -326,7 +394,9 @@ class LikedStore extends ChangeNotifier {
   return (total: (map['total'] as num?)?.toInt(), uris: uris);
 }
 
-({int? total, List<Track> pistas})? _decodificarBiblioteca(String contenido) {
+({int? total, int? version, List<Track> pistas})? _decodificarBiblioteca(
+  String contenido,
+) {
   final map = jsonDecode(contenido);
   if (map is! Map<String, dynamic>) return null;
   final crudas = map['pistas'];
@@ -335,5 +405,9 @@ class LikedStore extends ChangeNotifier {
     for (final raw in crudas)
       if (raw is Map<String, dynamic>) ?Track.desdeLocal(raw),
   ];
-  return (total: (map['total'] as num?)?.toInt(), pistas: pistas);
+  return (
+    total: (map['total'] as num?)?.toInt(),
+    version: (map['version'] as num?)?.toInt(),
+    pistas: pistas,
+  );
 }

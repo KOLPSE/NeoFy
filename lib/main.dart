@@ -209,7 +209,18 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       _audioFallbackSidecar.pid ?? _librespot.pid,
       _sidecar.pid,
     ],
+    pidsParaPodar: _procesosPodables,
   );
+
+  /// Procesos cuya memoria se puede devolver al sistema. El del audio queda
+  /// fuera mientras suena: vaciar su working set cada 30 s (Modo
+  /// rendimiento) o al minimizar obliga a recargar del disco los búferes y,
+  /// en equipos justos de RAM o con el archivo de paginación tocado, se oye
+  /// a tirones o se queda en silencio unos segundos.
+  List<int?> _procesosPodables() => [
+    if (!_player.state.isPlaying) _audioFallbackSidecar.pid ?? _librespot.pid,
+    _sidecar.pid,
+  ];
 
   late final DiscordRpc _discordRpc = DiscordRpc();
   late final Updater _updater = Updater(
@@ -295,6 +306,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   Timer? _podaAlEsconder;
   Timer? _podaAlEsconderTardia;
   DateTime _ultimoReinicioDeAudio = DateTime.fromMillisecondsSinceEpoch(0);
+  static const _pausaEntreReinicios = Duration(seconds: 20);
+  Timer? _reinicioAplazado;
 
   @override
   void initState() {
@@ -345,6 +358,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _auth.webCatalogRequired.removeListener(_alCambiarWebCatalogRequired);
     _podaAlEsconder?.cancel();
     _podaAlEsconderTardia?.cancel();
+    _reinicioAplazado?.cancel();
     windowManager.removeListener(this);
     trayManager.removeListener(this);
     _mediaKeys.stop();
@@ -542,7 +556,18 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (!_player.isPremium) return;
     debugPrint('Reiniciando el audio (motivo: $motivo)');
     final desde = DateTime.now().difference(_ultimoReinicioDeAudio);
-    if (!porElUsuario && desde < const Duration(seconds: 20)) return;
+    if (!porElUsuario && desde < _pausaEntreReinicios) {
+      // Antes el segundo cambio de altavoz en menos de 20 s se ignoraba y el
+      // audio seguía saliendo por el dispositivo viejo (o por ninguno). Ahora
+      // se aplaza hasta que termina la pausa.
+      _reinicioAplazado ??= Timer(_pausaEntreReinicios - desde, () {
+        _reinicioAplazado = null;
+        unawaited(_reiniciarAudio(motivo: '$motivo (aplazado)'));
+      });
+      return;
+    }
+    _reinicioAplazado?.cancel();
+    _reinicioAplazado = null;
 
     _reiniciandoAudio = true;
     _ultimoReinicioDeAudio = DateTime.now();
@@ -573,8 +598,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _aplicarTechoDeMemoria(activo);
     if (activo) {
       unawaited(_sidecar.stop());
-      ResourceMonitor.devolverMemoriaAlSistema(
-          [_audioFallbackSidecar.pid ?? _librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     }
   }
 
@@ -616,8 +640,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   void _aplicarTechoDeMemoria(bool activo) {
     _ram.techoBytes = activo ? _techoRendimiento : null;
     if (activo) {
-      ResourceMonitor.devolverMemoriaAlSistema(
-          [_audioFallbackSidecar.pid ?? _librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     }
   }
 
@@ -834,8 +857,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     final cache = PaintingBinding.instance.imageCache;
     cache.clear();
     cache.clearLiveImages();
-    ResourceMonitor.devolverMemoriaAlSistema(
-          [_audioFallbackSidecar.pid ?? _librespot.pid, _sidecar.pid]);
+    ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
 
     _podaAlEsconder?.cancel();
     _podaAlEsconder = Timer(const Duration(milliseconds: 500), () {
@@ -843,8 +865,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       final c = PaintingBinding.instance.imageCache;
       c.clear();
       c.clearLiveImages();
-      ResourceMonitor.devolverMemoriaAlSistema(
-          [_audioFallbackSidecar.pid ?? _librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     });
 
     _podaAlEsconderTardia?.cancel();
@@ -854,8 +875,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       c.clear();
       c.clearLiveImages();
       _liberarBibliotecaAlEsconder();
-      ResourceMonitor.devolverMemoriaAlSistema(
-          [_audioFallbackSidecar.pid ?? _librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     });
   }
 

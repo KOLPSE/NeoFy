@@ -6,6 +6,7 @@ import '../core/idiomas_spotify.dart';
 import '../core/settings.dart';
 import 'controles_neofy.dart';
 import 'texto_traducido.dart';
+import 'paneles_neofy.dart';
 
 class BotonDeIdioma extends StatelessWidget {
   const BotonDeIdioma({super.key, required this.settings});
@@ -48,9 +49,18 @@ class BotonDeIdioma extends StatelessWidget {
 }
 
 Future<void> mostrarSelectorDeIdioma(BuildContext context, Settings settings) {
-  return showDialogTraducido<void>(
+  return mostrarPanelNeoFy<void>(
     context: context,
-    builder: (context) => _DialogoDeIdioma(settings: settings),
+    key: const ValueKey('panel-idioma-spotify'),
+    titulo: 'Idioma de Spotify',
+    ancho: 468,
+    contenido: (ctx) => _DialogoDeIdioma(settings: settings),
+    acciones: (ctx) => [
+      TextButton(
+        onPressed: () => Navigator.of(ctx).pop(),
+        child: T('Cerrar'),
+      ),
+    ],
   );
 }
 
@@ -102,9 +112,7 @@ class _DialogoDeIdiomaState extends State<_DialogoDeIdioma> {
     final preferido = widget.settings.idiomaPreferido;
     final lista = _filtrados;
 
-    return AlertDialog(
-      title: T('Idioma de Spotify'),
-      content: SizedBox(
+    return SizedBox(
         width: 420,
         height: 460,
         child: Column(
@@ -162,14 +170,7 @@ class _DialogoDeIdiomaState extends State<_DialogoDeIdioma> {
             ),
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: T('Cerrar'),
-        ),
-      ],
-    );
+      );
   }
 }
 
