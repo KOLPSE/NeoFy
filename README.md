@@ -38,10 +38,11 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 - **Reproducción**: aleatorio inteligente y reanudación de la última pista al abrir la app.
 - **Letras sincronizadas**: resaltado por líneas o por palabras, ajuste manual de desfase por
   canción y sincronización adaptativa mediante detección de voz.
-- **Temas**: cinco temas integrados (`NeoFy Nocturno`, `NeoFy Claro`, `Liquid Glass`,
-  `Material claro` y `Material oscuro`), modo **Automático** según el tema del sistema,
-  personalización de paleta en los temas Material y soporte para temas de usuario en texto
-  que se recargan al guardar ([`TEMAS.md`](TEMAS.md)).
+- En **Ajustes → Apariencia e idioma** puedes elegir NeoFy, Reducido o Clásico.
+  El brillo puede ser claro, oscuro o automático. El acento y la densidad se guardan
+  por separado. Reducido deja la cola en el centro y carga solo el historial en Inicio.
+- **Modo Fluido** anima las portadas y señala los cambios de Me gusta y la cola.
+  Respeta la preferencia del sistema para reducir el movimiento y se pausa en modo rendimiento.
 - **Modo rendimiento**: sustituye las carátulas por mosaicos de color generados y reduce el
   uso de RAM por debajo de 100 MB sin afectar al audio.
 - **Integración con el escritorio**: teclas multimedia globales, bandeja del sistema, SMTC en
