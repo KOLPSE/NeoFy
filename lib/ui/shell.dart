@@ -701,6 +701,7 @@ class _AppShellState extends State<AppShell> {
   Widget _scaffold(BuildContext context) {
     final estilo = EstiloNeoFy.de(context);
     final hayCristal = estilo.hayCristal;
+    final unidos = estilo.panelesUnidos;
     final nocturno = estilo.usaInterfazNocturna;
     final colores = Theme.of(context).colorScheme;
     return AtajosDeEscritorio(
@@ -827,8 +828,10 @@ class _AppShellState extends State<AppShell> {
                       ? anchoDerBase.clamp(kAnchoMinSidebarDer, maxDerDisponible)
                       : kAnchoDefectoSidebarDer;
 
-                  final contenido = Padding(
-                    padding: estilo.esExperimental
+                  final contenido = ColoredBox(
+                    color: unidos ? colores.surfaceContainer : Colors.transparent,
+                    child: Padding(
+                    padding: unidos ? EdgeInsets.zero : estilo.esExperimental
                         ? const EdgeInsets.fromLTRB(8, 0, 8, 8)
                         : (nocturno
                               ? const EdgeInsets.fromLTRB(8, 4, 8, 6)
@@ -976,8 +979,8 @@ class _AppShellState extends State<AppShell> {
                         if (!izqPlegado)
                           _SeparadorRedimensionable(
                             key: const ValueKey('separador-sidebar-izq'),
-                            ancho: nocturno ? 8 : 6,
-                            lineaVisible: !nocturno && !hayCristal,
+                            ancho: unidos ? 4 : nocturno ? 8 : 6,
+                            lineaVisible: unidos || (!nocturno && !hayCristal),
                             onDragStart: () => setState(
                               () => _anchoIzqDrag = anchoIzqEfectivo,
                             ),
@@ -1006,7 +1009,7 @@ class _AppShellState extends State<AppShell> {
                               );
                             },
                           )
-                        else if (nocturno)
+                        else if (nocturno && !unidos)
                           const SizedBox(width: 8)
                         else if (!hayCristal)
                           const VerticalDivider(width: 1),
@@ -1020,7 +1023,7 @@ class _AppShellState extends State<AppShell> {
                             shape: nocturno
                                 ? RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(
-                                      estilo.radio,
+                                      estilo.radioPanel,
                                     ),
                                   )
                                 : null,
@@ -1061,8 +1064,8 @@ class _AppShellState extends State<AppShell> {
                           if (derExpandido)
                             _SeparadorRedimensionable(
                               key: const ValueKey('separador-sidebar-der'),
-                              ancho: nocturno ? 8 : 6,
-                              lineaVisible: !nocturno && !hayCristal,
+                              ancho: unidos ? 4 : nocturno ? 8 : 6,
+                              lineaVisible: unidos || (!nocturno && !hayCristal),
                               onDragStart: () => setState(
                                 () => _anchoDerDrag = anchoDerEfectivo,
                               ),
@@ -1091,7 +1094,7 @@ class _AppShellState extends State<AppShell> {
                                 );
                               },
                             )
-                          else if (nocturno)
+                          else if (nocturno && !unidos)
                             const SizedBox(width: 8)
                           else if (!hayCristal)
                             const VerticalDivider(width: 1),
@@ -1104,7 +1107,7 @@ class _AppShellState extends State<AppShell> {
                         ],
                       ],
                     ),
-                  );
+                  ));
                   return Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1916,7 +1919,7 @@ class _AppShellState extends State<AppShell> {
       color: colores.surfaceContainer,
       shape: estilo.usaInterfazNocturna
           ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(estilo.radio),
+              borderRadius: BorderRadius.circular(estilo.radioPanel),
             )
           : null,
       clipBehavior: estilo.usaInterfazNocturna ? Clip.antiAlias : Clip.none,
@@ -5812,7 +5815,7 @@ class _ChipFiltroBiblioteca extends StatelessWidget {
                   softWrap: false,
                   style: tema.textTheme.bodyMedium?.copyWith(
                     fontSize: 14,
-                    color: activo ? Colors.black : colores.onSurface,
+                    color: activo ? colores.surface : colores.onSurface,
                     fontWeight: FontWeight.w400,
                   ),
                 ),

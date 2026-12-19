@@ -549,7 +549,7 @@ class _RightSidebarState extends State<RightSidebar> {
                   ? colores.surfaceContainerHigh
                   : (nocturno ? colores.surfaceContainer : colores.surface),
               borderRadius: nocturno
-                  ? BorderRadius.circular(estilo.radio)
+                  ? BorderRadius.circular(estilo.radioPanel)
                   : null,
             ),
             alignment: Alignment.center,
@@ -579,7 +579,7 @@ class _RightSidebarState extends State<RightSidebar> {
             : colores.surfaceContainerLow,
         shape: nocturno
             ? RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(estilo.radio),
+                borderRadius: BorderRadius.circular(estilo.radioPanel),
               )
             : null,
         clipBehavior: nocturno ? Clip.antiAlias : Clip.none,

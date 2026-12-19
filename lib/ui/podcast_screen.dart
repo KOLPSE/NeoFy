@@ -252,19 +252,19 @@ class _PodcastScreenState extends State<PodcastScreen> {
                                         key: ValueKey(
                                           'play-episodio-${track.uri}',
                                         ),
-                                        color: Colors.white,
+                                        color: colores.onSurface,
                                         shape: const CircleBorder(),
                                         clipBehavior: Clip.antiAlias,
                                         child: InkWell(
                                           onTap: () => puedeReproducirAqui
                                               ? _reproducir(track)
                                               : _abrirEnSpotify(track),
-                                          child: const SizedBox.square(
+                                          child: SizedBox.square(
                                             dimension: 32,
                                             child: Icon(
                                               Icons.play_arrow_rounded,
                                               size: 20,
-                                              color: Colors.black,
+                                              color: colores.surface,
                                             ),
                                           ),
                                         ),

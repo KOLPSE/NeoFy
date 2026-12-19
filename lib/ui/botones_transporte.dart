@@ -123,7 +123,7 @@ class _BotonPlayExpresivoState extends State<BotonPlayExpresivo>
                             widget.sonando
                                 ? Icons.pause_rounded
                                 : Icons.play_arrow_rounded,
-                            color: Colors.black,
+                            color: esquema.surface,
                             size: 22,
                           ),
                         ),

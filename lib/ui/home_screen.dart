@@ -1298,7 +1298,7 @@ class _FondoAmbientalInicio extends StatelessWidget {
             final acento = (!rendimiento && hover != null)
                 ? normalizarColorAmbiental(hover)
                 : _baseAmbiental;
-            final superior = Color.lerp(fondoBase, acento, 0.45)!;
+            final superior = Color.lerp(fondoBase, acento, Theme.of(context).brightness == Brightness.light ? 0.18 : 0.45)!;
             final medio = Color.lerp(
               fondoBase,
               acento,
@@ -1411,7 +1411,9 @@ class _CabeceraChipsInicioDelegate extends SliverPersistentHeaderDelegate {
                       minimumSize: const Size.square(32),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       padding: EdgeInsets.zero,
-                      foregroundColor: Colors.white.withValues(alpha: 0.72),
+                      foregroundColor: Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: 0.72),
                     ),
                   ),
                 ],
@@ -1478,8 +1480,10 @@ class _CabeceraSeccionExpandidaDelegate extends SliverPersistentHeaderDelegate {
                       minimumSize: const Size.square(36),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       padding: EdgeInsets.zero,
-                      foregroundColor: Colors.white,
-                      backgroundColor: Colors.white.withValues(alpha: 0.10),
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      backgroundColor: Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: 0.10),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1488,10 +1492,10 @@ class _CabeceraSeccionExpandidaDelegate extends SliverPersistentHeaderDelegate {
                       titulo,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.w700,
-                        color: Colors.white,
+                        color: Theme.of(context).colorScheme.onSurface,
                         height: 1.2,
                       ),
                     ),
@@ -1535,10 +1539,10 @@ class _CabeceraSeccionHome extends StatelessWidget {
               titulo,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 24,
                 fontWeight: FontWeight.w700,
-                color: Colors.white,
+                color: Theme.of(context).colorScheme.onSurface,
                 height: 1.2,
               ),
             ),
@@ -1581,9 +1585,11 @@ class _EnlaceMostrarTodoState extends State<_EnlaceMostrarTodo> {
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w700,
-              color: _hovered ? Colors.white : const Color(0xFFB3B3B3),
+              color: _hovered
+                  ? Theme.of(context).colorScheme.onSurface
+                  : Theme.of(context).colorScheme.onSurfaceVariant,
               decoration: _hovered ? TextDecoration.underline : null,
-              decorationColor: Colors.white,
+              decorationColor: Theme.of(context).colorScheme.onSurface,
             ),
           ),
         ),
@@ -2319,10 +2325,13 @@ class _ChipInicioState extends State<_ChipInicio> {
 
     final sinAnimar =
         modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
+    // Chip claro sobre oscuro y al revés: se invierte con el brillo.
     final fondo = widget.seleccionado
-        ? Colors.white
-        : Colors.white.withValues(alpha: _hovered ? 0.16 : 0.10);
-    final textoColor = widget.seleccionado ? Colors.black : Colors.white;
+        ? colores.onSurface
+        : colores.onSurface.withValues(alpha: _hovered ? 0.16 : 0.10);
+    final textoColor = widget.seleccionado
+        ? contrasteSobre(colores.onSurface)
+        : colores.onSurface;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -2511,7 +2520,9 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
               : const Duration(milliseconds: 300),
           curve: Curves.easeOut,
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: _hovered ? 0.20 : 0.10),
+            color: Theme.of(
+              context,
+            ).colorScheme.onSurface.withValues(alpha: _hovered ? 0.20 : 0.10),
             borderRadius: BorderRadius.circular(4),
           ),
           clipBehavior: Clip.antiAlias,
@@ -2546,10 +2557,10 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
                             widget.item.titulo,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: Theme.of(context).colorScheme.onSurface,
                               height: 1.15,
                             ),
                           )
@@ -2557,10 +2568,10 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
                             widget.item.titulo,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: Theme.of(context).colorScheme.onSurface,
                               height: 1.15,
                             ),
                           ),
@@ -2576,7 +2587,7 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
                         padding: const EdgeInsets.only(right: 8, left: 4),
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1ED760),
+                            color: Theme.of(context).colorScheme.primary,
                             shape: BoxShape.circle,
                             boxShadow: modoRendimiento.value
                                 ? null
@@ -2600,7 +2611,9 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
                                 child: Icon(
                                   Icons.play_arrow_rounded,
                                   size: playIconSize,
-                                  color: Colors.black,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onPrimary,
                                 ),
                               ),
                             ),
@@ -2712,8 +2725,8 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
                         colores: colores,
                         tamano: 48,
                         iconoTamano: 26,
-                        iconoColor: Colors.black,
-                        fondoColor: const Color(0xFF1ED760),
+                        iconoColor: colores.onPrimary,
+                        fondoColor: colores.primary,
                         sombraWeb: true,
                         ignorarPuntero: !mostrarBoton,
                       ),
@@ -2760,7 +2773,9 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
               ? Duration.zero
               : const Duration(milliseconds: 150),
           decoration: BoxDecoration(
-            color: _hovered ? const Color(0xFF1F1F1F) : Colors.transparent,
+            color: _hovered
+                ? Theme.of(context).colorScheme.surfaceContainerHigh
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
           ),
           clipBehavior: Clip.antiAlias,

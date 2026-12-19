@@ -42,10 +42,7 @@ class LikedScreen extends StatefulWidget {
 }
 
 class _LikedScreenState extends State<LikedScreen> {
-  /// 56 px en el tema Experimental (filas de Spotify); 64 px en los demás.
-  double get _altoFila => EstiloNeoFy.de(context).esExperimental
-      ? MedidasTablaPistas.altoFila
-      : 64.0;
+  double get _altoFila => EstiloNeoFy.de(context).altoPista;
 
   static const int _radioPortadas = 25;
 

@@ -406,6 +406,7 @@ class _TrackTileState extends State<TrackTile> {
                 : null;
         return ListTile(
           dense: true,
+          visualDensity: EstiloNeoFy.de(context).densidadCompacta ? VisualDensity.compact : null,
           tileColor: experimental ? fondo : null,
           hoverColor: experimental ? Colors.transparent : null,
           shape: experimental
@@ -541,17 +542,18 @@ class _TrackTileState extends State<TrackTile> {
         EdgeInsets.symmetric(
           horizontal: compacto ? 10 : MedidasTablaPistas.margen,
         );
+    final densa = compacto || EstiloNeoFy.de(context).densidadCompacta;
     final hueco = compacto ? 10.0 : MedidasTablaPistas.hueco;
     final estiloTitulo = (theme.textTheme.bodyLarge ?? const TextStyle())
         .copyWith(
-          fontSize: compacto ? 14 : 16,
+          fontSize: densa ? 14 : 16,
           height: 1.3,
           fontWeight: FontWeight.w400,
           color: isCurrent ? colores.primary : colores.onSurface,
         );
     final estiloGris = (theme.textTheme.bodyMedium ?? const TextStyle())
         .copyWith(
-          fontSize: compacto ? 12 : 14,
+          fontSize: densa ? 12 : 14,
           height: 1.3,
           fontWeight: FontWeight.w400,
           color: colores.onSurfaceVariant,
@@ -650,7 +652,7 @@ class _TrackTileState extends State<TrackTile> {
             splashColor: Colors.transparent,
             focusColor: colores.onSurface.withValues(alpha: 0.10),
             child: SizedBox(
-              height: MedidasTablaPistas.altoFila,
+              height: EstiloNeoFy.de(context).altoPista,
               child: Padding(
                 padding: relleno,
                 child: Row(

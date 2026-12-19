@@ -106,7 +106,7 @@ class CabeceraColeccion extends StatelessWidget {
     final experimental = EstiloNeoFy.de(context).esExperimental;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compacta = constraints.maxWidth < 600;
+        final compacta = constraints.maxWidth < 600 || EstiloNeoFy.de(context).densidadCompacta;
         final size = experimental
             ? (compacta
                   ? 104.0
@@ -114,7 +114,7 @@ class CabeceraColeccion extends StatelessWidget {
             : (compacta ? 88.0 : 152.0);
         final fondo = colors.surfaceContainer;
         final fondoSuave = colorAcentoFondo != null
-            ? Color.lerp(colors.surfaceContainerHigh, colorAcentoFondo!, 0.62)!
+            ? Color.lerp(colors.surfaceContainerHigh, colorAcentoFondo!, theme.brightness == Brightness.light ? 0.22 : 0.62)!
             : Color.lerp(colors.surfaceContainerHigh, colors.primary, 0.14)!;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

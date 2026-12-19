@@ -656,6 +656,34 @@ Movimiento _movimiento(
   );
 }
 
+/// Opciones de interfaz que no dependen de la paleta: el diseño (preset) y
+/// los interruptores acotados de Ajustes → Apariencia.
+class OpcionesDeInterfaz {
+  const OpcionesDeInterfaz({
+    this.preset = PresetDeInterfaz.neofy,
+    this.densidadCompacta = false,
+    this.panelesSeparados = true,
+    this.fluido = false,
+  });
+
+  final PresetDeInterfaz preset;
+  final bool densidadCompacta;
+  final bool panelesSeparados;
+  final bool fluido;
+
+  /// Lo que se veía con [tema] antes de separar diseño y brillo.
+  factory OpcionesDeInterfaz.equivalentesA(Tema tema) =>
+      OpcionesDeInterfaz(preset: presetEquivalenteDeTema(tema.id));
+}
+
+/// Muelles del Modo Fluido: amortiguación ~0,79 (rebote 0,25) y algo más
+/// lentos que los de serie para que el asentamiento ronde 0,35–0,5 s.
+const Movimiento kMovimientoFluido = Movimiento(
+  esquema: EsquemaDeMovimiento.expresivo,
+  rebote: 0.25,
+  velocidad: 0.9,
+);
+
 class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   const EstiloNeoFy({
     required this.cristal,
@@ -667,6 +695,10 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     this.movimiento = Movimiento.porDefecto,
     this.progreso = EstiloDeProgreso.linea,
     this.carpeta,
+    this.presetExplicito,
+    this.densidadCompacta = false,
+    this.panelesSeparados = true,
+    this.fluido = false,
   });
 
   final Cristal cristal;
@@ -678,6 +710,15 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   final EstiloDeProgreso progreso;
   final String idDelTema;
   final String? carpeta;
+  /// Diseño elegido en Ajustes; null en temas construidos sin opciones.
+  final PresetDeInterfaz? presetExplicito;
+  final bool densidadCompacta;
+  final bool panelesSeparados;
+
+  /// Modo Fluido pedido por el usuario. Los widgets lo combinan con el modo
+  /// rendimiento y con «Reducir movimiento» antes de animar (ver
+  /// `fluidoActivo` en `ui/movimiento.dart`).
+  final bool fluido;
 
   static const EstiloNeoFy neutro = EstiloNeoFy(
     cristal: Cristal.ninguno,
@@ -686,14 +727,32 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     idDelTema: kIdTemaPorDefecto,
   );
 
+  /// Diseño activo. Sin preset explícito se deduce del id del tema, como
+  /// antes de existir los presets.
+  PresetDeInterfaz get preset =>
+      presetExplicito ?? presetEquivalenteDeTema(idDelTema);
+
   bool get navegacionEnPildora => navegacion == EstiloDeNavegacion.pildora;
 
-  bool get esExperimental => idDelTema == kIdTemaExperimental;
+  /// Diseño NeoFy (antes «Experimental») o su variante Reducido, en claro o
+  /// en oscuro. El nombre se conserva porque lo consultan muchas pantallas.
+  bool get esExperimental => preset != PresetDeInterfaz.clasico;
+
+  /// Preset «Reducido»: sin panel derecho, cabeceras sencillas, menos
+  /// imágenes y animaciones.
+  bool get esReducido => preset == PresetDeInterfaz.reducido;
+
+  bool get panelesUnidos => esExperimental && !panelesSeparados;
+  double get radioPanel => panelesUnidos ? 0 : radio;
+  double get altoPista => esExperimental
+      ? (densidadCompacta ? 46 : 56)
+      : (densidadCompacta ? 56 : 64);
 
   bool get usaInterfazNocturna =>
       idDelTema == kIdTemaNocturno ||
       idDelTema == kIdTemaClaro ||
-      idDelTema == kIdTemaExperimental;
+      idDelTema == kIdTemaExperimental ||
+      idDelTema == kIdTemaExperimentalClaro;
 
   double radioDeCaratula(double lado) =>
       radioCaratula < lado * 0.28 ? radioCaratula : lado * 0.28;
@@ -724,6 +783,10 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     EstiloDeProgreso? progreso,
     String? idDelTema,
     String? carpeta,
+    PresetDeInterfaz? preset,
+    bool? densidadCompacta,
+    bool? panelesSeparados,
+    bool? fluido,
   }) =>
       EstiloNeoFy(
         cristal: cristal ?? this.cristal,
@@ -735,6 +798,10 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
         progreso: progreso ?? this.progreso,
         idDelTema: idDelTema ?? this.idDelTema,
         carpeta: carpeta ?? this.carpeta,
+        presetExplicito: preset ?? presetExplicito,
+        densidadCompacta: densidadCompacta ?? this.densidadCompacta,
+        panelesSeparados: panelesSeparados ?? this.panelesSeparados,
+        fluido: fluido ?? this.fluido,
       );
 
   @override
@@ -750,6 +817,10 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
       progreso: t < 0.5 ? progreso : otro.progreso,
       idDelTema: t < 0.5 ? idDelTema : otro.idDelTema,
       carpeta: t < 0.5 ? carpeta : otro.carpeta,
+      presetExplicito: t < 0.5 ? presetExplicito : otro.presetExplicito,
+      densidadCompacta: t < 0.5 ? densidadCompacta : otro.densidadCompacta,
+      panelesSeparados: t < 0.5 ? panelesSeparados : otro.panelesSeparados,
+      fluido: t < 0.5 ? fluido : otro.fluido,
     );
   }
 }
@@ -849,7 +920,8 @@ WidgetStateProperty<BorderSide?> bordeDeBotonContorneado(ColorScheme esquema) =>
       return BorderSide(color: esquema.outline);
     });
 
-ThemeData construirThemeData(Tema tema) {
+ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
+  final interfaz = opciones ?? OpcionesDeInterfaz.equivalentesA(tema);
   final esquema = esquemaDeTema(tema);
   final radio = tema.radio;
   final formas = tema.escalaDeFormas;
@@ -884,7 +956,7 @@ ThemeData construirThemeData(Tema tema) {
   final transparente = tema.cristal.activo || tema.fondo.hayAlgoQuePintar;
 
   final oscuro = tema.esOscuro;
-  final experimental = tema.id == kIdTemaExperimental;
+  final experimental = interfaz.preset != PresetDeInterfaz.clasico;
   WidgetStateProperty<BorderSide?> anilloFocoTeclado({
     WidgetStateProperty<BorderSide?>? base,
   }) {
@@ -892,7 +964,7 @@ ThemeData construirThemeData(Tema tema) {
       if (estados.contains(WidgetState.focused) &&
           FocusManager.instance.highlightMode ==
               FocusHighlightMode.traditional) {
-        return const BorderSide(color: Colors.white, width: 2);
+        return BorderSide(color: esquema.onSurface, width: 2);
       }
       return base?.resolve(estados);
     });
@@ -912,7 +984,8 @@ ThemeData construirThemeData(Tema tema) {
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
     hoverColor: esquema.primary.withValues(alpha: 0.06),
-    focusColor: experimental ? Colors.white.withValues(alpha: 0.12) : null,
+    focusColor:
+        experimental ? esquema.onSurface.withValues(alpha: 0.12) : null,
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
         overlayColor: overlayDeBotonPlano(esquema),
@@ -1097,10 +1170,14 @@ ThemeData construirThemeData(Tema tema) {
         radio: radio,
         radioCaratula: tema.radioCaratula,
         navegacion: tema.navegacion,
-        movimiento: tema.movimiento,
+        movimiento: interfaz.fluido ? kMovimientoFluido : tema.movimiento,
         progreso: tema.progreso,
         idDelTema: tema.id,
         carpeta: tema.carpeta,
+        presetExplicito: interfaz.preset,
+        densidadCompacta: interfaz.densidadCompacta,
+        panelesSeparados: interfaz.panelesSeparados,
+        fluido: interfaz.fluido,
       ),
     ],
   );

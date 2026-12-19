@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/traductor.dart';
+import '../core/temas.dart';
 
 /// Texto fijo de la interfaz en el idioma de Ajustes, al momento (las frases
 /// del diccionario no esperan a la red).
@@ -71,6 +72,7 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
 
   @override
   Widget build(BuildContext context) {
+    final densa = EstiloNeoFy.de(context).densidadCompacta;
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
     final fondo = widget.seleccionada
@@ -80,14 +82,14 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
         : Colors.transparent;
     final estiloTitulo = (tema.textTheme.bodyLarge ?? const TextStyle())
         .copyWith(
-          fontSize: 16,
+          fontSize: densa ? 14 : 16,
           height: 1.25,
           fontWeight: FontWeight.w400,
           color: widget.sonando ? colores.primary : colores.onSurface,
         );
     final estiloSubtitulo = (tema.textTheme.bodyMedium ?? const TextStyle())
         .copyWith(
-          fontSize: 14,
+          fontSize: densa ? 12 : 14,
           height: 1.3,
           fontWeight: FontWeight.w400,
           color: colores.onSurfaceVariant,
@@ -111,9 +113,9 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
               splashColor: Colors.transparent,
               focusColor: colores.onSurface.withValues(alpha: 0.10),
               child: SizedBox(
-                height: 64,
+                height: densa ? 52 : 64,
                 child: Padding(
-                  padding: const EdgeInsets.all(8),
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: densa ? 4 : 8),
                   child: Row(
                     children: [
                       widget.portada(_encima),

@@ -602,7 +602,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     end: Alignment.bottomCenter,
                     stops: const [0.0, 0.55, 1.0],
                     colors: [
-                      Colors.black.withValues(alpha: art != null ? 0.22 : 0.0),
+                      colores.surface.withValues(alpha: art != null ? 0.22 : 0.0),
                       colores.surface.withValues(alpha: 0.65),
                       colores.surface,
                     ],

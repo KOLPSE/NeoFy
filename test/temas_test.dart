@@ -355,12 +355,13 @@ void main() {
       expect(ids, isNot(contains(kIdTemaDelSistema)));
     });
 
-    test('solo incluye NeoFy Nocturno, NeoFy Claro y NeoFy Experimental', () {
+    test('paletas claras y oscuras de ambos diseños', () {
       final ids = temasIncluidos.map((t) => t.id).toSet();
       expect(ids, {
         temaNeoFyNocturno.id,
         temaNeoFyClaro.id,
         temaNeoFyExperimental.id,
+        temaNeoFyExperimentalClaro.id,
       });
     });
 
@@ -388,15 +389,63 @@ void main() {
       expect(auto.temaParaOscuro.id, temaNeoFyNocturno.id);
     });
 
-    test('la configuración nueva abre NeoFy Nocturno', () {
+    test('la configuración nueva abre el diseño base oscuro', () {
       final nuevo = TemaStore(AppConfig());
       addTearDown(nuevo.dispose);
 
-      expect(nuevo.idSeleccionado, temaNeoFyNocturno.id);
+      expect(nuevo.idSeleccionado, temaNeoFyExperimental.id);
       expect(
         nuevo.themeDataOscuro.extension<EstiloNeoFy>()!.usaInterfazNocturna,
         isTrue,
       );
+    });
+
+    test('la migración conserva el brillo y aplica los retoques al diseño base', () {
+      for (final (id, modo) in [
+        (kIdTemaClaro, ThemeMode.light),
+        (kIdTemaNocturno, ThemeMode.dark),
+        (kIdTemaSistema, ThemeMode.system),
+        ('azul-claro', ThemeMode.light),
+        (kIdTemaExperimental, ThemeMode.dark),
+      ]) {
+        final store = TemaStore(AppConfig.desdeMapa({
+          'tema': id,
+          'temaColores': {kIdTemaClaro: {'panel': '#FDFDFD'}},
+        }));
+        addTearDown(store.dispose);
+        expect(store.preset, PresetDeInterfaz.neofy);
+        expect(store.modo, modo);
+        expect(store.temaParaClaro.colores.panel, const Color(0xFFFDFDFD));
+        expect(store.themeDataClaro.extension<EstiloNeoFy>()!.esExperimental, isTrue);
+        expect(store.temaParaOscuro.id, kIdTemaExperimental);
+      }
+    });
+
+    test('el acento es legible en ambos brillos y los ajustes son independientes', () async {
+      final config = _FakeConfigTemas();
+      final store = TemaStore(config);
+      addTearDown(store.dispose);
+      await store.seleccionarBrillo(BrilloDeInterfaz.sistema);
+      await store.setDensidadCompacta(true);
+      await store.setPanelesSeparados(false);
+      for (final hex in kAcentosDeInterfaz) {
+        await store.seleccionarAcento(hex);
+        for (final data in [store.themeDataClaro, store.themeDataOscuro]) {
+          final estilo = data.extension<EstiloNeoFy>()!;
+          expect(estilo.altoPista, 46);
+          expect(estilo.radioPanel, 0);
+          final c = data.colorScheme;
+          final p = c.primary.computeLuminance() + 0.05;
+          for (final fondo in [c.surfaceContainer, c.surface]) {
+            final f = fondo.computeLuminance() + 0.05;
+            expect(p > f ? p / f : f / p, greaterThanOrEqualTo(4.5), reason: hex);
+          }
+        }
+      }
+      await store.seleccionarPreset(PresetDeInterfaz.clasico);
+      expect(store.modo, ThemeMode.system);
+      expect(store.acento, kAcentosDeInterfaz.last);
+      expect(store.themeDataClaro.extension<EstiloNeoFy>()!.esExperimental, isFalse);
     });
 
     test('cada tema retirado migra a NeoFy Claro o NeoFy Nocturno', () {
@@ -438,7 +487,7 @@ void main() {
         MaterialApp(
           theme: construirThemeData(temaNeoFyNocturno),
           home: Scaffold(
-            body: BotonDeTemas(temas: temas, settings: settings),
+            body: SingleChildScrollView(child: BotonDeTemas(temas: temas, settings: settings)),
           ),
         ),
       );
@@ -461,8 +510,8 @@ void main() {
       await t.pumpAndSettle();
       expect(temas.idSeleccionado, kIdTemaNocturno);
 
-      expect(find.text('NeoFy Experimental'), findsOneWidget);
-      await t.tap(find.text('NeoFy Experimental'));
+      expect(find.text('NeoFy'), findsOneWidget);
+      await t.tap(find.text('NeoFy'));
       await t.pumpAndSettle();
       expect(temas.idSeleccionado, kIdTemaExperimental);
       expect(

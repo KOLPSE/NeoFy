@@ -46,6 +46,9 @@ if [ ! -x "$sdk/bin/flutter" ]; then
 fi
 
 export PATH="$sdk/bin:$PATH"
+# Los compiladores de Flutter pueden agotar la cuota de /tmp en la VM.
+export TMPDIR="$CI_PROJECT_DIR/.tmp-flutter"
+mkdir -p "$TMPDIR"
 export PUB_CACHE="$tools/pub-cache"
 export CARGO_HOME="$tools/cargo"
 export XDG_CACHE_HOME="$tools/cache"

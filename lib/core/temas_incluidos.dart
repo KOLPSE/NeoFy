@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_config.dart';
 import 'temas.dart';
 
-const String kIdTemaDelSistema = 'sistema';
+const String kIdTemaDelSistema = kIdTemaSistema;
 
 const Tema temaNeoFyNocturno = Tema(
   id: kIdTemaNocturno,
@@ -53,11 +53,12 @@ const Tema temaNeoFyClaro = Tema(
   ),
 );
 
+/// Paleta oscura del diseño NeoFy (hasta la 1.7.3.115, «NeoFy Experimental»).
 const Tema temaNeoFyExperimental = Tema(
   id: kIdTemaExperimental,
-  nombre: 'NeoFy Experimental',
+  nombre: 'NeoFy Oscuro',
   autor: 'NeoFy',
-  descripcion: 'Interfaz experimental 1:1 sin alterar los temas estables.',
+  descripcion: 'Negro puro, paneles carbón y acento verde.',
   brillo: BrilloDeTema.oscuro,
   incluido: true,
   radio: 8,
@@ -74,6 +75,34 @@ const Tema temaNeoFyExperimental = Tema(
     textoTenue: Color(0xFFB3B3B3),
     borde: Color(0xFF363636),
     error: Color(0xFFFF8A95),
+  ),
+);
+
+/// Paleta clara del diseño NeoFy. Mantiene la jerarquía del oscuro: fondo
+/// entre paneles (`fondo`), paneles blancos (`panel`) y hover/tarjetas
+/// (`superficie`). El verde se oscurece hasta 5,4:1 sobre blanco para que
+/// la pista activa y los enlaces se lean.
+const Tema temaNeoFyExperimentalClaro = Tema(
+  id: kIdTemaExperimentalClaro,
+  nombre: 'NeoFy Claro',
+  autor: 'NeoFy',
+  descripcion: 'Paneles blancos sobre gris claro y acento verde.',
+  brillo: BrilloDeTema.claro,
+  incluido: true,
+  radio: 8,
+  radioBoton: 22,
+  radioCaratula: 4,
+  tipografia: Tipografia(familia: 'Figtree', pesoTitulos: 700),
+  colores: Paleta(
+    primario: Color(0xFF117A35),
+    sobrePrimario: Color(0xFFFFFFFF),
+    fondo: Color(0xFFE6E6E6),
+    superficie: Color(0xFFEFEFEF),
+    panel: Color(0xFFFFFFFF),
+    texto: Color(0xFF0F0F0F),
+    textoTenue: Color(0xFF5E5E5E),
+    borde: Color(0xFFD2D2D2),
+    error: Color(0xFFC62828),
   ),
 );
 
@@ -98,7 +127,16 @@ const List<Tema> temasIncluidos = [
   temaNeoFyNocturno,
   temaNeoFyClaro,
   temaNeoFyExperimental,
+  temaNeoFyExperimentalClaro,
 ];
+
+/// Paleta que corresponde a un diseño y un brillo concretos.
+Tema temaParaPreset(PresetDeInterfaz preset, {required bool oscuro}) {
+  if (preset == PresetDeInterfaz.clasico) {
+    return oscuro ? temaNeoFyNocturno : temaNeoFyClaro;
+  }
+  return oscuro ? temaNeoFyExperimental : temaNeoFyExperimentalClaro;
+}
 
 Tema? temaIncluidoPorId(String id) {
   for (final tema in temasIncluidos) {
