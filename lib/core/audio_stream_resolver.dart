@@ -94,6 +94,11 @@ class AudioStreamResolver {
 
   String? _visitorData;
   Future<void>? _visitorFuture;
+  bool _ultimoBloqueoBot = false;
+
+  /// Verdadero cuando la última resolución falló porque YouTube pidió
+  /// confirmar que no eres un bot en todos los clientes consultados.
+  bool get ultimoBloqueoBot => _ultimoBloqueoBot;
 
   static const int _kMaxCacheEntries = 64;
   static const Duration kCooldownCliente403 = Duration(minutes: 10);
@@ -262,6 +267,10 @@ class AudioStreamResolver {
       await _asegurarVisitorDataConTope();
     }
 
+    _ultimoBloqueoBot = false;
+    var intentosInnertube = 0;
+    var bloqueosBot = 0;
+
     final diferidos = <_InnertubePlayerClient>[];
     for (final cliente in _clientes) {
       if (excluirClientes.contains(cliente.name)) continue;
@@ -269,11 +278,14 @@ class AudioStreamResolver {
         diferidos.add(cliente);
         continue;
       }
-      final stream = await _consultarCliente(videoId, cliente);
-      if (stream != null) {
-        _guardarEnCache(stream);
-        return stream;
+      intentosInnertube++;
+      final res = await _consultarClienteConEstado(videoId, cliente);
+      if (res.stream != null) {
+        _ultimoBloqueoBot = false;
+        _guardarEnCache(res.stream!);
+        return res.stream;
       }
+      if (res.bloqueoBot) bloqueosBot++;
     }
 
     if (_enableYtDlpFallback && !excluirClientes.contains('YTDLP')) {
@@ -283,6 +295,7 @@ class AudioStreamResolver {
               ? await _resolverConYtDlpSistema(videoId)
               : null);
       if (ytdlp != null) {
+        _ultimoBloqueoBot = false;
         _guardarEnCache(ytdlp);
         return ytdlp;
       }
@@ -291,12 +304,16 @@ class AudioStreamResolver {
     // Último recurso si yt-dlp no está disponible: probar clientes en
     // enfriamiento de sesión (nunca los excluidos explícitamente en este reintento).
     for (final cliente in diferidos) {
-      final stream = await _consultarCliente(videoId, cliente);
-      if (stream != null) {
-        _guardarEnCache(stream);
-        return stream;
+      intentosInnertube++;
+      final res = await _consultarClienteConEstado(videoId, cliente);
+      if (res.stream != null) {
+        _ultimoBloqueoBot = false;
+        _guardarEnCache(res.stream!);
+        return res.stream;
       }
+      if (res.bloqueoBot) bloqueosBot++;
     }
+    _ultimoBloqueoBot = intentosInnertube > 0 && bloqueosBot == intentosInnertube;
     return null;
   }
 
@@ -317,6 +334,60 @@ class AudioStreamResolver {
     }
   }
 
+  /// Extrae y decodifica `visitorData` desde la respuesta de `/sw.js_data`.
+  ///
+  /// YouTube suele incluir sufijos `%3D` / `==`, por lo que primero se lee la
+  /// estructura JSON (`deviceInfo[13]`) y solo si cambia se usa el respaldo regex.
+  @visibleForTesting
+  static String? extraerVisitorDataDeSwJsData(String body) {
+    if (body.isEmpty) return null;
+    try {
+      var cuerpo = body;
+      if (cuerpo.startsWith(")]}'")) {
+        final nl = cuerpo.indexOf('\n');
+        cuerpo = nl >= 0 ? cuerpo.substring(nl + 1).trimLeft() : '';
+      }
+      final decoded = jsonDecode(cuerpo);
+      if (decoded is List && decoded.isNotEmpty) {
+        final bloque = decoded[0];
+        if (bloque is List && bloque.length >= 3) {
+          final ytcfg = bloque[2];
+          if (ytcfg is List && ytcfg.isNotEmpty) {
+            final nivel1 = ytcfg[0];
+            if (nivel1 is List && nivel1.isNotEmpty) {
+              final info = nivel1[0];
+              if (info is List &&
+                  info.length > 13 &&
+                  info[13] is String &&
+                  (info[13] as String).isNotEmpty) {
+                return Uri.decodeComponent(info[13] as String);
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    final match = RegExp(r'"(Cg[A-Za-z0-9_%+=-]{8,})"').firstMatch(body);
+    if (match == null) return null;
+    final raw = match.group(1)!;
+    try {
+      return Uri.decodeComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  @visibleForTesting
+  static bool esBloqueoBot(Map<String, dynamic> json) {
+    final playability = json['playabilityStatus'];
+    if (playability is! Map) return false;
+    final status = playability['status']?.toString() ?? '';
+    if (status == 'LOGIN_REQUIRED') return true;
+    final reason = (playability['reason']?.toString() ?? '').toLowerCase();
+    return reason.contains('not a bot') || reason.contains('no eres un bot');
+  }
+
   Future<void> _cargarSwJsData() async {
     try {
       final resp = await _http
@@ -329,14 +400,15 @@ class AudioStreamResolver {
           )
           .timeout(const Duration(seconds: 3));
       if (resp.statusCode != 200) return;
-      final match = RegExp(r'"(Cg[A-Za-z0-9_-]{8,})"').firstMatch(resp.body);
-      if (match != null) {
-        _visitorData = match.group(1);
+      final vd = extraerVisitorDataDeSwJsData(resp.body);
+      if (vd != null && vd.isNotEmpty) {
+        _visitorData = vd;
       }
     } catch (_) {}
   }
 
-  Future<ResolvedAudioStream?> _consultarCliente(
+  Future<({ResolvedAudioStream? stream, bool bloqueoBot})>
+      _consultarClienteConEstado(
     String videoId,
     _InnertubePlayerClient cliente,
   ) async {
@@ -368,7 +440,7 @@ class AudioStreamResolver {
           )
         : await _postPlayer(body, headers, cliente.timeout);
 
-    if (json == null) return null;
+    if (json == null) return (stream: null, bloqueoBot: false);
 
     final playability = json['playabilityStatus'];
     if (playability is Map) {
@@ -376,15 +448,18 @@ class AudioStreamResolver {
       if (status == 'LOGIN_REQUIRED' ||
           status == 'UNPLAYABLE' ||
           status == 'ERROR') {
-        return null;
+        return (stream: null, bloqueoBot: esBloqueoBot(json));
       }
     }
 
-    return selectBestAudioFormat(
-      videoId: videoId,
-      json: json,
-      userAgent: cliente.userAgent,
-      clientName: cliente.name,
+    return (
+      stream: selectBestAudioFormat(
+        videoId: videoId,
+        json: json,
+        userAgent: cliente.userAgent,
+        clientName: cliente.name,
+      ),
+      bloqueoBot: false,
     );
   }
 

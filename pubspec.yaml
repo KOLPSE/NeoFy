@@ -39,6 +39,7 @@ flutter:
     - assets/tray.ico
     - assets/tray.png
     - assets/neofy.png
+    - assets/certs/cacert.pem
   fonts:
     - family: Figtree
       fonts:

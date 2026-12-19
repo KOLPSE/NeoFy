@@ -17,6 +17,9 @@
 
 ## Fixes
 
+- **Certificados raíz incluidos para nuevas instalaciones:** incorpora el paquete oficial de raíces de Mozilla junto al almacén del sistema (sin relajar la verificación TLS) para corregir `CERTIFICATE_VERIFY_FAILED` al iniciar sesión y conectar con `accounts.spotify.com` y `open.spotify.com` en Windows recién instalado.
+- **Sesión persistente en Spotify Free:** evita cerrar la sesión al arrancar cuando `/api/token` devuelve un fallo temporal y el respaldo antiguo `/get_access_token` responde 403, espera unos instantes a que WebView2 entregue la cookie `sp_dc` antes de cerrar la ventana de acceso y guarda `tokens.json` de forma atómica y serializada.
+- **Estabilidad y arranque en Spotify Free:** corrige la lectura de `visitorData` codificado (`%3D`) desde YouTube, arranca el motor de audio en paralelo con la resolución de pista, detiene los saltos en cadena con un aviso claro cuando YouTube pide verificación de bot y limita a 3 los saltos seguidos si no hay fuente.
 - **Recuperación ante HTTP 403 en Spotify Free:** el sidecar Rust clasifica los rechazos 403 en la lectura inicial como `http_403` y el selector de audio excluye al cliente fallido, aplica enfriamiento tras dos rechazos seguidos y rota hacia `yt-dlp` u otro respaldo sin entrar en bucle.
 - **Ajustes de letras sincronizadas:** compensación automática de duración en YouTube Music para modo Free (>2 s sin parpadeo y aviso de sincronización por voz), ajuste fino manual de ±0,5 s por canción y motor (`Alt+[` / `Alt+]`), y límite de saltos en sincronización por voz.
 - **Ajustes rápidos de UI:** ocultado el icono de duración en cabecera cuando la lista pasa a modo compacto (<420 px), truncado con puntos suspensivos de artistas largos en la barra inferior de los temas clásicos y tooltip `Show all` corregido en inglés.

@@ -161,6 +161,9 @@ class SpotifyWebAuth {
     int? overrideServerSec;
     String? ultimoActiveTokProcesado;
     String? ultimoBearerRechazado;
+    SpotifyWebSession? capturaPendienteSinSpDc;
+    var ticksEsperandoSpDc = 0;
+    const maxTicksEsperandoSpDc = 6;
 
     poller = Timer.periodic(pollInterval, (_) async {
       if (verificandoTick || cerrado || completer.isCompleted) return;
@@ -209,8 +212,8 @@ class SpotifyWebAuth {
         );
         if (cerrado || completer.isCompleted) return;
 
-        SpotifyWebSession? captura;
-        if (sessionRaw != null && sessionRaw.isNotEmpty) {
+        SpotifyWebSession? captura = capturaPendienteSinSpDc;
+        if (captura == null && sessionRaw != null && sessionRaw.isNotEmpty) {
           captura = parseSessionJson(
             sessionRaw,
             spDc: spDc,
@@ -321,6 +324,14 @@ class SpotifyWebAuth {
         }
 
         if (captura != null) {
+          final tieneSpDc =
+              (spDc != null && spDc.isNotEmpty) ||
+              (captura.spDc != null && captura.spDc!.isNotEmpty);
+          if (!tieneSpDc && ticksEsperandoSpDc < maxTicksEsperandoSpDc) {
+            capturaPendienteSinSpDc = captura;
+            ticksEsperandoSpDc++;
+            return;
+          }
           var finalClientTok =
               (hookedClientTok != null && hookedClientTok.isNotEmpty)
                   ? hookedClientTok
@@ -728,6 +739,7 @@ class SpotifyWebAuth {
 
     // 1. Camino moderno (Spotify Web Player 2026): GET /api/token con TOTP.
     // El `client-token` se obtiene bajo demanda en Pathfinder (o en WebView).
+    // Solo `/api/token` autoriza cerrar sesion (401/403 o `isAnonymous: true`).
     final apiTok = await meta.requestApiToken(client, spDc: cleanSpDc);
     if (apiTok.statusCode == 200 && apiTok.json != null) {
       final j = apiTok.json!;
@@ -755,7 +767,9 @@ class SpotifyWebAuth {
       );
     }
 
-    // 2. Respaldo legacy (/get_access_token o #session en HTML si existe).
+    // 2. Respaldo legacy: Spotify bloquea `/get_access_token` con 403 (54113) y
+    // retiro `<script id="session">` de la portada. Si no devuelve una sesion
+    // valida, nunca se interpreta como caducidad para no borrar `sp_dc`.
     final res = await client
         .get(
           Uri.https('open.spotify.com', '/get_access_token', const {
@@ -772,30 +786,18 @@ class SpotifyWebAuth {
         clientVersion: overrideClientVersion ?? meta.clientVersion,
       );
       if (parsed != null) return parsed;
-    } else if (res.statusCode == 401 || res.statusCode == 403) {
-      return null;
-    } else if (res.statusCode == 429 || res.statusCode >= 500) {
-      throw HttpException(
-        'HTTP ${res.statusCode} refrescando sesion web',
-        uri: Uri.https('open.spotify.com', '/get_access_token'),
-      );
     }
 
     final page = await client
         .get(Uri.https('open.spotify.com', '/'), headers: headers)
         .timeout(const Duration(seconds: 10));
     if (page.statusCode == 200) {
-      return parseSessionFromHtml(page.body, spDc: cleanSpDc);
+      final parsed = parseSessionFromHtml(page.body, spDc: cleanSpDc);
+      if (parsed != null) return parsed;
     }
-    if (page.statusCode == 401 || page.statusCode == 403) {
-      return null;
-    }
-    if (page.statusCode == 429 || page.statusCode >= 500) {
-      throw HttpException(
-        'HTTP ${page.statusCode} leyendo sesion web',
-        uri: Uri.https('open.spotify.com', '/'),
-      );
-    }
-    return null;
+    throw HttpException(
+      'HTTP ${apiTok.statusCode} refrescando sesion web (sin respaldo valido)',
+      uri: Uri.https('open.spotify.com', '/api/token'),
+    );
   }
 }

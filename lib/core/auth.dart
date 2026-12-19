@@ -60,6 +60,7 @@ class SpotifyAuth {
   Future<void>? _webCatalogRefreshEnCurso;
   Future<void>? _webLoginEnCurso;
   int _generacion = 0;
+  Future<void> _persistChain = Future<void>.value();
 
   /// Notifica cuando una sesion PKCE en cuenta Free/Dev Mode recibe HTTP 403
   /// en lectura de biblioteca/portada y aun no tiene sesion Web vinculada.
@@ -91,7 +92,7 @@ class SpotifyAuth {
   void saveClientToken(String token, DateTime? expiresAt) {
     _clientToken = token;
     _clientTokenExpiresAt = expiresAt;
-    if (isLoggedIn) unawaited(_persist());
+    if (isLoggedIn) unawaited(_persist().catchError((_) {}));
   }
 
   bool get isLoggedIn =>
@@ -162,9 +163,10 @@ class SpotifyAuth {
     }
   }
 
-  Future<void> _persist() async {
-    if (!isLoggedIn) return;
-    await _tokenFile.writeAsString(jsonEncode({
+  Future<void> _persist() {
+    if (!isLoggedIn) return Future<void>.value();
+    final gen = _generacion;
+    final payload = jsonEncode({
       'mode': _mode,
       if (_refreshToken != null) 'refresh_token': _refreshToken,
       if (_mode == 'web' && _accessToken != null) 'access_token': _accessToken,
@@ -179,7 +181,21 @@ class SpotifyAuth {
         'client_token_expires_at': _clientTokenExpiresAt!.millisecondsSinceEpoch,
       if (_clientVersion != null) 'client_version': _clientVersion,
       'scope': _grantedScopes.join(' '),
-    }));
+    });
+    final destino = _tokenFile;
+    final tarea = _persistChain.then((_) async {
+      if (!isLoggedIn || gen != _generacion) return;
+      await destino.parent.create(recursive: true);
+      final tmp = File('${destino.path}.tmp');
+      await tmp.writeAsString(payload);
+      if (!isLoggedIn || gen != _generacion) {
+        if (await tmp.exists()) await tmp.delete();
+        return;
+      }
+      await tmp.rename(destino.path);
+    });
+    _persistChain = tarea.catchError((_) {});
+    return tarea;
   }
 
   Future<void> logout() async {

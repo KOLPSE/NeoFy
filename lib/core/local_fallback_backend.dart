@@ -75,7 +75,10 @@ class LocalFallbackBackend implements PlaybackBackend {
   String? _activeVideoId;
   String? _activeClientName;
   final Set<String> _clientesExcluidosPista = <String>{};
+  static const int kMaxSaltosResolucionSeguidos = 3;
+
   int _reintentosCuracion = 0;
+  int _fallosResolucionConsecutivos = 0;
   bool _crossfadeDisparado = false;
   String? _prefetchedTrackId;
 
@@ -595,7 +598,11 @@ class LocalFallbackBackend implements PlaybackBackend {
     required int startMs,
     required int gen,
     bool esCrossfade = false,
+    bool esSaltoAutomatico = false,
   }) async {
+    if (!esSaltoAutomatico) {
+      _fallosResolucionConsecutivos = 0;
+    }
     if (_currentTrack == null &&
         _contextIndex >= 0 &&
         _contextIndex < _contextTracks.length) {
@@ -620,14 +627,32 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     _emitirEstado();
 
+    // Arranca el motor de audio en paralelo mientras buscamos el stream.
+    final arranqueSidecar = _sidecar.ensureStarted().catchError((_) => false);
     final preparada = await _resolverPistaYStream(track);
     if (gen != _playGeneration) return;
     if (preparada == null) {
+      if (_streamResolver.ultimoBloqueoBot) {
+        _isPlaying = false;
+        _emitirEstado();
+        _onError(
+          'YouTube pidió verificar que no eres un bot. Espera unos minutos, cambia de red o usa Spotify Premium.',
+        );
+        return;
+      }
+      _fallosResolucionConsecutivos++;
+      if (_fallosResolucionConsecutivos >= kMaxSaltosResolucionSeguidos) {
+        _isPlaying = false;
+        _emitirEstado();
+        _onError('No se pudo reproducir ninguna canción en este momento.');
+        return;
+      }
       _onError('No se encontró una fuente de audio para «${track.name}».');
       await _saltarTrasFalloPista(gen);
       return;
     }
 
+    _fallosResolucionConsecutivos = 0;
     _activeVideoId = preparada.match.videoId;
     _activeClientName = preparada.stream.clientName;
     final duracionStream = preparada.stream.durationMs ?? 0;
@@ -643,7 +668,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       }
     }
 
-    final ok = await _sidecar.ensureStarted();
+    final ok = await arranqueSidecar;
     if (gen != _playGeneration) return;
     if (!ok) {
       _onError('El motor de audio alternativo no pudo iniciarse.');
@@ -854,7 +879,19 @@ class LocalFallbackBackend implements PlaybackBackend {
   Future<void> _saltarTrasFalloPista(int gen) async {
     if (gen != _playGeneration) return;
     if (_peekSiguiente() != null) {
-      await next();
+      final sigGen = ++_playGeneration;
+      if (!_avanzarPunteroSiguiente()) {
+        await _sidecar.stopPlayback();
+        _isPlaying = false;
+        _positionMs = 0;
+        _emitirEstado();
+        return;
+      }
+      await _reproducirPistaActual(
+        startMs: 0,
+        gen: sigGen,
+        esSaltoAutomatico: true,
+      );
     } else {
       _emitirEstado();
     }

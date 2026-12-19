@@ -16,6 +16,7 @@ import 'core/audio_stream_resolver.dart';
 import 'core/artistas_favoritos_store.dart';
 import 'core/auth.dart';
 import 'core/carpetas_store.dart';
+import 'core/certificados_tls.dart';
 import 'core/discord_rpc.dart';
 import 'core/followed_playlists_store.dart';
 import 'core/home_store.dart';
@@ -76,6 +77,8 @@ Future<void> main(List<String> args) async {
   if (!await _acquireSingleInstance(alMostrar: () => _onMostrarOtraInstancia?.call())) {
     exit(0);
   }
+
+  await instalarCertificadosTls();
 
   final config = await AppConfig.load();
   final enDebug =
