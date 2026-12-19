@@ -1170,7 +1170,10 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
         radio: radio,
         radioCaratula: tema.radioCaratula,
         navegacion: tema.navegacion,
-        movimiento: interfaz.fluido ? kMovimientoFluido : tema.movimiento,
+        movimiento: interfaz.fluido ? kMovimientoFluido
+            : interfaz.preset == PresetDeInterfaz.reducido
+            ? const Movimiento(esquema: EsquemaDeMovimiento.ninguno)
+            : tema.movimiento,
         progreso: tema.progreso,
         idDelTema: tema.id,
         carpeta: tema.carpeta,

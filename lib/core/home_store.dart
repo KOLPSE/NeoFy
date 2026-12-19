@@ -43,6 +43,20 @@ class HomeStore extends ChangeNotifier {
     }
   }
 
+  /// Reducido solo necesita el historial. No marca el Inicio completo como
+  /// cargado: al cambiar de diseño aún deben pedirse las demás secciones.
+  Future<void> cargarRecientes({bool forzar = false}) async {
+    if (_cargando || (!forzar && recientes.isNotEmpty) ||
+        !auth.hasScope(kScopeRecentlyPlayed)) {
+      return;
+    }
+    final rev = ++_revision;
+    final resultado = await _intentarSeccion(() => api.recentlyPlayed(limit: 20));
+    if (_disposed || rev != _revision || resultado.valor == null) return;
+    recientes = resultado.valor!;
+    notifyListeners();
+  }
+
   Future<void> cargar({bool forzar = false}) async {
     if (_cargando || (_cargado && !forzar && !_cargaIncompleta)) return;
     if (!puedeLeer) return;

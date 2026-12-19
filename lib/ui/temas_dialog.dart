@@ -182,8 +182,10 @@ class _SelectorDeAcento extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
-    final verde = temaParaPreset(EstiloNeoFy.de(context).preset,
-        oscuro: tema.brightness == Brightness.dark).colores.primario;
+    final verde = temaParaPreset(
+      EstiloNeoFy.de(context).preset,
+      oscuro: tema.brightness == Brightness.dark,
+    ).colores.primario;
     return Wrap(
       spacing: 10,
       runSpacing: 10,

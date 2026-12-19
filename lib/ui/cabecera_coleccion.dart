@@ -71,7 +71,7 @@ class CabeceraColeccion extends StatelessWidget {
           TituloAjustableColeccion(
             texto: texto,
             color: colors.onSurface,
-            tamanos: compacta
+            tamanos: EstiloNeoFy.de(context).esReducido ? const [28.0, 22.0, 18.0] : compacta
                 ? TituloAjustableColeccion.tamanosCompactos
                 : TituloAjustableColeccion.tamanosAnchos,
           )
@@ -106,8 +106,9 @@ class CabeceraColeccion extends StatelessWidget {
     final experimental = EstiloNeoFy.de(context).esExperimental;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compacta = constraints.maxWidth < 600 || EstiloNeoFy.de(context).densidadCompacta;
-        final size = experimental
+        final reducida = EstiloNeoFy.de(context).esReducido;
+        final compacta = reducida || constraints.maxWidth < 600 || EstiloNeoFy.de(context).densidadCompacta;
+        final size = reducida ? 64.0 : experimental
             ? (compacta
                   ? 104.0
                   : (constraints.maxWidth * 0.22).clamp(128.0, 232.0).toDouble())
@@ -122,7 +123,7 @@ class CabeceraColeccion extends StatelessWidget {
             Stack(
               children: [
                 Positioned.fill(
-                  child: experimental
+                  child: reducida ? ColoredBox(color: colors.surface) : experimental
                       ? DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
@@ -139,7 +140,7 @@ class CabeceraColeccion extends StatelessWidget {
                         )
                       : ColoredBox(color: colors.surfaceContainerHigh),
                 ),
-                if (portada != null)
+                if (portada != null && !reducida)
                   Positioned.fill(
                     left: experimental ? 0 : constraints.maxWidth * .42,
                     child: ValueListenableBuilder<bool>(
@@ -219,7 +220,7 @@ class CabeceraColeccion extends StatelessWidget {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          experimental
+                          experimental && !reducida
                               ? _PortadaConSombra(
                                   lado: size,
                                   child: caratula ??

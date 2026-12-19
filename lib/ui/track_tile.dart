@@ -671,7 +671,7 @@ class _TrackTileState extends State<TrackTile> {
                       ),
                       SizedBox(width: compacto ? 8 : MedidasTablaPistas.hueco),
                     ],
-                    if (widget.mostrarPortada) ...[
+                    if (widget.mostrarPortada && !EstiloNeoFy.de(context).esReducido) ...[
                       ArtImage(
                         url: widget.showArt ? track.artSmall : null,
                         size: MedidasTablaPistas.anchoPortada,

@@ -176,9 +176,7 @@ class TemaStore extends ChangeNotifier {
       nuevoPreset = PresetDeInterfaz.neofy;
       nuevoBrillo = BrilloDeInterfaz.oscuro;
     }
-    if (preset == nuevoPreset &&
-        brillo == nuevoBrillo &&
-        config.temaElegido) {
+    if (preset == nuevoPreset && brillo == nuevoBrillo && config.temaElegido) {
       return;
     }
     config.presetInterfaz = nuevoPreset;
@@ -201,16 +199,20 @@ Paleta _paletaConPrimario(Paleta c, Color primario) => Paleta(
 
 /// Mantiene legible el texto de acento en los paneles y la barra inferior.
 Color _acentoLegible(Paleta paleta, bool oscuro) {
-  final fondos = [paleta.fondo, paleta.panel]
-      .map((color) => color.computeLuminance() + 0.05).toList();
+  final fondos = [
+    paleta.fondo,
+    paleta.panel,
+  ].map((color) => color.computeLuminance() + 0.05).toList();
   var color = paleta.primario;
   for (var i = 0; i < 34; i++) {
     final luz = color.computeLuminance() + 0.05;
     if (fondos.every((f) => (oscuro ? luz / f : f / luz) >= 4.5)) break;
     final actual = HSLColor.fromColor(color);
-    color = actual.withLightness(
-      (actual.lightness + (oscuro ? 0.03 : -0.03)).clamp(0.0, 1.0),
-    ).toColor();
+    color = actual
+        .withLightness(
+          (actual.lightness + (oscuro ? 0.03 : -0.03)).clamp(0.0, 1.0),
+        )
+        .toColor();
   }
   return color;
 }

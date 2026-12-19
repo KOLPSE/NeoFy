@@ -38,6 +38,7 @@ import 'paneles_neofy.dart';
 import 'movimiento.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
+import 'inicio_reducido.dart';
 import 'liked_screen.dart';
 import 'lyrics_view.dart';
 import 'now_playing_bar.dart';
@@ -223,7 +224,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (EstiloNeoFy.de(context).esExperimental &&
+    if (EstiloNeoFy.de(context).esExperimental && !EstiloNeoFy.de(context).esReducido &&
         widget.auth.hasScope(kScopeLibraryRead) &&
         !_albumesCargados &&
         !_cargandoAlbumes) {
@@ -395,7 +396,9 @@ class _AppShellState extends State<AppShell> {
     );
     final mismaRuta = _ruta == ruta;
     if (mismaRuta) {
-      if (vista == _View.home &&
+      if (vista == _View.home && EstiloNeoFy.de(context).esReducido) {
+        unawaited(widget.home.cargarRecientes(forzar: true));
+      } else if (vista == _View.home &&
           (widget.home.error != null ||
               (!widget.home.cargado && !widget.home.cargando) ||
               widget.home.cargaIncompleta)) {
@@ -761,9 +764,10 @@ class _AppShellState extends State<AppShell> {
                 LayoutBuilder(
                   builder: (context, constraints) {
               final enColumna = constraints.maxWidth >= 980;
-              final enModoCola = _colaAbierta;
-              final expandido = _sidebarDerechoExpandido;
-              final plegado = expandido
+              final reducido = estilo.esReducido;
+              final enModoCola = !reducido && _colaAbierta;
+              final expandido = !reducido && _sidebarDerechoExpandido;
+              final plegado = reducido || expandido
                   ? true
                   : enColumna
                   ? (widget.settings.sidebarDerechoPlegado && !enModoCola)
@@ -780,10 +784,10 @@ class _AppShellState extends State<AppShell> {
                   final flotandoEnEstrecho = !enColumna && !plegado && !expandido;
 
                   final izqPlegado = widget.settings.sidebarPlegado;
-                  final derVisibleEnColumna = !expandido && !flotandoEnEstrecho;
+                  final derVisibleEnColumna = !reducido && !expandido && !flotandoEnEstrecho;
                   final derExpandido = derVisibleEnColumna && !plegado;
 
-                  final anchoIzqDefecto = estilo.esExperimental
+                  final anchoIzqDefecto = reducido ? 224.0 : estilo.esExperimental
                       ? 280.0
                       : nocturno
                       ? (constraints.maxWidth * .17)
@@ -1155,15 +1159,21 @@ class _AppShellState extends State<AppShell> {
                       home: widget.home,
                       onAbrirArtista: _abrirArtista,
                       onAbrirAlbumDePista: (t) => unawaited(_abrirAlbumDePista(t)),
-                      colaAbierta: _colaAbierta,
+                      colaAbierta: reducido ? _view == _View.queue : _colaAbierta,
                       letraAbierta: _letraAbierta,
                       panelDerechoAbierto: panelDerechoAbierto,
                       pantallaCompletaAbierta: _pantallaCompleta,
-                      onCola: nocturno ? _alternarCola : null,
+                      onCola: reducido ? () {
+                        if (_view == _View.queue && _historial.isNotEmpty) {
+                          _recorrer(_historial, _adelante);
+                        } else {
+                          _navegar(_View.queue);
+                        }
+                      } : nocturno ? _alternarCola : null,
                       onLetra: nocturno
                           ? () => setState(() => _letraAbierta = !_letraAbierta)
                           : null,
-                      onPanelDerecho: nocturno
+                      onPanelDerecho: nocturno && !reducido
                           ? () => _alternarPanelDerecho(enColumna)
                           : null,
                       onPantallaCompleta:
@@ -1503,9 +1513,13 @@ class _AppShellState extends State<AppShell> {
     return Material(
       color: colores.surface,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 6, 12, 6),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: LayoutBuilder(builder: (context, caja) {
+          final lado = ((caja.maxWidth - 296) / 2).clamp(164.0, 382.0);
+          return Row(
           children: [
+            SizedBox(width: lado, child: Row(children: [
+            if (lado >= 206) ...[
             Image.asset(
               'assets/neofy.png',
               width: 24,
@@ -1515,14 +1529,17 @@ class _AppShellState extends State<AppShell> {
               excludeFromSemantics: true,
             ),
             const SizedBox(width: 8),
-            ValueListenableBuilder<bool>(
+            ],
+            Expanded(child: ValueListenableBuilder<bool>(
               valueListenable: modoPreview,
               builder: (context, enPreview, _) => Text(
-                nombreVentanaNeoFy(preview: enPreview),
+                lado < 374 ? 'NeoFy' : nombreVentanaNeoFy(preview: enPreview),
                 style: tema.textTheme.titleLarge,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-            ),
-            const SizedBox(width: 20),
+            )),
+            const SizedBox(width: 6),
             if (EstiloNeoFy.de(context).esExperimental) ...[
               IconButton(
                 tooltip: textoFijoVisible(context, 'Atrás'),
@@ -1614,6 +1631,7 @@ class _AppShellState extends State<AppShell> {
                 selectedIcon: Icon(Icons.home_rounded, color: colores.primary),
               ),
             ],
+            ])),
             const SizedBox(width: 12),
             Expanded(
               child: Align(
@@ -1640,7 +1658,7 @@ class _AppShellState extends State<AppShell> {
                         decoration: InputDecoration(
                           hintText: textoFijoVisible(
                             context,
-                            'Buscar música y pódcasts',
+                            caja.maxWidth < 1040 ? 'Buscar' : 'Buscar música y pódcasts',
                           ),
                           isDense: !exp,
                           contentPadding: exp
@@ -1726,9 +1744,11 @@ class _AppShellState extends State<AppShell> {
               ),
             ),
             const SizedBox(width: 12),
-            _menuCuenta(),
+            SizedBox(width: lado, child: Align(
+              alignment: AlignmentDirectional.centerEnd, child: _menuCuenta())),
           ],
-        ),
+        );
+        }),
       ),
     );
   }
@@ -1985,6 +2005,17 @@ class _AppShellState extends State<AppShell> {
       case _View.account:
         return _cuenta();
       case _View.home:
+        if (EstiloNeoFy.de(context).esReducido) {
+          return InicioReducido(
+            home: widget.home,
+            likes: widget.likes,
+            player: widget.player,
+            onAbrirLiked: () => _navegar(_View.liked),
+            onAbrirAlbum: _abrirAlbumDePista,
+            onArtista: _abrirArtista,
+            onBuscar: _enfocarBusqueda,
+          );
+        }
         return HomeScreen(
           home: widget.home,
           player: widget.player,
@@ -3081,13 +3112,14 @@ class _Sidebar extends StatelessWidget {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
     final orden = settings.bibliotecaOrden;
-    final vista = settings.bibliotecaVista;
+    final reducido = EstiloNeoFy.de(context).esReducido;
+    final vista = reducido ? 'compacta' : settings.bibliotecaVista;
     final experimental = EstiloNeoFy.de(context).esExperimental;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (experimental)
+        if (experimental && !reducido)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
             child: SingleChildScrollView(
@@ -3169,7 +3201,7 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
           )
-        else
+        else if (!reducido)
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
             child: Wrap(
@@ -3219,6 +3251,7 @@ class _Sidebar extends StatelessWidget {
             children: [
               if (busquedaBibliotecaAbierta)
                 Expanded(
+                  flex: 4,
                   child: SizedBox(
                     height: 32,
                     child: TextField(
@@ -3256,10 +3289,10 @@ class _Sidebar extends StatelessWidget {
                   onPressed: onToggleBusquedaBiblioteca,
                   icon: const Icon(Icons.search),
                 ),
-                const Spacer(),
               ],
               const SizedBox(width: 6),
-              _BotonMenuNeoFy<String>(
+              Expanded(
+                child: Align(alignment: AlignmentDirectional.centerEnd, child: _BotonMenuNeoFy<String>(
                 key: const ValueKey('boton-orden-vista-biblioteca'),
                 tooltip: 'Orden y vista',
                 ancho: 220,
@@ -3293,6 +3326,7 @@ class _Sidebar extends StatelessWidget {
                     texto: 'Creador',
                     marcada: orden == 'creador',
                   ),
+                  if (!reducido) ...[
                   const EntradaMenuNeoFy.cabecera(
                     'Ver como',
                     separadorAntes: true,
@@ -3312,6 +3346,7 @@ class _Sidebar extends StatelessWidget {
                     texto: 'Cuadrícula',
                     marcada: vista == 'cuadricula',
                   ),
+                  ],
                 ],
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -3319,20 +3354,22 @@ class _Sidebar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (!busquedaBibliotecaAbierta) ...[
-                        T(
+                        Flexible(child: T(
                           switch (orden) {
                             'anadidos' => 'Añadidos recientemente',
                             'alfabetico' => 'Alfabético',
                             'creador' => 'Creador',
                             _ => 'Recientes',
                           },
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: (experimental
                                   ? tema.textTheme.bodyMedium?.copyWith(
                                       fontSize: 14,
                                     )
                                   : tema.textTheme.labelSmall)
                               ?.copyWith(color: colores.onSurfaceVariant),
-                        ),
+                        )),
                         const SizedBox(width: 4),
                       ],
                       Icon(
@@ -3343,7 +3380,7 @@ class _Sidebar extends StatelessWidget {
                     ],
                   ),
                 ),
-              ),
+              ))),
             ],
           ),
         ),
@@ -3391,6 +3428,7 @@ class _Sidebar extends StatelessWidget {
                 q: q,
                 orden: orden,
                 vista: vista,
+                reducido: reducido,
               );
               if (entradas.isEmpty) {
                 return Center(
@@ -3464,17 +3502,17 @@ class _Sidebar extends StatelessWidget {
     required String q,
     required String orden,
     required String vista,
+    bool reducido = false,
   }) {
-    final incluirPlaylists = filtroBiblioteca == 'todos' ||
-        filtroBiblioteca == 'playlists' ||
-        filtroBiblioteca.startsWith('playlists:');
-    final soloTuyas = filtroBiblioteca == 'playlists:tuyas';
-    final soloDeSpotify = filtroBiblioteca == 'playlists:spotify';
-    final incluirPodcasts = filtroBiblioteca == 'podcasts';
-    final incluirArtistas =
-        filtroBiblioteca == 'todos' || filtroBiblioteca == 'artistas';
-    final incluirAlbumes =
-        filtroBiblioteca == 'todos' || filtroBiblioteca == 'albumes';
+    final filtro = reducido ? 'todos' : filtroBiblioteca;
+    final incluirPlaylists = filtro == 'todos' ||
+        filtro == 'playlists' ||
+        filtro.startsWith('playlists:');
+    final soloTuyas = filtro == 'playlists:tuyas';
+    final soloDeSpotify = filtro == 'playlists:spotify';
+    final incluirPodcasts = filtro == 'podcasts';
+    final incluirArtistas = !reducido && (filtro == 'todos' || filtro == 'artistas');
+    final incluirAlbumes = !reducido && (filtro == 'todos' || filtro == 'albumes');
     final uid = player.currentUserId?.toLowerCase() ?? '';
 
     bool pasaSubfiltroPlaylist(Playlist pl) {
@@ -3500,7 +3538,7 @@ class _Sidebar extends StatelessWidget {
     final enCarpeta = <String>{for (final c in carpetas) ...c.playlistIds};
     final usarCarpetas =
         incluirPlaylists &&
-        filtroBiblioteca == 'todos' &&
+        filtro == 'todos' &&
         orden == 'recientes' &&
         q.isEmpty &&
         vista != 'cuadricula';
@@ -3821,7 +3859,7 @@ class _Sidebar extends StatelessWidget {
               ],
               Expanded(
                 child: Text(
-                  entrada.titulo,
+                  entrada is _BibLiked ? textoFijoVisible(context, 'Me gusta') : entrada.titulo,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: tema.textTheme.bodySmall?.copyWith(
@@ -3831,12 +3869,12 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              T(
-                entrada.tipoCorto,
-                style: tema.textTheme.labelSmall?.copyWith(
+              if (entrada is _BibLiked && likes.totalBiblioteca != null)
+                Text('${likes.totalBiblioteca}', style: tema.textTheme.labelMedium)
+              else if (!EstiloNeoFy.de(context).esReducido)
+                T(entrada.tipoCorto, style: tema.textTheme.labelSmall?.copyWith(
                   color: colores.onSurfaceVariant,
-                ),
-              ),
+                )),
             ],
           ),
         ),

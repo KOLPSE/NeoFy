@@ -697,7 +697,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         await _player.activarModoFallback(autoPlay: false);
       }
       _api.limpiarCacheHomeWeb();
-      unawaited(_home.cargar(forzar: true));
+      if (widget.temas.preset == PresetDeInterfaz.reducido) {
+        unawaited(_home.cargarRecientes(forzar: true));
+      } else {
+        unawaited(_home.cargar(forzar: true));
+      }
       unawaited(_likes.cargarBiblioteca(forzar: true));
       unawaited(_favoritos.cargar(forzar: true));
       if (mounted) setState(() {});

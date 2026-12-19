@@ -27,6 +27,8 @@ import 'package:neofy/ui/botones_transporte.dart';
 import 'package:neofy/ui/cabecera_coleccion.dart';
 import 'package:neofy/ui/fila_biblioteca_spotify.dart';
 import 'package:neofy/ui/home_screen.dart';
+import 'package:neofy/ui/inicio_reducido.dart';
+import 'package:neofy/ui/right_sidebar.dart';
 import 'package:neofy/ui/letra_sincronizada.dart';
 import 'package:neofy/ui/lyrics_view.dart';
 import 'package:neofy/ui/now_playing_bar.dart';
@@ -381,13 +383,20 @@ class _HomeFalso extends HomeStore {
 Future<void> _noop() async {}
 
 void main() {
+  for (final reducido in [false, true]) {
   testWidgets(
-    'NeoFy Experimental muestra botón Crear en cabecera, Liked con contador y Play al hover',
+    reducido ? 'Reducido muestra el historial sin panel lateral y conserva la cola'
+    : 'NeoFy Experimental muestra botón Crear en cabecera, Liked con contador y Play al hover',
     (t) async {
       await t.binding.setSurfaceSize(const Size(1280, 760));
       addTearDown(() => t.binding.setSurfaceSize(null));
 
       final config = _ConfigFalsa();
+      if (reducido) {
+        config.presetInterfaz = PresetDeInterfaz.reducido;
+        config.densidadCompacta = true;
+        config.panelesSeparados = false;
+      }
       final auth = _AuthConPermiso(config);
       final api = _ApiFalsa(auth);
       final player = PlayerController(api, config)
@@ -407,6 +416,7 @@ void main() {
       final favoritos = ArtistasFavoritosStore(api: api, auth: auth);
       final carpetas = CarpetasStore(directorio: dir);
       final home = _HomeFalso(api: api, auth: auth);
+      if (reducido) home.recientes = (await api.playlistItems('1')).items;
       final sidecar = MetadataSidecar();
       final librespot = LibrespotManager(config);
       final ram = ResourceMonitor(pidsDeSidecars: () => const []);
@@ -455,6 +465,24 @@ void main() {
       );
       await t.pumpAndSettle();
 
+      if (reducido) {
+        expect(find.byType(InicioReducido), findsOneWidget);
+        expect(find.byType(RightSidebar), findsNothing);
+        expect(find.byType(HomeScreen), findsNothing);
+        expect(find.text('Alpha Song'), findsOneWidget);
+        expect(find.byType(TrackTile), findsNWidgets(2));
+        expect(find.descendant(of: find.byType(TrackTile), matching: find.byType(ArtImage)), findsNothing);
+        expect(find.text('Lista Experimental'), findsOneWidget);
+        await t.tap(find.byTooltip('Cola'));
+        await t.pumpAndSettle();
+        expect(find.byType(InicioReducido), findsNothing);
+        expect(find.byType(RightSidebar), findsNothing);
+        await t.tap(find.byTooltip('Cola'));
+        await t.pumpAndSettle();
+        expect(find.byType(InicioReducido), findsOneWidget);
+        await t.pumpWidget(const SizedBox.shrink());
+        return;
+      }
       expect(find.text('Tu biblioteca'), findsOneWidget);
       expect(find.byTooltip('Crear playlist o carpeta'), findsOneWidget);
       expect(find.byTooltip('Expandir biblioteca'), findsOneWidget);
@@ -472,6 +500,7 @@ void main() {
       expect(playIcon, findsOneWidget);
     },
   );
+  }
 
   testWidgets(
     'NeoFy Experimental muestra selector de dispositivos Connect y botón Reproducción actual sin desbordar a 820 px',

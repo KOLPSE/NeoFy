@@ -24,6 +24,7 @@ import 'package:neofy/core/updater.dart';
 import 'package:neofy/ui/shell.dart';
 
 class _ConfiguracionDePrueba extends AppConfig {
+  _ConfiguracionDePrueba() : super(tema: kIdTemaNocturno);
   @override
   Future<void> save() async {}
 }
