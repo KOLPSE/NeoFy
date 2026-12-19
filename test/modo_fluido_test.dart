@@ -45,6 +45,37 @@ void main() {
     ),
   );
 
+  testWidgets('cerrar vistas con los efectos inactivos no crea animaciones', (
+    t,
+  ) async {
+    for (final reducir in [false, true]) {
+      modoRendimiento.value = !reducir;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reducir),
+            child: const Column(
+              children: [
+                ReaccionFluida(cambio: 0, child: Text('Contador')),
+                PortadaCompartida(child: Text('Portada')),
+                EntradaDeLista(animar: false, child: Text('Elemento')),
+                GiroConMuelle(abierto: true, child: Text('Giro')),
+                PildoraDeNavegacion(
+                  seleccionado: true,
+                  color: Colors.green,
+                  child: Text('Selección'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(t.takeException(), isNull);
+    }
+  });
+
   testWidgets('el pulso se ve antes de 100 ms y se puede interrumpir', (
     t,
   ) async {

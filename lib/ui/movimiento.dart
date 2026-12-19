@@ -35,7 +35,13 @@ class ReaccionFluida extends StatefulWidget {
 
 class _ReaccionFluidaState extends State<ReaccionFluida>
     with SingleTickerProviderStateMixin {
-  late final _impulso = AnimationController.unbounded(vsync: this);
+  late final AnimationController _impulso;
+
+  @override
+  void initState() {
+    super.initState();
+    _impulso = AnimationController.unbounded(vsync: this);
+  }
 
   @override
   void didUpdateWidget(ReaccionFluida anterior) {
@@ -238,11 +244,7 @@ class EntradaDeLista extends StatefulWidget {
 
 class _EntradaDeListaState extends State<EntradaDeLista>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: kDuracionDesplegable,
-    value: widget.animar ? 0 : 1,
-  );
+  late final AnimationController _c;
   late final CurvedAnimation _alto = CurvedAnimation(
     parent: _c,
     curve: kCurvaDesplegable,
@@ -255,6 +257,11 @@ class _EntradaDeListaState extends State<EntradaDeLista>
   @override
   void initState() {
     super.initState();
+    _c = AnimationController(
+      vsync: this,
+      duration: kDuracionDesplegable,
+      value: widget.animar ? 0 : 1,
+    );
     if (widget.animar) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -312,11 +319,18 @@ class Plegable extends StatefulWidget {
 
 class _PlegableState extends State<Plegable>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: kDuracionDesplegable,
-    value: widget.abierto ? 1 : 0,
-  );
+  late final AnimationController _c;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(
+      vsync: this,
+      duration: kDuracionDesplegable,
+      value: widget.abierto ? 1 : 0,
+    );
+  }
+
   late final _alto = CurvedAnimation(
     parent: _c,
     curve: kCurvaDesplegable,
@@ -452,11 +466,18 @@ class GiroConMuelle extends StatefulWidget {
 
 class _GiroConMuelleState extends State<GiroConMuelle>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: kDuracionDesplegable,
-    value: widget.abierto ? 1 : 0,
-  );
+  late final AnimationController _c;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(
+      vsync: this,
+      duration: kDuracionDesplegable,
+      value: widget.abierto ? 1 : 0,
+    );
+  }
+
   late final CurvedAnimation _curva = CurvedAnimation(
     parent: _c,
     curve: kCurvaDesplegable,
@@ -520,10 +541,16 @@ class PildoraDeNavegacion extends StatefulWidget {
 
 class _PildoraDeNavegacionState extends State<PildoraDeNavegacion>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _apertura = AnimationController.unbounded(
-    vsync: this,
-    value: widget.seleccionado ? 1 : 0,
-  );
+  late final AnimationController _apertura;
+
+  @override
+  void initState() {
+    super.initState();
+    _apertura = AnimationController.unbounded(
+      vsync: this,
+      value: widget.seleccionado ? 1 : 0,
+    );
+  }
 
   @override
   void didUpdateWidget(covariant PildoraDeNavegacion viejo) {

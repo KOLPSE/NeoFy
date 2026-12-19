@@ -70,7 +70,7 @@ class PortadaCompartida extends StatefulWidget {
 class _PortadaCompartidaState extends State<PortadaCompartida>
     with SingleTickerProviderStateMixin {
   final _portal = OverlayPortalController();
-  late final _avance = AnimationController.unbounded(vsync: this);
+  AnimationController? _avance;
   bool _iniciada = false;
   Rect? _origen;
   Rect? _destino;
@@ -96,7 +96,8 @@ class _PortadaCompartidaState extends State<PortadaCompartida>
       _origen = overlay.globalToLocal(_origen!.topLeft) & _origen!.size;
       _portal.show();
       final muelle = EstiloNeoFy.de(context).movimiento.espacialNormal;
-      _avance
+      final avance = _avance = AnimationController.unbounded(vsync: this);
+      avance
           .animateWith(
             SpringSimulation(
               muelle,
@@ -124,13 +125,13 @@ class _PortadaCompartidaState extends State<PortadaCompartida>
         rect: _destino!,
         child: IgnorePointer(
           child: AnimatedBuilder(
-            animation: _avance,
+            animation: _avance!,
             child: RepaintBoundary(child: widget.child),
             builder: (context, hijo) {
               final a = _origen!;
               final b = _destino!;
               final resto = permitirMovimiento(context) && fluidoActivo(context)
-                  ? 1 - _avance.value
+                  ? 1 - _avance!.value
                   : 0.0;
               return Transform.translate(
                 offset: (a.center - b.center) * resto,
@@ -149,7 +150,7 @@ class _PortadaCompartidaState extends State<PortadaCompartida>
 
   @override
   void dispose() {
-    _avance.dispose();
+    _avance?.dispose();
     super.dispose();
   }
 }
