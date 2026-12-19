@@ -51,8 +51,9 @@ class _InicioReducidoState extends State<InicioReducido> {
       for (final pista in widget.home.recientes.followedBy(
         widget.likes.biblioteca,
       )) {
-        if (pista.isEpisode || pista.uri.isEmpty || !vistas.add(pista.uri))
+        if (pista.isEpisode || pista.uri.isEmpty || !vistas.add(pista.uri)) {
           continue;
+        }
         pistas.add(pista);
         if (pistas.length == 20) break;
       }

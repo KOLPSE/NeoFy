@@ -535,7 +535,9 @@ class _SegmentoState<V> extends State<_Segmento<V>> {
             duration: _duracion(context),
             curve: kCurvaDesplegable,
             constraints: const BoxConstraints(minHeight: 32),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.segmento.icono == null ? 6 : 12,
+            ),
             decoration: BoxDecoration(
               color: fondo,
               borderRadius: BorderRadius.circular(widget.radio),

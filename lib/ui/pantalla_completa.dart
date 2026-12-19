@@ -11,6 +11,7 @@ import '../core/player_state.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
+import 'transicion_portada.dart';
 import 'controles_reproduccion.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
@@ -366,12 +367,12 @@ class _PantallaCompletaNowPlayingState
   }
 
   Widget _caratulaGrande(Track track, double lado, {required bool sinAnimar}) {
-    final imagen = ArtImage(
+    final imagen = PortadaCompartida(child: ArtImage(
       url: track.artMedium ?? track.artSmall,
       urlGrande: track.artMedium,
       size: lado,
       radius: 12,
-    );
+    ));
     final Widget caratula = modoRendimiento.value
         ? imagen
         : DecoratedBox(
@@ -537,12 +538,12 @@ class _PantallaCompletaNowPlayingState
                           : const Duration(milliseconds: 280),
                       child: KeyedSubtree(
                         key: ValueKey('fs-art-compacta-${track.uri}'),
-                        child: ArtImage(
+                        child: PortadaCompartida(child: ArtImage(
                           url: track.artSmall ?? track.artMedium,
                           urlGrande: track.artMedium,
                           size: 56,
                           radius: 8,
-                        ),
+                        )),
                       ),
                     ),
                     const SizedBox(width: 14),

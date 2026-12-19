@@ -36,6 +36,7 @@ import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'fila_biblioteca_spotify.dart';
 import 'paneles_neofy.dart';
 import 'movimiento.dart';
+import 'transicion_portada.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
 import 'inicio_reducido.dart';
@@ -161,6 +162,14 @@ class _AppShellState extends State<AppShell> {
   bool _colaAbierta = false;
   bool _letraAbierta = false;
   bool _pantallaCompleta = false;
+  Offset _puntero = Offset.zero;
+  Rect? _origenPortada;
+
+  void _prepararPortada(String? url, {bool reproductor = false}) {
+    _origenPortada = OrigenPortada.buscar(context, url, _puntero, reproductor: reproductor);
+    // El origen solo pertenece a la primera construcción del destino.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _origenPortada = null);
+  }
   bool _sidebarDerechoExpandido = false;
   bool _sidebarDerechoAbiertoEnEstrecho = false;
   double? _anchoIzqDrag;
@@ -395,6 +404,9 @@ class _AppShellState extends State<AppShell> {
       podcast: podcast,
     );
     final mismaRuta = _ruta == ruta;
+    if (!mismaRuta && (playlist != null || album != null)) {
+      _prepararPortada(playlist?.art ?? album?.art);
+    }
     if (mismaRuta) {
       if (vista == _View.home && EstiloNeoFy.de(context).esReducido) {
         unawaited(widget.home.cargarRecientes(forzar: true));
@@ -660,7 +672,7 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     _revisarSiCargarMas();
-    return _scaffold(context);
+    return OrigenPortada(rect: () => _origenPortada, child: _scaffold(context));
   }
 
   void _enfocarBusqueda() {
@@ -743,6 +755,7 @@ class _AppShellState extends State<AppShell> {
       child: Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
+        _puntero = event.position;
         if ((event.buttons & kBackMouseButton) != 0) {
           if (_historial.isNotEmpty) _recorrer(_historial, _adelante);
         } else if ((event.buttons & kForwardMouseButton) != 0) {
@@ -1196,7 +1209,7 @@ class _AppShellState extends State<AppShell> {
                       switchOutCurve: Curves.easeInCubic,
                       transitionBuilder: (child, anim) => FadeTransition(
                         opacity: anim,
-                        child: SlideTransition(
+                        child: estilo.fluido ? child : SlideTransition(
                           position: Tween<Offset>(
                             begin: const Offset(0, 0.03),
                             end: Offset.zero,
@@ -1291,6 +1304,7 @@ class _AppShellState extends State<AppShell> {
     if (!EstiloNeoFy.de(context).esExperimental && (forzar ?? true)) return;
     final nuevo = forzar ?? !_pantallaCompleta;
     if (nuevo == _pantallaCompleta) return;
+    if (nuevo) _prepararPortada(null, reproductor: true);
     setState(() => _pantallaCompleta = nuevo);
     if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(windowManager.setFullScreen(nuevo).catchError((_) {}));
@@ -2545,6 +2559,16 @@ class _DialogoNombre extends StatefulWidget {
 }
 
 class _DialogoNombreState extends State<_DialogoNombre> {
+  int _errores = 0;
+  void _confirmar() {
+    final nombre = _controlador.text.trim();
+    if (nombre.isEmpty) {
+      setState(() => _errores++);
+      return;
+    }
+    Navigator.of(context).pop(nombre);
+  }
+
   late final TextEditingController _controlador =
       TextEditingController(text: widget.inicial);
 
@@ -2560,15 +2584,19 @@ class _DialogoNombreState extends State<_DialogoNombre> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
+        ReaccionFluida(cambio: _errores, error: true, child: TextField(
           controller: _controlador,
           autofocus: true,
+          onChanged: (v) {
+            if (_errores != 0 && v.trim().isNotEmpty) setState(() => _errores = 0);
+          },
           decoration: InputDecoration(
             labelText: textoFijoVisible(context, widget.etiqueta),
             hintText: widget.pista,
+            errorText: _errores == 0 ? null : textoFijoVisible(context, 'Escribe un nombre.'),
           ),
-          onSubmitted: (v) => Navigator.of(context).pop(v),
-        ),
+          onSubmitted: (_) => _confirmar(),
+        )),
         const SizedBox(height: 20),
         Wrap(
           alignment: WrapAlignment.end,
@@ -2579,7 +2607,7 @@ class _DialogoNombreState extends State<_DialogoNombre> {
               child: T('Cancelar'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(context).pop(_controlador.text),
+              onPressed: _confirmar,
               child: T(widget.boton),
             ),
           ],
@@ -3870,7 +3898,7 @@ class _Sidebar extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               if (entrada is _BibLiked && likes.totalBiblioteca != null)
-                Text('${likes.totalBiblioteca}', style: tema.textTheme.labelMedium)
+                ReaccionFluida(cambio: likes.altas, child: Text('${likes.totalBiblioteca}', style: tema.textTheme.labelMedium))
               else if (!EstiloNeoFy.de(context).esReducido)
                 T(entrada.tipoCorto, style: tema.textTheme.labelSmall?.copyWith(
                   color: colores.onSurfaceVariant,
@@ -5112,6 +5140,7 @@ class _LikedLibraryTileState extends State<_LikedLibraryTile> {
       return RegionContextual(
         opciones: opciones,
         child: FilaBibliotecaSpotify(
+          altas: widget.likes.altas,
           titulo: textoFijoVisible(context, 'Canciones que te gustan'),
           subtitulo: unirTipoYDato(
             context,

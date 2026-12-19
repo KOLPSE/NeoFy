@@ -40,133 +40,139 @@ class BotonDeTemas extends StatelessWidget {
       animation: temas,
       builder: (context, _) {
         final clasico = temas.preset == PresetDeInterfaz.clasico;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            T('Diseño de la interfaz', style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 2),
-            T(
-              'Reducido muestra lo esencial para escuchar música. '
-              'Clásico recupera el diseño anterior.',
-              style: tenue,
-            ),
-            const SizedBox(height: 10),
-            SegmentadoNeoFy<PresetDeInterfaz>(
-              key: const ValueKey('selector-preset-interfaz'),
-              segmentos: const [
-                SegmentoNeoFy(
-                  valor: PresetDeInterfaz.neofy,
-                  icono: Icons.space_dashboard_outlined,
-                  etiqueta: 'NeoFy',
-                  traducir: false,
+        return LayoutBuilder(
+          builder: (context, espacio) {
+            final ancho = espacio.maxWidth;
+            final iconos = ancho >= 390;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                T('Diseño de la interfaz', style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 2),
+                T(
+                  'Reducido muestra lo esencial para escuchar música. '
+                  'Clásico recupera el diseño anterior.',
+                  style: tenue,
                 ),
-                SegmentoNeoFy(
-                  valor: PresetDeInterfaz.reducido,
-                  icono: Icons.view_agenda_outlined,
-                  etiqueta: 'Reducido',
+                const SizedBox(height: 10),
+                SegmentadoNeoFy<PresetDeInterfaz>(
+                  key: const ValueKey('selector-preset-interfaz'),
+                  segmentos: [
+                    SegmentoNeoFy(
+                      valor: PresetDeInterfaz.neofy,
+                      icono: iconos ? Icons.space_dashboard_outlined : null,
+                      etiqueta: 'NeoFy',
+                      traducir: false,
+                    ),
+                    SegmentoNeoFy(
+                      valor: PresetDeInterfaz.reducido,
+                      icono: iconos ? Icons.view_agenda_outlined : null,
+                      etiqueta: 'Reducido',
+                    ),
+                    SegmentoNeoFy(
+                      valor: PresetDeInterfaz.clasico,
+                      icono: iconos ? Icons.history_outlined : null,
+                      etiqueta: 'Clásico',
+                    ),
+                  ],
+                  seleccion: temas.preset,
+                  onChanged: (v) => unawaited(temas.seleccionarPreset(v)),
                 ),
-                SegmentoNeoFy(
-                  valor: PresetDeInterfaz.clasico,
-                  icono: Icons.history_outlined,
-                  etiqueta: 'Clásico',
+                const SizedBox(height: 16),
+                T('Brillo', style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 10),
+                SegmentadoNeoFy<BrilloDeInterfaz>(
+                  key: const ValueKey('selector-brillo-interfaz'),
+                  segmentos: [
+                    SegmentoNeoFy(
+                      valor: BrilloDeInterfaz.sistema,
+                      icono: iconos ? Icons.brightness_auto_outlined : null,
+                      etiqueta: 'Automático',
+                    ),
+                    SegmentoNeoFy(
+                      valor: BrilloDeInterfaz.claro,
+                      icono: iconos ? Icons.light_mode_outlined : null,
+                      etiqueta: 'Claro',
+                    ),
+                    SegmentoNeoFy(
+                      valor: BrilloDeInterfaz.oscuro,
+                      icono: iconos ? Icons.dark_mode_outlined : null,
+                      etiqueta: 'Oscuro',
+                    ),
+                  ],
+                  seleccion: temas.brillo,
+                  onChanged: (v) => unawaited(temas.seleccionarBrillo(v)),
+                ),
+                const SizedBox(height: 16),
+                T('Color de acento', style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 10),
+                _SelectorDeAcento(
+                  seleccionado: temas.acento,
+                  onElegir: (hex) => unawaited(temas.seleccionarAcento(hex)),
+                ),
+                const SizedBox(height: 16),
+                T('Densidad', style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 10),
+                SegmentadoNeoFy<bool>(
+                  key: const ValueKey('selector-densidad-interfaz'),
+                  segmentos: const [
+                    SegmentoNeoFy(
+                      valor: false,
+                      icono: Icons.density_medium_rounded,
+                      etiqueta: 'Normal',
+                    ),
+                    SegmentoNeoFy(
+                      valor: true,
+                      icono: Icons.density_small_rounded,
+                      etiqueta: 'Compacta',
+                    ),
+                  ],
+                  seleccion: temas.densidadCompacta,
+                  onChanged: (v) => unawaited(temas.setDensidadCompacta(v)),
+                ),
+                const SizedBox(height: 10),
+                FilaInterruptorNeoFy(
+                  key: const ValueKey('interruptor-paneles-separados'),
+                  valor: temas.panelesSeparados,
+                  onChanged: clasico
+                      ? null
+                      : (v) => unawaited(temas.setPanelesSeparados(v)),
+                  titulo: 'Paneles separados',
+                  subtitulo: clasico
+                      ? 'Solo en los diseños NeoFy y Reducido.'
+                      : 'Deja espacio entre la biblioteca, la lista y el reproductor.',
+                ),
+                const SizedBox(height: 6),
+                ValueListenableBuilder<bool>(
+                  valueListenable: modoRendimiento,
+                  builder: (context, rendimiento, _) => FilaInterruptorNeoFy(
+                    key: const ValueKey('interruptor-modo-fluido'),
+                    valor: temas.modoFluido && !rendimiento,
+                    onChanged: rendimiento
+                        ? null
+                        : (v) => unawaited(temas.setModoFluido(v)),
+                    titulo: 'Modo Fluido',
+                    subtitulo: rendimiento
+                        ? 'No disponible con el modo rendimiento activo.'
+                        : 'Anima las portadas al abrirlas y resalta los cambios en Me gusta y la cola.',
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ValueListenableBuilder<bool>(
+                  valueListenable: menusEnElemento,
+                  builder: (context, activo, _) => FilaInterruptorNeoFy(
+                    valor: activo,
+                    onChanged: (v) => unawaited(settings.setMenusEnElemento(v)),
+                    titulo: 'Menús dentro del elemento',
+                    subtitulo:
+                        'Los menús se despliegan ocupando el hueco del propio '
+                        'elemento en vez de flotar encima.',
+                  ),
                 ),
               ],
-              seleccion: temas.preset,
-              onChanged: (v) => unawaited(temas.seleccionarPreset(v)),
-            ),
-            const SizedBox(height: 16),
-            T('Brillo', style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 10),
-            SegmentadoNeoFy<BrilloDeInterfaz>(
-              key: const ValueKey('selector-brillo-interfaz'),
-              segmentos: const [
-                SegmentoNeoFy(
-                  valor: BrilloDeInterfaz.sistema,
-                  icono: Icons.brightness_auto_outlined,
-                  etiqueta: 'Automático',
-                ),
-                SegmentoNeoFy(
-                  valor: BrilloDeInterfaz.claro,
-                  icono: Icons.light_mode_outlined,
-                  etiqueta: 'Claro',
-                ),
-                SegmentoNeoFy(
-                  valor: BrilloDeInterfaz.oscuro,
-                  icono: Icons.dark_mode_outlined,
-                  etiqueta: 'Oscuro',
-                ),
-              ],
-              seleccion: temas.brillo,
-              onChanged: (v) => unawaited(temas.seleccionarBrillo(v)),
-            ),
-            const SizedBox(height: 16),
-            T('Color de acento', style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 10),
-            _SelectorDeAcento(
-              seleccionado: temas.acento,
-              onElegir: (hex) => unawaited(temas.seleccionarAcento(hex)),
-            ),
-            const SizedBox(height: 16),
-            T('Densidad', style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 10),
-            SegmentadoNeoFy<bool>(
-              key: const ValueKey('selector-densidad-interfaz'),
-              segmentos: const [
-                SegmentoNeoFy(
-                  valor: false,
-                  icono: Icons.density_medium_rounded,
-                  etiqueta: 'Normal',
-                ),
-                SegmentoNeoFy(
-                  valor: true,
-                  icono: Icons.density_small_rounded,
-                  etiqueta: 'Compacta',
-                ),
-              ],
-              seleccion: temas.densidadCompacta,
-              onChanged: (v) => unawaited(temas.setDensidadCompacta(v)),
-            ),
-            const SizedBox(height: 10),
-            FilaInterruptorNeoFy(
-              key: const ValueKey('interruptor-paneles-separados'),
-              valor: temas.panelesSeparados,
-              onChanged: clasico
-                  ? null
-                  : (v) => unawaited(temas.setPanelesSeparados(v)),
-              titulo: 'Paneles separados',
-              subtitulo: clasico
-                  ? 'Solo en los diseños NeoFy y Reducido.'
-                  : 'Deja espacio entre la biblioteca, la lista y el reproductor.',
-            ),
-            const SizedBox(height: 6),
-            ValueListenableBuilder<bool>(
-              valueListenable: modoRendimiento,
-              builder: (context, rendimiento, _) => FilaInterruptorNeoFy(
-                key: const ValueKey('interruptor-modo-fluido'),
-                valor: temas.modoFluido && !rendimiento,
-                onChanged: rendimiento
-                    ? null
-                    : (v) => unawaited(temas.setModoFluido(v)),
-                titulo: 'Modo Fluido',
-                subtitulo: rendimiento
-                    ? 'No disponible con el modo rendimiento activo.'
-                    : 'Anima las portadas al abrirlas y resalta los cambios en Me gusta y la cola.',
-              ),
-            ),
-            const SizedBox(height: 6),
-            ValueListenableBuilder<bool>(
-              valueListenable: menusEnElemento,
-              builder: (context, activo, _) => FilaInterruptorNeoFy(
-                valor: activo,
-                onChanged: (v) => unawaited(settings.setMenusEnElemento(v)),
-                titulo: 'Menús dentro del elemento',
-                subtitulo:
-                    'Los menús se despliegan ocupando el hueco del propio '
-                    'elemento en vez de flotar encima.',
-              ),
-            ),
-          ],
+            );
+          },
         );
       },
     );

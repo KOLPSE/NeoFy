@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
+import 'transicion_portada.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'texto_traducido.dart';
@@ -223,13 +224,13 @@ class CabeceraColeccion extends StatelessWidget {
                           experimental && !reducida
                               ? _PortadaConSombra(
                                   lado: size,
-                                  child: caratula ??
-                                      ArtImage(url: portada, size: size),
+                                  child: PortadaCompartida(child: caratula ??
+                                      ArtImage(url: portada, size: size)),
                                 )
                               : SizedBox.square(
                                   dimension: size,
-                                  child: caratula ??
-                                      ArtImage(url: portada, size: size),
+                                  child: PortadaCompartida(child: caratula ??
+                                      ArtImage(url: portada, size: size)),
                                 ),
                           SizedBox(width: experimental ? 24 : 18),
                           Expanded(

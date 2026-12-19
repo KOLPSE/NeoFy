@@ -38,6 +38,10 @@ class LikedStore extends ChangeNotifier {
   int _offsetBiblioteca = 0;
 
   int? totalBiblioteca;
+
+  /// Solo cambia al pulsar Me gusta, nunca al cargar páginas del catálogo.
+  int _altas = 0;
+  int get altas => _altas;
   String? errorBiblioteca;
 
   bool get cargandoBiblioteca => _cargandoBiblioteca;
@@ -327,6 +331,7 @@ class LikedStore extends ChangeNotifier {
     }
     final estaba = isSaved(uri) ?? false;
     _cambiosPendientes++;
+    if (!estaba) _altas++;
     _actualizarBiblioteca(uri, guardada: !estaba, pista: pista);
     _aplicar(uri, !estaba);
     try {

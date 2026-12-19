@@ -93,7 +93,7 @@ class _CorazonAnimadoState extends State<CorazonAnimado>
 
   void _alEntrarElRaton() {
     _hover = true;
-    if (EstiloNeoFy.de(context).movimiento.seMueve && !modoRendimiento.value) {
+    if (EstiloNeoFy.de(context).movimiento.seMueve && !modoRendimiento.value && !MediaQuery.disableAnimationsOf(context)) {
       final creada = _resalte == null;
       _asegurarResalte().forward();
       if (creada) setState(() {});
@@ -106,7 +106,7 @@ class _CorazonAnimadoState extends State<CorazonAnimado>
 
   void _alSalirElRaton() {
     _hover = false;
-    if (EstiloNeoFy.de(context).movimiento.seMueve && !modoRendimiento.value) {
+    if (EstiloNeoFy.de(context).movimiento.seMueve && !modoRendimiento.value && !MediaQuery.disableAnimationsOf(context)) {
       _resalte?.reverse();
     } else if (_resalte != null) {
       _resalte!.value = 0;
@@ -119,7 +119,7 @@ class _CorazonAnimadoState extends State<CorazonAnimado>
   void didUpdateWidget(covariant CorazonAnimado old) {
     super.didUpdateWidget(old);
     if (old.lleno == widget.lleno) return;
-    if (!EstiloNeoFy.de(context).movimiento.seMueve || modoRendimiento.value) {
+    if (!EstiloNeoFy.de(context).movimiento.seMueve || modoRendimiento.value || MediaQuery.disableAnimationsOf(context)) {
       _onda?.stop();
       _nivel.value = widget.lleno ? 1 : 0;
       return;

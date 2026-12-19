@@ -47,7 +47,7 @@ class _BotonPlayExpresivoState extends State<BotonPlayExpresivo>
 
   Movimiento get _movimiento => EstiloNeoFy.de(context).movimiento;
 
-  bool get _habilitado => _movimiento.seMueve && !modoRendimiento.value;
+  bool get _habilitado => _movimiento.seMueve && !modoRendimiento.value && !MediaQuery.disableAnimationsOf(context);
 
   void _asentar({bool rapido = false}) {
     final destino = !_habilitado
@@ -229,7 +229,7 @@ class _BotonSaltoExpresivoState extends State<BotonSaltoExpresivo>
 
   Movimiento get _movimiento => EstiloNeoFy.de(context).movimiento;
 
-  bool get _habilitado => _movimiento.seMueve && !modoRendimiento.value;
+  bool get _habilitado => _movimiento.seMueve && !modoRendimiento.value && !MediaQuery.disableAnimationsOf(context);
 
   void _asentar({bool rapido = false}) {
     final destino = !_habilitado

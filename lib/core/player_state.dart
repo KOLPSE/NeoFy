@@ -58,6 +58,8 @@ class PlayerController extends ChangeNotifier {
   String? avisoModoFallback;
   bool _transicionFallbackHecha = false;
   int _versionCola = 0;
+  /// Pulso inmediato para las adiciones manuales de ambos motores.
+  final adicionesCola = ValueNotifier<int>(0);
 
   PlaybackMode get modoReproduccion =>
       isPremium ? PlaybackMode.spotifyConnect : PlaybackMode.fallback;
@@ -1862,6 +1864,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> addToQueue(String uri, {Track? pista}) async {
+    if (_disposed || uri.isEmpty || !puedeReproducir) return;
+    adicionesCola.value++;
     if (enModoFallback) return _fallbackBackend!.addToQueue(uri, pista: pista);
     if (!isPremium) return;
     await _withDevice(() => api.addToQueue(uri));
@@ -1886,6 +1890,7 @@ class PlayerController extends ChangeNotifier {
     progressMs.dispose();
     currentUri.dispose();
     episodioRestringido.dispose();
+    adicionesCola.dispose();
     super.dispose();
   }
 }
