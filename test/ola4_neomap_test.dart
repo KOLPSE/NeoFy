@@ -478,7 +478,10 @@ void main() {
         modoRendimiento: true,
         estadoLibrespot: LibrespotStatus.running,
         mmcss: 'STOPPED',
+        errorReproductor: 'Authorization: Bearer secreto',
         log: [
+          '{"refresh_token": "secreto"}',
+          'Cookie: sp_dc=secreto; sp_key=secreto',
           'GET https://x?access_token=secreto&otra=1',
           '[ERROR rodio] underrun',
         ],

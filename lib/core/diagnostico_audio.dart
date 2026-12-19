@@ -35,7 +35,7 @@ class DatosDiagnosticoAudio {
 List<String> recomendacionesAudio(DatosDiagnosticoAudio d) {
   final consejos = <String>[];
   final mmcss = d.mmcss?.toUpperCase();
-  if (mmcss != null && !mmcss.contains('RUNNING')) {
+  if (mmcss != null && mmcss != 'DESCONOCIDO' && !mmcss.contains('RUNNING')) {
     consejos.add(
       'El servicio MMCSS de Windows no está en marcha: sin él el audio no '
       'tiene prioridad y en CPU de 2 núcleos se corta. Suele pasar en '
@@ -74,7 +74,7 @@ String textoDiagnosticoAudio(DatosDiagnosticoAudio d) {
     ..writeln('Motor de audio: ${d.estadoLibrespot.name}');
   if (d.mmcss != null) b.writeln('MMCSS: ${d.mmcss}');
   if (d.errorReproductor != null) {
-    b.writeln('Último error: ${d.errorReproductor}');
+    b.writeln('Último error: ${_sinSecretos(d.errorReproductor!)}');
   }
   if (consejos.isNotEmpty) {
     b.writeln('\nConsejos:');
@@ -90,12 +90,19 @@ String textoDiagnosticoAudio(DatosDiagnosticoAudio d) {
 }
 
 final _reSecretos = RegExp(
-  r'(access_token|refresh_token|code|token|auth_data|password)=[^&\s]+',
+  r'\b(access_token|refresh_token|code|token|auth_data|password|sp_dc|sp_key|client_secret)'
+  r'"?\s*[:=]\s*"?[^&\s";,}]+',
+  caseSensitive: false,
+);
+
+final _reAutorizacion = RegExp(
+  r'(?:authorization\s*:\s*|\b)(?:Bearer|Basic)\s+[^\s,;]+',
   caseSensitive: false,
 );
 
 String _sinSecretos(String linea) =>
-    linea.replaceAllMapped(_reSecretos, (m) => '${m.group(1)}=***');
+    linea.replaceAll(_reAutorizacion, 'Authorization: ***')
+        .replaceAllMapped(_reSecretos, (m) => '${m.group(1)}=***');
 
 /// Lee el estado del servicio MMCSS con `sc query`. Devuelve `null` fuera de
 /// Windows o si no se puede consultar.
@@ -104,8 +111,11 @@ Future<String?> estadoMmcss() async {
   try {
     final r = await Process.run('sc', ['query', 'MMCSS']);
     final salida = '${r.stdout}';
-    final estado = RegExp(r'STATE\s*:\s*\d+\s+(\w+)').firstMatch(salida);
-    if (estado != null) return estado.group(1);
+    // El código de estado del servicio no depende del idioma de Windows.
+    final estado = RegExp(r'(?:STATE|ESTADO)\s*:\s*(\d+)', caseSensitive: false)
+        .firstMatch(salida)?.group(1);
+    if (estado == '4') return 'RUNNING';
+    if (estado == '1') return 'STOPPED';
     return r.exitCode == 1060 ? 'NO INSTALADO' : 'DESCONOCIDO';
   } catch (_) {
     return null;
