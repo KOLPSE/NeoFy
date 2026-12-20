@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 const PUERTO_POR_DEFECTO: u16 = 8900;
-const MAX_LISTAS_CACHEADAS: usize = 16;
-const MAX_ENTRADAS_METADATOS: usize = 64;
+const MAX_LISTAS_CACHEADAS: usize = 6;
+const MAX_ENTRADAS_METADATOS: usize = 24;
 
 struct ListaCacheada {
     nombre: String,

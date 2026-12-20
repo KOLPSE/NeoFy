@@ -232,8 +232,8 @@ class Settings extends ChangeNotifier {
       cache.maximumSizeBytes = 1 << 20;
       cache.maximumSize = 20;
     } else {
-      cache.maximumSizeBytes = 8 << 20;
-      cache.maximumSize = 120;
+      cache.maximumSizeBytes = 6 << 20;
+      cache.maximumSize = 80;
     }
   }
 }

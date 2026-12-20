@@ -124,7 +124,9 @@ class _RightSidebarState extends State<RightSidebar> {
     super.initState();
     widget.player.currentUri.addListener(_alCambiarPista);
     widget.player.addListener(_alCambiarEstadoReproductor);
-    _cargarTodoParaPistaActual();
+    if (!widget.plegado && !widget.mostrarCola) {
+      _cargarTodoParaPistaActual();
+    }
   }
 
   @override
@@ -135,6 +137,17 @@ class _RightSidebarState extends State<RightSidebar> {
       oldWidget.player.removeListener(_alCambiarEstadoReproductor);
       widget.player.currentUri.addListener(_alCambiarPista);
       widget.player.addListener(_alCambiarEstadoReproductor);
+      if (!widget.plegado && !widget.mostrarCola) {
+        _cargarTodoParaPistaActual();
+      }
+      return;
+    }
+    if (!oldWidget.plegado && widget.plegado) {
+      unawaited(widget.sidecar.detenerSiInactivo());
+      return;
+    }
+    if ((oldWidget.plegado && !widget.plegado) ||
+        (oldWidget.mostrarCola && !widget.mostrarCola)) {
       _cargarTodoParaPistaActual();
     }
   }
@@ -147,6 +160,7 @@ class _RightSidebarState extends State<RightSidebar> {
   }
 
   void _alCambiarEstadoReproductor() {
+    if (widget.plegado || widget.mostrarCola) return;
     final track = widget.player.state.track;
     final uri = track?.uri;
     if (uri != _trackUriCargada) {
@@ -171,6 +185,7 @@ class _RightSidebarState extends State<RightSidebar> {
   static int _segundosDe(int ms) => (ms / 1000).round();
 
   void _alCambiarPista() {
+    if (widget.plegado || widget.mostrarCola) return;
     _cargarTodoParaPistaActual();
   }
 

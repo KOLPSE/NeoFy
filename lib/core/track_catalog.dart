@@ -3,7 +3,7 @@ import 'models.dart';
 /// Cache ligero y acotado de metadatos de pistas vistas en la sesion para
 /// evitar llamadas redundantes a `GET /v1/tracks` en cuentas Free o sin cuota.
 class TrackCatalog {
-  TrackCatalog({this._maxEntries = 5000});
+  TrackCatalog({this._maxEntries = 1500});
 
   final int _maxEntries;
   final Map<String, Track> _porUri = <String, Track>{};

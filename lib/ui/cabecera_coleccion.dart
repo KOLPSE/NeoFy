@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
@@ -143,57 +143,9 @@ class CabeceraColeccion extends StatelessWidget {
                 if (portada != null && !reducida)
                   Positioned.fill(
                     left: experimental ? 0 : constraints.maxWidth * .42,
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: modoRendimiento,
-                      builder: (context, rendimiento, _) {
-                        if (rendimiento) return const SizedBox.shrink();
-                        final imagen = RepaintBoundary(
-                          child: ImageFiltered(
-                            imageFilter: ImageFilter.blur(
-                              sigmaX: 28,
-                              sigmaY: 28,
-                            ),
-                            child: ArtImage(
-                              url: portada,
-                              size: 192,
-                              radius: 0,
-                            ),
-                          ),
-                        );
-                        if (!experimental) return imagen;
-                        // El desenfoque se desborda unos 80 px por debajo de la
-                        // cabecera y dejaba una franja de color con un corte
-                        // seco sobre la barra de acciones: se recorta al borde.
-                        return ClipRect(
-                          child: ShaderMask(
-                            blendMode: BlendMode.dstIn,
-                            shaderCallback: (bounds) => const LinearGradient(
-                              begin: Alignment.topRight,
-                              end: Alignment.bottomLeft,
-                              stops: [0.0, 0.55, 1.0],
-                              colors: [
-                                Color(0x66FFFFFF),
-                                Color(0x26FFFFFF),
-                                Colors.transparent,
-                              ],
-                            ).createShader(bounds),
-                            child: ShaderMask(
-                              blendMode: BlendMode.dstIn,
-                              shaderCallback: (bounds) => const LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                stops: [0.0, 0.7, 1.0],
-                                colors: [
-                                  Colors.white,
-                                  Color(0xAAFFFFFF),
-                                  Colors.transparent,
-                                ],
-                              ).createShader(bounds),
-                              child: imagen,
-                            ),
-                          ),
-                        );
-                      },
+                    child: _ResplandorAmbientalPortada(
+                      url: portada!,
+                      experimental: experimental,
                     ),
                   ),
                 if (!experimental)
@@ -317,6 +269,107 @@ class CabeceraColeccion extends StatelessWidget {
                 ),
               ),
           ],
+        );
+      },
+    );
+  }
+}
+
+/// Resplandor ambiental ligero basado en el color dominante de la portada (8x8)
+/// sin crear capas `ImageFilter.blur` ni `ShaderMask` (`saveLayer`) a tamaño completo.
+class _ResplandorAmbientalPortada extends StatefulWidget {
+  const _ResplandorAmbientalPortada({
+    required this.url,
+    required this.experimental,
+  });
+
+  final String url;
+  final bool experimental;
+
+  @override
+  State<_ResplandorAmbientalPortada> createState() =>
+      _ResplandorAmbientalPortadaState();
+}
+
+class _ResplandorAmbientalPortadaState
+    extends State<_ResplandorAmbientalPortada> {
+  static final Map<String, Color> _cacheColores = <String, Color>{};
+
+  Color? _color;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolverColor();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ResplandorAmbientalPortada oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _resolverColor();
+    }
+  }
+
+  void _resolverColor() {
+    final url = widget.url;
+    final enCache = _cacheColores[url];
+    if (enCache != null) {
+      _color = enCache;
+      return;
+    }
+    _color = colorFallbackParaSemilla(url);
+    if (modoRendimiento.value) return;
+    unawaited(() async {
+      final extraido = await extraerColorCaratula(url);
+      if (extraido == null) return;
+      final limpio = normalizarColorAmbiental(extraido);
+      if (_cacheColores.length >= 32 && !_cacheColores.containsKey(url)) {
+        _cacheColores.remove(_cacheColores.keys.first);
+      }
+      _cacheColores[url] = limpio;
+      if (mounted && widget.url == url) {
+        setState(() => _color = limpio);
+      }
+    }());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: modoRendimiento,
+      builder: (context, rendimiento, _) {
+        if (rendimiento) return const SizedBox.shrink();
+        final base = _color ?? colorFallbackParaSemilla(widget.url);
+        if (!widget.experimental) {
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [
+                  base.withValues(alpha: 0.42),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          );
+        }
+        return IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0.55, -0.65),
+                radius: 1.25,
+                colors: [
+                  base.withValues(alpha: 0.34),
+                  base.withValues(alpha: 0.12),
+                  Colors.transparent,
+                ],
+                stops: const [0.0, 0.52, 1.0],
+              ),
+            ),
+          ),
         );
       },
     );

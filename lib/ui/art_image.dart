@@ -42,9 +42,12 @@ class ArtImage extends StatefulWidget {
     if (logico <= 48) {
       return (ArtImage._escalonPequeno * dpr)
           .round()
-          .clamp(ArtImage._escalonPequeno, 1920);
+          .clamp(ArtImage._escalonPequeno, 256);
     }
-    return crudo;
+    if (logico <= 64) {
+      return crudo.clamp(1, 256);
+    }
+    return (((crudo + 31) ~/ 64) * 64).clamp(128, 512);
   }
 
   @override

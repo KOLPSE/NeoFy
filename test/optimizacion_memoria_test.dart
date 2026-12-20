@@ -2,25 +2,87 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neofy/core/app_config.dart';
+import 'package:neofy/core/artistas_favoritos_store.dart';
 import 'package:neofy/core/auth.dart';
+import 'package:neofy/core/letras_service.dart';
 import 'package:neofy/core/liked_store.dart';
 import 'package:neofy/core/metadata_sidecar.dart';
 import 'package:neofy/core/models.dart';
 import 'package:neofy/core/player_state.dart';
 import 'package:neofy/core/spotify_api.dart';
+import 'package:neofy/core/tema_store.dart';
+import 'package:neofy/core/temporizador_apagado.dart';
+import 'package:neofy/ui/right_sidebar.dart';
 import 'package:path/path.dart' as p;
 
 class _ApiDePrueba extends SpotifyApi {
   _ApiDePrueba() : super(SpotifyAuth(AppConfig()));
 
   Future<Playback?> Function()? alConsultarPlayback;
+  int llamadasCola = 0;
+  int llamadasArtista = 0;
 
   @override
   Future<Playback?> playbackState() async {
     final cb = alConsultarPlayback;
     if (cb != null) return cb();
+    return null;
+  }
+
+  @override
+  Future<List<Track>> queue() async {
+    llamadasCola++;
+    return const [];
+  }
+
+  @override
+  Future<Artist> artist(String id) async {
+    llamadasArtista++;
+    return Artist(id: id, uri: 'spotify:artist:$id', name: 'Artista', art: null);
+  }
+}
+
+class _SidecarEspia extends MetadataSidecar {
+  _SidecarEspia() : super(puedeArrancar: () => true);
+
+  int llamadasCreditos = 0;
+  int llamadasCanvas = 0;
+  int llamadasInsights = 0;
+  int llamadasDetenerInactivo = 0;
+
+  @override
+  Future<CreditosDePista?> creditosDePista(String trackId) async {
+    llamadasCreditos++;
+    return null;
+  }
+
+  @override
+  Future<CanvasDePista?> canvasDePista(String trackId) async {
+    llamadasCanvas++;
+    return null;
+  }
+
+  @override
+  Future<InfoArtistaExtendida?> infoArtistaExtendida(String artistId) async {
+    llamadasInsights++;
+    return null;
+  }
+
+  @override
+  Future<void> detenerSiInactivo({bool inmediato = false}) async {
+    llamadasDetenerInactivo++;
+  }
+}
+
+class _LetrasEspia extends LetrasService {
+  int llamadasLetra = 0;
+
+  @override
+  Future<ResultadoLetra?> obtener(Track track, {bool forzar = false}) async {
+    llamadasLetra++;
     return null;
   }
 }
@@ -206,9 +268,139 @@ void main() {
       expect(store.tieneUrisDeBiblioteca, isTrue);
       expect(store.isSaved('spotify:track:id_10'), isTrue);
 
-      await store.cargarBiblioteca();
-      expect(store.biblioteca, hasLength(350));
-      expect(store.bibliotecaCompleta, isTrue);
-    });
+        await store.cargarBiblioteca();
+        expect(store.biblioteca, hasLength(350));
+        expect(store.bibliotecaCompleta, isTrue);
+      });
+  });
+
+  group('RightSidebar plegado no despierta sidecar ni red', () {
+    testWidgets(
+      'no consulta sidecar, letras ni cola mientras está plegado y carga al desplegar',
+      (tester) async {
+        final config = AppConfig();
+        final temas = TemaStore(config);
+        final api = _ApiDePrueba();
+        final auth = SpotifyAuth(config);
+        final player = PlayerController(api, config);
+        final dir = Directory.systemTemp.createTempSync('neofy_rs_test_');
+        final likes = LikedStore(api: api, auth: auth, directorio: dir);
+        final favoritos = ArtistasFavoritosStore(api: api, auth: auth);
+        final sidecar = _SidecarEspia();
+        final letras = _LetrasEspia();
+        final temporizador = TemporizadorApagado(player);
+        addTearDown(() {
+          temporizador.dispose();
+          letras.dispose();
+          sidecar.dispose();
+          favoritos.dispose();
+          likes.dispose();
+          player.dispose();
+          temas.dispose();
+          dir.deleteSync(recursive: true);
+        });
+
+        final pistaUno = _reproduccion(uri: 'spotify:track:uno').copyWith(
+          track: const Track(
+            id: 'uno',
+            uri: 'spotify:track:uno',
+            name: 'Pista Uno',
+            artists: 'Artista',
+            listaDeArtistas: [
+              ArtistaDePista(
+                id: 'art1',
+                uri: 'spotify:artist:art1',
+                name: 'Artista',
+              ),
+            ],
+            album: 'Disco',
+            artSmall: null,
+            artMedium: null,
+            durationMs: 200000,
+            isLocal: false,
+          ),
+        );
+        player.state = pistaUno;
+        player.currentUri.value = pistaUno.track!.uri;
+
+        Widget construir({required bool plegado}) => MaterialApp(
+          theme: temas.themeDataOscuro,
+          home: Scaffold(
+            body: Row(
+              children: [
+                const Expanded(child: SizedBox()),
+                RightSidebar(
+                  api: api,
+                  player: player,
+                  likes: likes,
+                  favoritos: favoritos,
+                  sidecar: sidecar,
+                  letras: letras,
+                  temporizador: temporizador,
+                  playlists: const [],
+                  plegado: plegado,
+                  expandido: false,
+                  mostrarCola: false,
+                  contextoTitulo: 'Lista',
+                  onTogglePlegado: () {},
+                  onToggleExpandido: () {},
+                  onAbrirCola: () {},
+                  onCerrarCola: () {},
+                  onAbrirLetraCompleta: () {},
+                  onAbrirArtista: (_) {},
+                  onAbrirAlbum: (_) {},
+                ),
+              ],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(construir(plegado: true));
+        await tester.pump();
+
+        expect(sidecar.llamadasCreditos, 0);
+        expect(sidecar.llamadasCanvas, 0);
+        expect(sidecar.llamadasInsights, 0);
+        expect(letras.llamadasLetra, 0);
+        expect(api.llamadasCola, 0);
+
+        // Cambia la pista mientras sigue plegado: tampoco debe cargar nada.
+        final pistaDos = pistaUno.copyWith(
+          track: pistaUno.track!.copyWith(
+            id: 'dos',
+            uri: 'spotify:track:dos',
+            name: 'Pista Dos',
+          ),
+        );
+        player.state = pistaDos;
+        player.currentUri.value = pistaDos.track!.uri;
+        player.notificar();
+        await tester.pump();
+
+        expect(sidecar.llamadasCreditos, 0);
+        expect(sidecar.llamadasCanvas, 0);
+        expect(sidecar.llamadasInsights, 0);
+        expect(letras.llamadasLetra, 0);
+        expect(api.llamadasCola, 0);
+
+        // Al desplegarse, carga de inmediato para la pista actual.
+        await tester.pumpWidget(construir(plegado: false));
+        await tester.pump();
+
+        expect(sidecar.llamadasCreditos, 1);
+        expect(sidecar.llamadasCanvas, 1);
+        expect(sidecar.llamadasInsights, 1);
+        expect(letras.llamadasLetra, 1);
+        expect(api.llamadasCola, 1);
+
+        // Al volver a plegarse, solicita detener el sidecar si está inactivo.
+        await tester.pumpWidget(construir(plegado: true));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(sidecar.llamadasDetenerInactivo, 1);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 250));
+      },
+    );
   });
 }

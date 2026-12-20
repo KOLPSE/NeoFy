@@ -646,9 +646,10 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   }
 
   static const _techoRendimiento = 75 << 20;
+  static const _techoNormal = 220 << 20;
 
   void _aplicarTechoDeMemoria(bool activo) {
-    _ram.techoBytes = activo ? _techoRendimiento : null;
+    _ram.techoBytes = activo ? _techoRendimiento : _techoNormal;
     if (activo) {
       ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     }

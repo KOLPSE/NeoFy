@@ -238,7 +238,7 @@ class PlayerController extends ChangeNotifier {
     final antesTrack = mismaPistaQueEstado
         ? state.track
         : (uriPedida != null
-              ? (api.catalog.buscarPorUri(uriPedida) ?? state.track)
+              ? api.catalog.buscarPorUri(uriPedida)
               : state.track);
     final antesPosMs =
         (antesTrack != null && antesTrack.uri == state.track?.uri)
@@ -292,6 +292,13 @@ class PlayerController extends ChangeNotifier {
         offset: offsetPedido,
         offsetUri: uriPedida,
       );
+      return;
+    }
+    if (queriaSonar &&
+        antesTrack == null &&
+        uriPedida != null &&
+        uriPedida.isNotEmpty) {
+      await backend.playTrack(uriPedida);
       return;
     }
     if (antesTrack != null || (antesContexto?.isNotEmpty ?? false)) {
@@ -1820,8 +1827,7 @@ class PlayerController extends ChangeNotifier {
     _marcarArranque(uri);
     _aleatorioInteligente = false;
     _lastContextUri = null;
-    _lastUris = List.unmodifiable([uri]);
-    _indiceColaLocal = 0;
+    _lastUris = null;
     var enviadoAConnect = false;
     await _ultimoGana(() async {
       enviadoAConnect = await _withDevice(
@@ -1856,7 +1862,7 @@ class PlayerController extends ChangeNotifier {
         ? programaUri
         : null;
     _lastContextUri = programa;
-    _lastUris = programa == null ? List.unmodifiable([episodio.uri]) : null;
+    _lastUris = null;
     await _ultimoGana(() => _withDevice(
       () async {
         if (programa != null) {

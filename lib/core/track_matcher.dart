@@ -105,6 +105,7 @@ class MatchCache {
   final bool _persistToDisk;
 
   final Map<String, MatchEntry> _entries = <String, MatchEntry>{};
+  static const int _maxEntriesEnMemoria = 1500;
   bool _loaded = false;
   Future<void>? _loadFuture;
   Future<void> _writeChain = Future<void>.value();
@@ -140,7 +141,13 @@ class MatchCache {
               final v = entry.value;
               if (k.isEmpty || v is! Map) continue;
               final parsed = MatchEntry.fromJson(k, v.cast<String, dynamic>());
-              if (parsed != null) _entries[k] = parsed;
+              if (parsed != null) {
+                if (_entries.length >= _maxEntriesEnMemoria &&
+                    !_entries.containsKey(k)) {
+                  _entries.remove(_entries.keys.first);
+                }
+                _entries[k] = parsed;
+              }
             }
           }
         }
@@ -188,6 +195,10 @@ class MatchCache {
   Future<void> put(MatchEntry entry) async {
     if (entry.spotifyTrackId.isEmpty || entry.videoId.isEmpty) return;
     await _ensureLoaded();
+    _entries.remove(entry.spotifyTrackId);
+    if (_entries.length >= _maxEntriesEnMemoria) {
+      _entries.remove(_entries.keys.first);
+    }
     _entries[entry.spotifyTrackId] = entry;
     await _persistir();
   }

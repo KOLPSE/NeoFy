@@ -158,6 +158,7 @@ class _AppShellState extends State<AppShell> {
   final _focoCuenta = FocusNode();
   final _historial = <_Ruta>[];
   final _adelante = <_Ruta>[];
+  Timer? _liberarLikesTrasSalir;
   bool _colaAbierta = false;
   bool _letraAbierta = false;
   bool _pantallaCompleta = false;
@@ -347,6 +348,7 @@ class _AppShellState extends State<AppShell> {
         !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(windowManager.setFullScreen(false).catchError((_) {}));
     }
+    _liberarLikesTrasSalir?.cancel();
     _scroll.dispose();
     _busqueda.dispose();
     _busquedaBiblioteca.dispose();
@@ -367,6 +369,7 @@ class _AppShellState extends State<AppShell> {
   );
 
   void _mostrar(_Ruta ruta) {
+    final saliendoDeLikes = _view == _View.liked && ruta.view != _View.liked;
     _view = ruta.view;
     _selected = ruta.playlist;
     _artista = ruta.artist;
@@ -376,6 +379,18 @@ class _AppShellState extends State<AppShell> {
     _letraAbierta = false;
     _pantallaCompleta = false;
     _sidebarDerechoExpandido = false;
+    if (ruta.view == _View.liked) {
+      _liberarLikesTrasSalir?.cancel();
+      _liberarLikesTrasSalir = null;
+    } else if (saliendoDeLikes) {
+      _liberarLikesTrasSalir?.cancel();
+      _liberarLikesTrasSalir = Timer(const Duration(seconds: 15), () {
+        _liberarLikesTrasSalir = null;
+        if (mounted && _view != _View.liked) {
+          widget.likes.liberarMemoriaDeBiblioteca();
+        }
+      });
+    }
   }
 
   void _navegar(
@@ -409,8 +424,8 @@ class _AppShellState extends State<AppShell> {
     setState(() {
       if (!mismaRuta) {
         _historial.add(_ruta);
-        if (_historial.length > 30) {
-          _historial.removeRange(0, _historial.length - 30);
+        if (_historial.length > 15) {
+          _historial.removeRange(0, _historial.length - 15);
         }
         _adelante.clear();
       }

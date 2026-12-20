@@ -17,8 +17,8 @@ class MetadataSidecar extends ChangeNotifier {
   MetadataSidecar({
     String Function()? localeEfectivo,
     this.puedeArrancar,
-    this.tiempoInactividad = const Duration(seconds: 90),
-    this.tiempoInactividadRendimiento = const Duration(seconds: 25),
+    this.tiempoInactividad = const Duration(seconds: 35),
+    this.tiempoInactividadRendimiento = const Duration(seconds: 15),
   }) : _localeEfectivo = localeEfectivo ?? localeSpotifyDesdePc;
 
   final String Function() _localeEfectivo;
@@ -41,7 +41,7 @@ class MetadataSidecar extends ChangeNotifier {
   final Map<String, CreditosDePista> _cacheCreditos = {};
   final Map<String, InfoArtistaExtendida> _cacheInsights = {};
   final Map<String, CanvasDePista> _cacheCanvas = {};
-  static const int _maxCacheMetadatos = 40;
+  static const int _maxCacheMetadatos = 20;
 
   void _guardarEnCache<V>(Map<String, V> cache, String clave, V valor) {
     cache.remove(clave);
