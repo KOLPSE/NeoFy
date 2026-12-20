@@ -221,8 +221,9 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 widget.album.uri,
                 offset: i,
                 offsetUri: t.uri,
+                pista: t,
               )
-            : widget.player.playLista(_uris, desde: i),
+            : widget.player.playLista(_uris, desde: i, pistas: _tracks),
         onPause: () => unawaited(widget.player.togglePlay()),
         onQueue: () async {
           await widget.player.addToQueue(t.uri);

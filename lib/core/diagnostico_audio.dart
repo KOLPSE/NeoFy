@@ -49,6 +49,14 @@ List<String> recomendacionesAudio(DatosDiagnosticoAudio d) {
     );
   }
   final texto = d.log.join('\n').toLowerCase();
+  if (texto.contains('error audio key') ||
+      texto.contains('audio key error') ||
+      (texto.contains('no audio key') && texto.contains('file is encrypted'))) {
+    consejos.add(
+      'Spotify rechazó la clave de descifrado directo en esta sesión: '
+      'NeoFy cambia automáticamente al motor de audio alternativo.',
+    );
+  }
   if (texto.contains('underrun') || texto.contains('audclnt_e')) {
     consejos.add(
       'El log muestra fallos del driver de audio: prueba otro dispositivo '

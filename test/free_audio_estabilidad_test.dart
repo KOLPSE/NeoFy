@@ -8,8 +8,11 @@ import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/audio_fallback_sidecar.dart';
 import 'package:neofy/core/audio_stream_resolver.dart';
 import 'package:neofy/core/auth.dart';
+import 'package:neofy/core/diagnostico_audio.dart';
+import 'package:neofy/core/librespot.dart';
 import 'package:neofy/core/local_fallback_backend.dart';
 import 'package:neofy/core/models.dart';
+import 'package:neofy/core/player_state.dart';
 import 'package:neofy/core/spotify_api.dart';
 import 'package:neofy/core/track_matcher.dart';
 
@@ -312,5 +315,319 @@ void main() {
 
     expect(errores.length, 3);
     expect(errores.last, 'No se pudo reproducir ninguna canción en este momento.');
+  });
+
+  test('detecta rechazo de clave audio key 0 1 sin confundirlo con timeout', () {
+    expect(
+      LibrespotManager.esClaveAudioRechazada(
+        '[2026-12-20T20:23:46Z ERROR librespot_core::audio_key] error audio key 0 1',
+      ),
+      isTrue,
+    );
+    expect(
+      LibrespotManager.esClaveAudioRechazada(
+        '[2026-12-20T20:23:46Z WARN  librespot_playback::player] Unable to load key, continuing without decryption: Service unavailable { audio key error }',
+      ),
+      isTrue,
+    );
+    expect(
+      LibrespotManager.esClaveAudioRechazada(
+        '[ERROR librespot_playback::player] Unable to play <Waiting For Love>: no audio key (Service unavailable { audio key error }) and the file is encrypted',
+      ),
+      isTrue,
+    );
+    expect(
+      LibrespotManager.esClaveAudioRechazada(
+        '[ERROR librespot_core::audio_key] Audio key response timeout',
+      ),
+      isFalse,
+    );
+
+    final consejos = recomendacionesAudio(
+      const DatosDiagnosticoAudio(
+        sistema: 'windows 10',
+        nucleos: 4,
+        bitrate: 320,
+        modoRendimiento: false,
+        estadoLibrespot: LibrespotStatus.running,
+        log: [
+          '[ERROR librespot_core::audio_key] error audio key 0 1',
+        ],
+      ),
+    );
+    expect(
+      consejos.any((c) => c.contains('clave de descifrado directo')),
+      isTrue,
+    );
+  });
+
+  test('playContext arranca tras la primera página e hidrata el resto en segundo plano', () async {
+    final tmp = Directory.systemTemp.createTempSync('neofy_fast_ctx_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final config = AppConfig();
+
+    var paginasPedidas = 0;
+    final liberarPagina2 = Completer<void>();
+    final mockHttp = MockClient((req) async {
+      if (req.url.path.endsWith('/api/token')) {
+        return http.Response(
+          '{"access_token":"tok","expires_in":3600,"scope":"playlist-read-private"}',
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/playlists/pl1/items')) {
+        paginasPedidas++;
+        final off = int.tryParse(req.url.queryParameters['offset'] ?? '0') ?? 0;
+        if (off > 0) {
+          await liberarPagina2.future;
+        }
+        return http.Response(
+          '{"total":200,"next":${off == 0 ? '"https://api.spotify.com/v1/playlists/pl1/items?offset=100"' : 'null'},"items":['
+          '${List.generate(100, (i) => '{"track":{"id":"t_${off + i}","uri":"spotify:track:t_${off + i}","name":"Song ${off + i}","duration_ms":180000,"artists":[{"name":"Art"}],"album":{"name":"Alb","images":[]}}}').join(',')}'
+          ']}',
+          200,
+          headers: const {'content-type': 'application/json'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final auth = SpotifyAuth(config, cliente: mockHttp, directorio: tmp);
+    await File('${tmp.path}/tokens.json').writeAsString(
+      '{"mode":"pkce","refresh_token":"rt","scope":"playlist-read-private"}',
+    );
+    await auth.loadStored();
+    final api = SpotifyApi(auth, cliente: mockHttp);
+    final sidecar = _SidecarSpy();
+    addTearDown(sidecar.dispose);
+    final cache = MatchCache(persistToDisk: false);
+    await cache.put(
+      MatchEntry(
+        spotifyTrackId: 't_0',
+        videoId: 'vid_0',
+        title: 'Song 0',
+        channel: 'Art',
+        confidence: 95,
+        verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    final matcher = TrackMatcher(
+      cache: cache,
+      httpClient: mockHttp,
+      searchFn: (_, {params}) async => null,
+    );
+    addTearDown(matcher.dispose);
+    final resolver = AudioStreamResolver(
+      httpClient: mockHttp,
+      enableYtDlpFallback: false,
+      playerPostFn: (videoId, clientName, body, headers, timeout) async => {
+        'streamingData': {
+          'expiresInSeconds': '21600',
+          'adaptiveFormats': [
+            {
+              'url': 'https://audio.test/$videoId.m4a',
+              'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+              'bitrate': 128000,
+              'approxDurationMs': '180000',
+            },
+          ],
+        },
+      },
+    );
+    addTearDown(resolver.dispose);
+
+    Track? ultimaPista;
+    bool? ultimoIsPlaying;
+    final backend = LocalFallbackBackend(
+      api: api,
+      config: config,
+      catalog: api.catalog,
+      matcher: matcher,
+      streamResolver: resolver,
+      sidecar: sidecar,
+      onEstado: ({
+        Track? track,
+        bool limpiarTrack = false,
+        bool? isPlaying,
+        int? progressMs,
+        bool? shuffle,
+        bool? smartShuffle,
+        String? repeat,
+        String? contextUri,
+        bool limpiarContextUri = false,
+        bool? canSkipNext,
+        bool? canSkipPrevious,
+        int? volume,
+        List<Track>? queue,
+      }) {
+        if (track != null) ultimaPista = track;
+        if (isPlaying != null) ultimoIsPlaying = isPlaying;
+      },
+      onError: (_) {},
+    );
+    addTearDown(backend.dispose);
+
+    // La segunda página está bloqueada en `liberarPagina2`, pero `playContext`
+    // debe completar e iniciar `t_0` inmediatamente con solo la primera página.
+    await backend
+        .playContext('spotify:playlist:pl1', offset: 0, offsetUri: 'spotify:track:t_0')
+        .timeout(const Duration(seconds: 2));
+
+    expect(ultimaPista?.id, 't_0');
+    expect(ultimoIsPlaying, isTrue);
+    expect(backend.upNextTracks.length, 99);
+
+    liberarPagina2.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(paginasPedidas, 2);
+    expect(backend.upNextTracks.length, 199);
+  });
+
+  test('activarModoFallback ante rechazo de clave conserva pista pedida y evita doble disparo', () async {
+    final tmp = Directory.systemTemp.createTempSync('neofy_key_fb_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final config = AppConfig();
+    final mockHttp = MockClient((req) async {
+      if (req.url.path.endsWith('/api/token')) {
+        return http.Response(
+          '{"access_token":"tok","expires_in":3600,"scope":"user-modify-playback-state user-read-playback-state playlist-read-private"}',
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/me/player/play')) {
+        return http.Response('', 204);
+      }
+      if (req.url.path.endsWith('/me/player/devices')) {
+        return http.Response(
+          '{"devices":[{"id":"dev1","name":"NeoFy","is_active":true,"volume_percent":60}]}',
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/playlists/pl_key/items')) {
+        return http.Response(
+          '{"total":2,"next":null,"items":['
+          '{"track":{"id":"wfl","uri":"spotify:track:wfl","name":"Waiting For Love","duration_ms":230000,"artists":[{"name":"Avicii"}],"album":{"name":"Stories","images":[]}}},'
+          '{"track":{"id":"hap","uri":"spotify:track:hap","name":"Happier","duration_ms":214000,"artists":[{"name":"Marshmello"}],"album":{"name":"Happier","images":[]}}}'
+          ']}',
+          200,
+          headers: const {'content-type': 'application/json'},
+        );
+      }
+      return http.Response('', 204);
+    });
+
+    final auth = SpotifyAuth(config, cliente: mockHttp, directorio: tmp);
+    await File('${tmp.path}/tokens.json').writeAsString(
+      '{"mode":"pkce","refresh_token":"rt","scope":"user-modify-playback-state user-read-playback-state playlist-read-private"}',
+    );
+    await auth.loadStored();
+    final api = SpotifyApi(auth, cliente: mockHttp);
+    final sidecar = _SidecarSpy();
+    addTearDown(sidecar.dispose);
+    final cache = MatchCache(persistToDisk: false);
+    await cache.put(
+      MatchEntry(
+        spotifyTrackId: 'wfl',
+        videoId: 'vid_wfl',
+        title: 'Waiting For Love',
+        channel: 'Avicii',
+        confidence: 95,
+        verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    final matcher = TrackMatcher(
+      cache: cache,
+      httpClient: mockHttp,
+      searchFn: (_, {params}) async => null,
+    );
+    addTearDown(matcher.dispose);
+    final resolver = AudioStreamResolver(
+      httpClient: mockHttp,
+      enableYtDlpFallback: false,
+      playerPostFn: (videoId, clientName, body, headers, timeout) async => {
+        'streamingData': {
+          'expiresInSeconds': '21600',
+          'adaptiveFormats': [
+            {
+              'url': 'https://audio.test/$videoId.m4a',
+              'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+              'bitrate': 128000,
+              'approxDurationMs': '230000',
+            },
+          ],
+        },
+      },
+    );
+    addTearDown(resolver.dispose);
+
+    late PlayerController player;
+    var entradasFallback = 0;
+    final backend = LocalFallbackBackend(
+      api: api,
+      config: config,
+      catalog: api.catalog,
+      matcher: matcher,
+      streamResolver: resolver,
+      sidecar: sidecar,
+      onEstado: ({
+        Track? track,
+        bool limpiarTrack = false,
+        bool? isPlaying,
+        int? progressMs,
+        bool? shuffle,
+        bool? smartShuffle,
+        String? repeat,
+        String? contextUri,
+        bool limpiarContextUri = false,
+        bool? canSkipNext,
+        bool? canSkipPrevious,
+        int? volume,
+        List<Track>? queue,
+      }) => player.aplicarEstadoFallback(
+        track: track,
+        limpiarTrack: limpiarTrack,
+        isPlaying: isPlaying,
+        progressMs: progressMs,
+        shuffle: shuffle,
+        smartShuffle: smartShuffle,
+        repeat: repeat,
+        contextUri: contextUri,
+        limpiarContextUri: limpiarContextUri,
+        canSkipNext: canSkipNext,
+        canSkipPrevious: canSkipPrevious,
+        volume: volume,
+        queue: queue,
+      ),
+      onError: (_) {},
+    );
+    player = PlayerController(
+      api,
+      config,
+      fallbackBackend: backend,
+      onEntrarModoFallback: () => entradasFallback++,
+    );
+    addTearDown(player.dispose);
+    player.ourDeviceId = 'dev1';
+
+    final pistaClick = _pista('wfl');
+    await player.playContext(
+      'spotify:playlist:pl_key',
+      offset: 0,
+      offsetUri: pistaClick.uri,
+      pista: pistaClick,
+    );
+
+    // Llegan dos líneas seguidas de librespot (error audio key 0 1 + WARN) antes de cualquier poll.
+    await Future.wait([
+      player.activarModoFallback(motivo: 'Bloqueo clave', autoPlay: true),
+      player.activarModoFallback(motivo: 'Bloqueo clave', autoPlay: true),
+    ]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(entradasFallback, 1);
+    expect(player.enModoFallback, isTrue);
+    expect(player.state.track?.id, 'wfl');
+    expect(player.state.isPlaying, isTrue);
+    expect(player.colaFallback.map((t) => t.id), contains('hap'));
   });
 }

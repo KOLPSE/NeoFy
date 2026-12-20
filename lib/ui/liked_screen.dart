@@ -128,11 +128,12 @@ class _LikedScreenState extends State<LikedScreen> {
   Future<void> _play({int? offset}) async {
     final likes = widget.likes;
     final userId = widget.player.currentUserId;
-    final uriDeInicio = (offset != null &&
+    final pistaDeInicio = (offset != null &&
             offset >= 0 &&
             offset < likes.biblioteca.length)
-        ? likes.biblioteca[offset].uri
+        ? likes.biblioteca[offset]
         : null;
+    final uriDeInicio = pistaDeInicio?.uri;
 
     // Usamos el contexto oficial de "Canciones que te gustan" con offset por
     // URI para que arranque en la pista exacta y siga el orden de la lista.
@@ -141,6 +142,7 @@ class _LikedScreenState extends State<LikedScreen> {
         SpotifyApi.likedContextUri(userId),
         offset: offset,
         offsetUri: uriDeInicio,
+        pista: pistaDeInicio,
       );
       return;
     }

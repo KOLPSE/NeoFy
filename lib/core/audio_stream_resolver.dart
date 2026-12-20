@@ -221,6 +221,13 @@ class AudioStreamResolver {
     unawaited(resolve(videoId).catchError((_) => null));
   }
 
+  /// Precalienta `visitorData` en segundo plano para evitar esperas en la
+  /// primera canción reproducida con el motor alternativo.
+  void precalentarSesion() {
+    if (_visitorData != null || _playerPostFn != null) return;
+    _visitorFuture ??= _cargarSwJsData();
+  }
+
   Future<ResolvedAudioStream?> resolve(
     String videoId, {
     bool forceRefresh = false,

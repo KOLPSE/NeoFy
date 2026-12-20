@@ -17,9 +17,21 @@ use symphonia::core::units::Time;
 
 const DEFAULT_OUTPUT_SAMPLE_RATE: u32 = 48_000;
 const OUTPUT_CHANNELS: usize = 2;
-const CHUNK_SIZE: usize = 256 * 1024;
-const MAX_CACHED_CHUNKS: usize = 16;
+const CHUNK_SIZE: usize = 128 * 1024;
+const MAX_CACHED_CHUNKS: usize = 12;
 const FRAME_BLOCK_FRAMES: usize = 960; // ~20 ms a 48 kHz
+
+fn shared_http_agent() -> ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(6))
+                .timeout_read(Duration::from_secs(12))
+                .build()
+        })
+        .clone()
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -154,10 +166,7 @@ struct HttpRangeSource {
 
 impl HttpRangeSource {
     fn open(url: String, user_agent: String) -> Result<Self, StreamOpenError> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(6))
-            .timeout_read(Duration::from_secs(12))
-            .build();
+        let agent = shared_http_agent();
         let mut source = Self {
             agent,
             url,
@@ -165,8 +174,8 @@ impl HttpRangeSource {
             pos: 0,
             total_len: None,
             seekable: true,
-            chunks: HashMap::new(),
-            lru: VecDeque::new(),
+            chunks: HashMap::with_capacity(MAX_CACHED_CHUNKS),
+            lru: VecDeque::with_capacity(MAX_CACHED_CHUNKS),
         };
         // Precalentar el primer bloque (cabeceras M4A/moov y longitud total).
         source.fetch_chunk(0)?;
@@ -432,6 +441,8 @@ struct AudioDeck {
     output_sample_rate: u32,
     channels: usize,
     resampler: StereoResampler,
+    sample_buf: Option<SampleBuffer<f32>>,
+    stereo_scratch: Vec<f32>,
     pending_pcm: VecDeque<f32>,
     duration_ms: u64,
     position_frames: u64,
@@ -503,7 +514,9 @@ impl AudioDeck {
             output_sample_rate: target_rate,
             channels,
             resampler: StereoResampler::new(sample_rate, target_rate),
-            pending_pcm: VecDeque::with_capacity(target_rate as usize),
+            sample_buf: None,
+            stereo_scratch: Vec::with_capacity(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS * 2),
+            pending_pcm: VecDeque::with_capacity(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS * 4),
             duration_ms,
             position_frames: 0,
             eof: false,
@@ -553,7 +566,6 @@ impl AudioDeck {
     }
 
     fn decode_until(&mut self, needed_samples: usize) -> Result<(), String> {
-        let mut stereo_scratch: Vec<f32> = Vec::new();
         while self.pending_pcm.len() < needed_samples && !self.eof {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
@@ -596,12 +608,25 @@ impl AudioDeck {
                 self.resampler = StereoResampler::new(src_rate, self.output_sample_rate);
             }
 
-            let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            let cap = decoded.capacity();
+            let needs_realloc = match self.sample_buf.as_ref() {
+                Some(b) => b.capacity() < cap * src_channels,
+                None => true,
+            };
+            if needs_realloc {
+                self.sample_buf = Some(SampleBuffer::<f32>::new(cap as u64, spec));
+            }
+            let sample_buf = self.sample_buf.as_mut().unwrap();
             sample_buf.copy_interleaved_ref(decoded);
             let samples = sample_buf.samples();
 
-            fold_to_stereo(samples, src_channels.min(self.channels.max(src_channels)), &mut stereo_scratch);
-            self.resampler.push_stereo(&stereo_scratch, &mut self.pending_pcm);
+            fold_to_stereo(
+                samples,
+                src_channels.min(self.channels.max(src_channels)),
+                &mut self.stereo_scratch,
+            );
+            self.resampler
+                .push_stereo(&self.stereo_scratch, &mut self.pending_pcm);
         }
         Ok(())
     }

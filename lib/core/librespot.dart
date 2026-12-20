@@ -102,6 +102,7 @@ class LibrespotManager extends ChangeNotifier {
 
   void Function(String linea)? onFalloDeAudio;
   void Function(String linea)? onCuentaSinPremium;
+  void Function(String linea)? onClaveAudioRechazada;
 
   static bool esErrorSinPremium(String linea) {
     final lower = linea.toLowerCase();
@@ -112,6 +113,17 @@ class LibrespotManager extends ChangeNotifier {
         lower.contains('requires a spotify premium') ||
         lower.contains('user is not premium') ||
         lower.contains('free users are not allowed');
+  }
+
+  /// Detecta el rechazo explícito de clave de descifrado (`AesKeyError` /
+  /// `error audio key 0 1`) por parte de los servidores AP de Spotify.
+  /// No incluye tiempos de espera de red (`audio key response timeout`).
+  static bool esClaveAudioRechazada(String linea) {
+    final lower = linea.toLowerCase();
+    return lower.contains('error audio key ') ||
+        lower.contains('audio key error') ||
+        (lower.contains('no audio key') &&
+            lower.contains('file is encrypted'));
   }
 
   final List<String> logTail = [];
@@ -273,6 +285,7 @@ class LibrespotManager extends ChangeNotifier {
     if (logTail.length > 200) logTail.removeAt(0);
 
     if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
+    if (esClaveAudioRechazada(line)) onClaveAudioRechazada?.call(line);
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
 
     final match = _reOAuthUrl.firstMatch(line);

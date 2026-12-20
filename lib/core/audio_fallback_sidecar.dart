@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'prioridad_proceso.dart';
 import 'procesos.dart';
 
 enum FallbackSidecarStatus { idle, starting, running, failed }
@@ -224,6 +225,9 @@ class AudioFallbackSidecar implements AudioSidecarClient {
       }
       _proc = proc;
       anotarPid(_nombreProceso, proc.pid);
+      if (_startProcessFn == null) {
+        subirPrioridadDeAudio(proc.pid);
+      }
       _readyCompleter = Completer<void>();
 
       proc.stdout

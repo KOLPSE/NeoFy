@@ -273,6 +273,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 widget.playlist.uri,
                 offset: idxReal >= 0 ? idxReal : null,
                 offsetUri: t.uri,
+                pista: t,
               ),
             );
           } else {
@@ -280,6 +281,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               widget.player.playLista(
                 [for (final p in visibles) p.uri],
                 desde: i,
+                pistas: visibles,
               ),
             );
           }

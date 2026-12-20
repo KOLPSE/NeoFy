@@ -74,7 +74,7 @@ index a637f00..0972751 100644
  mod symphonia_util;
  
 diff --git a/playback/src/player.rs b/playback/src/player.rs
-index 9c09be5..4eddc39 100644
+index 9c09be5..47cdb55 100644
 --- a/playback/src/player.rs
 +++ b/playback/src/player.rs
 @@ -1,5 +1,6 @@
@@ -345,7 +345,48 @@ index 9c09be5..4eddc39 100644
                          decoder,
                          normalisation_data,
                          stream_loader_controller,
-@@ -1201,6 +1370,7 @@ impl PlayerTrackLoader {
+@@ -1059,9 +1228,14 @@ impl PlayerTrackLoader {
+         // This is only a loop to be able to reload the file if an error occurred
+         // while opening a cached file.
+         loop {
+-            let encrypted_file = AudioFile::open(&self.session, file_id, bytes_per_second);
+-
+-            let encrypted_file = match encrypted_file.await {
++            // Request the audio decryption key over the AP concurrently while opening the HTTP stream.
++            let (encrypted_file, key) = future::join(
++                AudioFile::open(&self.session, file_id, bytes_per_second),
++                self.session.audio_key().request(track_id, file_id),
++            )
++            .await;
++
++            let mut encrypted_file = match encrypted_file {
+                 Ok(encrypted_file) => encrypted_file,
+                 Err(e) => {
+                     error!("Unable to load encrypted file: {e:?}");
+@@ -1073,12 +1247,18 @@ impl PlayerTrackLoader {
+ 
+             let stream_loader_controller = encrypted_file.get_stream_loader_controller().ok()?;
+ 
+-            // Not all audio files are encrypted. If we can't get a key, try loading the track
+-            // without decryption. If the file was encrypted after all, the decoder will fail
+-            // parsing and bail out, so we should be safe from outputting ear-piercing noise.
+-            let key = match self.session.audio_key().request(track_id, file_id).await {
++            // Fail fast when Spotify refuses the audio key and the stream header is encrypted,
++            // avoiding downloading the full ciphertext or deleting a valid cache file.
++            let key = match key {
+                 Ok(key) => Some(key),
+                 Err(e) => {
++                    if is_encrypted(&mut encrypted_file, format) {
++                        error!(
++                            "Unable to play <{}>: no audio key ({e}) and the file is encrypted",
++                            audio_item.name
++                        );
++                        return None;
++                    }
+                     warn!("Unable to load key, continuing without decryption: {e}");
+                     None
+                 }
+@@ -1201,6 +1381,7 @@ impl PlayerTrackLoader {
              info!("<{}> ({} ms) loaded", audio_item.name, duration_ms);
  
              return Some(PlayerLoadedTrackData {
@@ -353,7 +394,7 @@ index 9c09be5..4eddc39 100644
                  decoder,
                  normalisation_data,
                  stream_loader_controller,
-@@ -1281,6 +1451,7 @@ impl PlayerTrackLoader {
+@@ -1281,6 +1462,7 @@ impl PlayerTrackLoader {
          info!("Loaded <{name}> from path <{}>", path.display());
  
          Some(PlayerLoadedTrackData {
@@ -361,7 +402,7 @@ index 9c09be5..4eddc39 100644
              decoder,
              normalisation_data,
              stream_loader_controller,
-@@ -1545,8 +1716,13 @@ impl Future for PlayerInternal {
+@@ -1545,8 +1727,13 @@ impl Future for PlayerInternal {
                      error!("PlayerInternal poll: Invalid PlayerState");
                      exit(1);
                  };
@@ -375,7 +416,7 @@ index 9c09be5..4eddc39 100644
              if let PlayerState::Playing {
                  ref track_id,
                  play_request_id,
-@@ -1581,7 +1757,10 @@ impl Future for PlayerInternal {
+@@ -1581,7 +1768,10 @@ impl Future for PlayerInternal {
                  }
              }
  
@@ -387,7 +428,7 @@ index 9c09be5..4eddc39 100644
                  return Poll::Pending;
              }
          }
-@@ -1639,6 +1818,7 @@ impl PlayerInternal {
+@@ -1639,6 +1829,7 @@ impl PlayerInternal {
      }
  
      fn handle_player_stop(&mut self) {
@@ -395,7 +436,7 @@ index 9c09be5..4eddc39 100644
          match self.state {
              PlayerState::Playing {
                  ref track_id,
-@@ -1706,6 +1886,7 @@ impl PlayerInternal {
+@@ -1706,6 +1897,7 @@ impl PlayerInternal {
      }
  
      fn handle_pause(&mut self) {
@@ -403,7 +444,7 @@ index 9c09be5..4eddc39 100644
          match self.state {
              PlayerState::Paused { .. } => self.ensure_sink_stopped(false),
              PlayerState::Playing {
-@@ -1735,110 +1916,288 @@ impl PlayerInternal {
+@@ -1735,110 +1927,288 @@ impl PlayerInternal {
          }
      }
  
@@ -783,7 +824,7 @@ index 9c09be5..4eddc39 100644
                      }
                  }
              }
-@@ -1870,6 +2229,8 @@ impl PlayerInternal {
+@@ -1870,6 +2240,8 @@ impl PlayerInternal {
          loaded_track: PlayerLoadedTrackData,
          start_playback: bool,
      ) {
@@ -792,7 +833,7 @@ index 9c09be5..4eddc39 100644
          let audio_item = Box::new(loaded_track.audio_item.clone());
  
          self.send_event(PlayerEvent::TrackChanged { audio_item });
-@@ -1949,7 +2310,7 @@ impl PlayerInternal {
+@@ -1949,7 +2321,7 @@ impl PlayerInternal {
  
          self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
  
@@ -801,7 +842,7 @@ index 9c09be5..4eddc39 100644
              self.ensure_sink_stopped(play);
          }
  
-@@ -1960,6 +2321,12 @@ impl PlayerInternal {
+@@ -1960,6 +2332,12 @@ impl PlayerInternal {
              )));
          }
  
@@ -814,7 +855,7 @@ index 9c09be5..4eddc39 100644
          // Now we check at different positions whether we already have a pre-loaded version
          // of this track somewhere. If so, use it and return.
  
-@@ -2046,6 +2413,7 @@ impl PlayerInternal {
+@@ -2046,6 +2424,7 @@ impl PlayerInternal {
                  } = old_state
                  {
                      let loaded_track = PlayerLoadedTrackData {
@@ -822,7 +863,7 @@ index 9c09be5..4eddc39 100644
                          decoder,
                          normalisation_data,
                          stream_loader_controller,
-@@ -2134,8 +2502,8 @@ impl PlayerInternal {
+@@ -2134,8 +2513,8 @@ impl PlayerInternal {
          self.preload = PlayerPreload::None;
  
          // If we don't have a loader yet, create one from scratch.
@@ -833,7 +874,7 @@ index 9c09be5..4eddc39 100644
  
          // Set ourselves to a loading state.
          self.state = PlayerState::Loading {
-@@ -2167,6 +2535,7 @@ impl PlayerInternal {
+@@ -2167,10 +2546,15 @@ impl PlayerInternal {
              } else {
                  // we're preloading something else - cancel it.
                  self.preload = PlayerPreload::None;
@@ -841,7 +882,16 @@ index 9c09be5..4eddc39 100644
              }
          }
  
-@@ -2191,7 +2560,9 @@ impl PlayerInternal {
+-        if let PlayerState::Playing {
++        if let PlayerState::Loading {
++            track_id: current_track_id,
++            ..
++        }
++        | PlayerState::Playing {
+             track_id: current_track_id,
+             ..
+         }
+@@ -2191,7 +2575,9 @@ impl PlayerInternal {
  
          // schedule the preload of the current track if desired.
          if preload_track {
@@ -852,7 +902,7 @@ index 9c09be5..4eddc39 100644
              self.preload = PlayerPreload::Loading {
                  track_id,
                  loader: Box::pin(loader),
-@@ -2200,6 +2571,8 @@ impl PlayerInternal {
+@@ -2200,6 +2586,8 @@ impl PlayerInternal {
      }
  
      fn handle_command_seek(&mut self, position_ms: u32) -> PlayerResult {
@@ -861,7 +911,7 @@ index 9c09be5..4eddc39 100644
          // When we are still loading, the user may immediately ask to
          // seek to another position yet the decoder won't be ready for
          // that. In this case just restart the loading process but
-@@ -2274,7 +2647,13 @@ impl PlayerInternal {
+@@ -2274,7 +2662,13 @@ impl PlayerInternal {
                  position_ms,
              } => self.handle_command_load(track_id, None, play, position_ms)?,
  
@@ -876,7 +926,7 @@ index 9c09be5..4eddc39 100644
  
              PlayerCommand::Seek(position_ms) => self.handle_command_seek(position_ms)?,
  
-@@ -2337,6 +2716,14 @@ impl PlayerInternal {
+@@ -2337,6 +2731,14 @@ impl PlayerInternal {
              PlayerCommand::SetAutoNormaliseAsAlbum(setting) => {
                  self.auto_normalise_as_album = setting
              }
@@ -891,7 +941,7 @@ index 9c09be5..4eddc39 100644
  
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
                  self.send_event(PlayerEvent::FilterExplicitContentChanged { filter });
-@@ -2383,6 +2770,7 @@ impl PlayerInternal {
+@@ -2383,6 +2785,7 @@ impl PlayerInternal {
          &mut self,
          spotify_uri: SpotifyUri,
          position_ms: u32,
@@ -899,7 +949,7 @@ index 9c09be5..4eddc39 100644
      ) -> impl FusedFuture<Output = Result<PlayerLoadedTrackData, ()>> + Send + 'static {
          // This method creates a future that returns the loaded stream and associated info.
          // Ideally all work should be done using asynchronous code. However, seek() on the
-@@ -2403,7 +2791,29 @@ impl PlayerInternal {
+@@ -2403,7 +2806,29 @@ impl PlayerInternal {
  
          let load_handle = thread::spawn(move || {
              let data = handle.block_on(loader.load_track(spotify_uri, position_ms));
@@ -930,7 +980,7 @@ index 9c09be5..4eddc39 100644
                  let _ = result_tx.send(data);
              }
  
-@@ -2494,6 +2904,9 @@ impl fmt::Debug for PlayerCommand {
+@@ -2494,6 +2919,9 @@ impl fmt::Debug for PlayerCommand {
                  .debug_tuple("SetAutoNormaliseAsAlbum")
                  .field(&setting)
                  .finish(),
@@ -940,10 +990,50 @@ index 9c09be5..4eddc39 100644
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => f
                  .debug_tuple("EmitFilterExplicitContentChangedEvent")
                  .field(&filter)
-@@ -2647,3 +3060,136 @@ where
+@@ -2647,3 +3075,202 @@ where
          Some(self.length)
      }
  }
++
++fn head_is_encrypted(format: AudioFileFormat, head: &[u8]) -> bool {
++    if AudioFiles::is_ogg_vorbis(format) {
++        if head.len() < 4 {
++            return false;
++        }
++        let plain_at_zero = head.starts_with(b"OggS");
++        let ogg_off = SPOTIFY_OGG_HEADER_END as usize;
++        let plain_at_spotify_off =
++            head.len() >= ogg_off + 4 && &head[ogg_off..ogg_off + 4] == b"OggS";
++        !plain_at_zero && !plain_at_spotify_off
++    } else if AudioFiles::is_mp3(format) {
++        let id3 = head.starts_with(b"ID3");
++        let frame_sync = head.len() >= 2 && head[0] == 0xff && (head[1] & 0xe0) == 0xe0;
++        head.len() >= 3 && !id3 && !frame_sync
++    } else if AudioFiles::is_flac(format) {
++        head.len() >= 4 && !head.starts_with(b"fLaC")
++    } else {
++        false
++    }
++}
++
++fn is_encrypted<T: Read + Seek>(file: &mut T, format: AudioFileFormat) -> bool {
++    let mut head = [0u8; 176];
++    let mut filled = 0usize;
++    if file.seek(SeekFrom::Start(0)).is_ok() {
++        while filled < head.len() {
++            match file.read(&mut head[filled..]) {
++                Ok(0) => break,
++                Ok(n) => filled += n,
++                Err(_) => break,
++            }
++        }
++    }
++    let encrypted = filled >= 4 && head_is_encrypted(format, &head[..filled]);
++    if file.seek(SeekFrom::Start(0)).is_err() {
++        return false;
++    }
++    encrypted
++}
 +
 +#[cfg(test)]
 +mod tests {
@@ -1075,6 +1165,32 @@ index 9c09be5..4eddc39 100644
 +            crossfade_frames(Duration::from_secs(60)),
 +            crossfade_frames(CROSSFADE_MAX)
 +        );
++    }
++    #[test]
++    fn ciphertext_is_detected_as_encrypted() {
++        use std::io::Cursor;
++        use super::{AudioFileFormat, SPOTIFY_OGG_HEADER_END, head_is_encrypted, is_encrypted};
++
++        let ogg = AudioFileFormat::OGG_VORBIS_320;
++        let mp3 = AudioFileFormat::MP3_320;
++        let flac = AudioFileFormat::FLAC_FLAC;
++        let cipher = [0x39u8, 0x3b, 0xbd, 0x46, 0x81, 0xba, 0xd7, 0x43];
++
++        assert!(!head_is_encrypted(ogg, b"OggS "));
++        assert!(!head_is_encrypted(mp3, b"ID3 "));
++        assert!(!head_is_encrypted(flac, b"fLaC "));
++        assert!(head_is_encrypted(ogg, &cipher));
++        assert!(head_is_encrypted(mp3, &cipher));
++        assert!(head_is_encrypted(flac, &cipher));
++
++        let mut spot_plain = vec![0u8; (SPOTIFY_OGG_HEADER_END as usize) + 8];
++        spot_plain[SPOTIFY_OGG_HEADER_END as usize..SPOTIFY_OGG_HEADER_END as usize + 4]
++            .copy_from_slice(b"OggS");
++        assert!(!head_is_encrypted(ogg, &spot_plain));
++
++        let mut cur = Cursor::new(vec![0x81u8; 200]);
++        assert!(is_encrypted(&mut cur, ogg));
++        assert_eq!(cur.position(), 0);
 +    }
 +}
 diff --git a/src/main.rs b/src/main.rs

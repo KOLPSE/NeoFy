@@ -342,6 +342,15 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         ),
       );
     };
+    _librespot.onClaveAudioRechazada = (_) {
+      unawaited(
+        _player.activarModoFallback(
+          motivo:
+              'Spotify bloqueó la clave de audio directo · Reproduciendo con el motor alternativo',
+          autoPlay: true,
+        ),
+      );
+    };
     _librespot.onFalloDeAudio = (linea) =>
         unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
     _ram.start();
@@ -444,6 +453,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   void _alEntrarModoFallback() {
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
+    _fallbackBackend.precalentar();
   }
 
   void _alCambiarWebCatalogRequired() {

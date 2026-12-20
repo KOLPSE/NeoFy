@@ -85,6 +85,13 @@ class LocalFallbackBackend implements PlaybackBackend {
   @override
   PlaybackMode get modo => PlaybackMode.fallback;
 
+  /// Precalienta en segundo plano el subproceso de audio y `visitorData` para
+  /// que la primera canción suene sin esperas de arranque en frío.
+  void precalentar() {
+    _streamResolver.precalentarSesion();
+    unawaited(_sidecar.ensureStarted().catchError((_) => false));
+  }
+
   @override
   List<Track> get upNextTracks {
     final rest = _contextIndex >= 0 && _contextIndex + 1 < _contextTracks.length
@@ -103,14 +110,43 @@ class LocalFallbackBackend implements PlaybackBackend {
     _contextUri = contextUri;
     _userUpNext.clear();
 
-    final pistas = await _cargarContexto(
+    // Si ya conocemos la pista objetivo en el catálogo local, arrancamos el
+    // sidecar y la resolución de audio en paralelo mientras leemos la primera
+    // página del contexto.
+    final pistaPrevia = (!_shuffle && offsetUri != null && offsetUri.isNotEmpty)
+        ? _catalog.buscarPorUri(offsetUri)
+        : null;
+    Future<({MatchEntry match, ResolvedAudioStream stream})?>? preResolucion;
+    if (pistaPrevia != null && !TrackCatalog.esMarcador(pistaPrevia)) {
+      unawaited(_sidecar.ensureStarted().catchError((_) => false));
+      preResolucion = _resolverPistaYStream(pistaPrevia);
+    }
+
+    final carga = await _cargarContextoInicial(
       contextUri,
       offset: offset,
       offsetUri: offsetUri,
+      minimoPistas: _shuffle && offset == null && (offsetUri == null || offsetUri.isEmpty)
+          ? 200
+          : 1,
     );
     if (gen != _playGeneration) return;
 
+    final pistas = carga.pistas;
     if (pistas.isEmpty) {
+      if (pistaPrevia != null && !TrackCatalog.esMarcador(pistaPrevia)) {
+        _originalContext = <Track>[pistaPrevia];
+        _contextTracks = <Track>[pistaPrevia];
+        _contextIndex = 0;
+        _currentTrack = pistaPrevia;
+        await _reproducirPistaActual(
+          startMs: 0,
+          gen: gen,
+          preResuelta: preResolucion,
+          preResueltaTrackId: pistaPrevia.id,
+        );
+        return;
+      }
       _onError('No se encontraron pistas reproducibles en este contexto.');
       return;
     }
@@ -136,7 +172,17 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     _currentTrack = _contextTracks[_contextIndex];
 
-    await _reproducirPistaActual(startMs: 0, gen: gen);
+    final continuarPaginando = carga.continuar;
+    if (continuarPaginando != null) {
+      unawaited(_ampliarContextoEnSegundoPlano(gen, continuarPaginando));
+    }
+
+    await _reproducirPistaActual(
+      startMs: 0,
+      gen: gen,
+      preResuelta: _currentTrack?.id == pistaPrevia?.id ? preResolucion : null,
+      preResueltaTrackId: pistaPrevia?.id,
+    );
   }
 
   @override
@@ -235,6 +281,16 @@ class LocalFallbackBackend implements PlaybackBackend {
       _positionMs = positionMs;
       _durationMs = lista.first.durationMs;
       _emitirEstado();
+
+      if (queue.isEmpty && contextUri != null && contextUri.isNotEmpty) {
+        unawaited(
+          _hidratarContextoTrasSeed(
+            contextUri,
+            ancla: lista.first,
+            gen: gen,
+          ),
+        );
+      }
 
       if (autoPlay) {
         await _reproducirPistaActual(startMs: positionMs, gen: gen);
@@ -456,36 +512,39 @@ class LocalFallbackBackend implements PlaybackBackend {
     );
   }
 
-  Future<List<Track>> _cargarContexto(
+  Future<({List<Track> pistas, Future<List<Track>> Function()? continuar})>
+      _cargarContextoInicial(
     String contextUri, {
     int? offset,
     String? offsetUri,
+    int minimoPistas = 1,
   }) async {
     try {
       if (contextUri.startsWith('spotify:playlist:')) {
         final id = contextUri.substring('spotify:playlist:'.length);
         try {
-          final todas = await _paginarPistas(
+          final res = await _paginarPistas(
             limitePorPagina: 100,
             offsetObjetivo: offset,
             uriObjetivo: offsetUri,
+            minimoPistas: minimoPistas,
             pedirPagina: (off, lim) =>
                 _api.playlistItems(id, limit: lim, offset: off),
           );
-          if (todas.isNotEmpty) return todas;
+          if (res.pistas.isNotEmpty) return res;
         } on ApiException catch (e) {
           if (!e.isForbidden) rethrow;
         }
         final embed = await _api.playlistItemsEmbed(id);
-        return embed?.items ?? const <Track>[];
+        return (pistas: embed?.items ?? const <Track>[], continuar: null);
       }
       if (contextUri.startsWith('spotify:album:')) {
         final id = contextUri.substring('spotify:album:'.length);
-        return await _api.albumTracks(id);
+        return (pistas: await _api.albumTracks(id), continuar: null);
       }
       if (contextUri.startsWith('spotify:artist:')) {
         final id = contextUri.substring('spotify:artist:'.length);
-        return await _api.artistTopTracks(id);
+        return (pistas: await _api.artistTopTracks(id), continuar: null);
       }
       if (contextUri.startsWith('spotify:show:')) {
         final id = contextUri.substring('spotify:show:'.length);
@@ -493,6 +552,7 @@ class LocalFallbackBackend implements PlaybackBackend {
           limitePorPagina: 20,
           offsetObjetivo: offset,
           uriObjetivo: offsetUri,
+          minimoPistas: minimoPistas,
           pedirPagina: (off, _) async {
             final page = await _api.podcastEpisodes(id, offset: off);
             return ApiPage<Track>(
@@ -509,25 +569,30 @@ class LocalFallbackBackend implements PlaybackBackend {
           limitePorPagina: 50,
           offsetObjetivo: offset,
           uriObjetivo: offsetUri,
+          minimoPistas: minimoPistas,
           pedirPagina: (off, lim) =>
               _api.savedTracks(limit: lim, offset: off),
         );
       }
     } catch (_) {}
-    return const <Track>[];
+    return (pistas: const <Track>[], continuar: null);
   }
 
-  Future<List<Track>> _paginarPistas({
+  Future<({List<Track> pistas, Future<List<Track>> Function()? continuar})>
+      _paginarPistas({
     required int limitePorPagina,
     required Future<ApiPage<Track>> Function(int offset, int limit) pedirPagina,
     int? offsetObjetivo,
     String? uriObjetivo,
+    int minimoPistas = 500,
   }) async {
     const maxPistasBase = 500;
     const maxPistasDuro = 2000;
+    final topeInicial = minimoPistas.clamp(1, maxPistasBase);
     final acumulado = <Track>[];
     var offsetActual = 0;
     var encontradaUriObjetivo = uriObjetivo == null || uriObjetivo.isEmpty;
+    var hayMas = false;
 
     while (acumulado.length < maxPistasDuro) {
       final page = await pedirPagina(offsetActual, limitePorPagina);
@@ -539,18 +604,101 @@ class LocalFallbackBackend implements PlaybackBackend {
         }
       }
       final paso = page.rawCount > 0 ? page.rawCount : page.items.length;
-      if (!page.hasMore || paso <= 0) break;
+      hayMas = page.hasMore && paso > 0;
+      if (!hayMas) break;
       offsetActual += paso;
 
       final cubiertoOffset =
           offsetObjetivo == null || acumulado.length > offsetObjetivo;
-      if (acumulado.length >= maxPistasBase &&
+      if (acumulado.length >= topeInicial &&
           cubiertoOffset &&
           encontradaUriObjetivo) {
         break;
       }
     }
-    return acumulado;
+
+    Future<List<Track>> Function()? continuar;
+    if (hayMas && acumulado.length < maxPistasBase) {
+      final inicioResto = offsetActual;
+      final faltan = maxPistasBase - acumulado.length;
+      continuar = () async {
+        final extra = <Track>[];
+        var off = inicioResto;
+        while (extra.length < faltan) {
+          final page = await pedirPagina(off, limitePorPagina);
+          if (page.items.isNotEmpty) extra.addAll(page.items);
+          final paso = page.rawCount > 0 ? page.rawCount : page.items.length;
+          if (!page.hasMore || paso <= 0) break;
+          off += paso;
+        }
+        return extra;
+      };
+    }
+    return (pistas: acumulado, continuar: continuar);
+  }
+
+  Future<void> _ampliarContextoEnSegundoPlano(
+    int gen,
+    Future<List<Track>> Function() cargarResto,
+  ) async {
+    try {
+      final extra = await cargarResto();
+      if (gen != _playGeneration || extra.isEmpty) return;
+      _catalog.registrarTodas(extra);
+      final existentes = <String>{for (final t in _originalContext) t.uri};
+      final nuevas = <Track>[
+        for (final t in extra)
+          if (t.uri.isNotEmpty && existentes.add(t.uri)) t,
+      ];
+      if (nuevas.isEmpty) return;
+      _originalContext = <Track>[..._originalContext, ...nuevas];
+      if (_shuffle) {
+        final barajadas = List<Track>.of(nuevas)..shuffle(_random);
+        _contextTracks = <Track>[..._contextTracks, ...barajadas];
+      } else {
+        _contextTracks = <Track>[..._contextTracks, ...nuevas];
+      }
+      _precargarSiguienteSiExiste();
+      _emitirEstado();
+    } catch (_) {}
+  }
+
+  Future<void> _hidratarContextoTrasSeed(
+    String contextUri, {
+    required Track ancla,
+    required int gen,
+  }) async {
+    try {
+      final carga = await _cargarContextoInicial(
+        contextUri,
+        offsetUri: ancla.uri,
+        minimoPistas: 50,
+      );
+      if (gen != _playGeneration || carga.pistas.isEmpty) return;
+      _catalog.registrarTodas(carga.pistas);
+      final pistas = List<Track>.of(carga.pistas);
+      var idx = pistas.indexWhere((t) => t.uri == ancla.uri);
+      if (idx < 0) {
+        pistas.insert(0, ancla);
+        idx = 0;
+      } else if (_currentTrack != null && _currentTrack!.uri == ancla.uri) {
+        pistas[idx] = _currentTrack!;
+      }
+      _originalContext = List<Track>.of(pistas);
+      if (_shuffle) {
+        _contextTracks = _barajarManteniendoPrimero(pistas, idx);
+        _contextIndex = 0;
+      } else {
+        _contextTracks = pistas;
+        _contextIndex = idx;
+      }
+      _precargarSiguienteSiExiste();
+      _emitirEstado();
+      final continuar = carga.continuar;
+      if (continuar != null) {
+        await _ampliarContextoEnSegundoPlano(gen, continuar);
+      }
+    } catch (_) {}
   }
 
   List<Track> _barajarManteniendoPrimero(List<Track> source, int anchorIdx) {
@@ -599,6 +747,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     required int gen,
     bool esCrossfade = false,
     bool esSaltoAutomatico = false,
+    Future<({MatchEntry match, ResolvedAudioStream stream})?>? preResuelta,
+    String? preResueltaTrackId,
   }) async {
     if (!esSaltoAutomatico) {
       _fallosResolucionConsecutivos = 0;
@@ -629,7 +779,10 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     // Arranca el motor de audio en paralelo mientras buscamos el stream.
     final arranqueSidecar = _sidecar.ensureStarted().catchError((_) => false);
-    final preparada = await _resolverPistaYStream(track);
+    final preparada =
+        (preResuelta != null && preResueltaTrackId == track.id)
+            ? await preResuelta
+            : await _resolverPistaYStream(track);
     if (gen != _playGeneration) return;
     if (preparada == null) {
       if (_streamResolver.ultimoBloqueoBot) {
