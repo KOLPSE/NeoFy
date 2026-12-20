@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../core/traductor.dart';
 import '../core/temas.dart';
-import 'movimiento.dart';
 
 /// Texto fijo de la interfaz en el idioma de Ajustes, al momento (las frases
 /// del diccionario no esperan a la red).
@@ -42,7 +41,6 @@ class FilaBibliotecaSpotify extends StatefulWidget {
     this.fijada = false,
     this.mostrarAltavoz = false,
     this.derecha,
-    this.altas,
   });
 
   /// Construye la portada de 48 px; recibe si el puntero está encima para que
@@ -64,7 +62,6 @@ class FilaBibliotecaSpotify extends StatefulWidget {
 
   /// Indicador opcional a la derecha (p. ej. flecha de plegado en carpetas).
   final Widget? derecha;
-  final int? altas;
 
   @override
   State<FilaBibliotecaSpotify> createState() => _FilaBibliotecaSpotifyState();
@@ -97,8 +94,6 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
           fontWeight: FontWeight.w400,
           color: colores.onSurfaceVariant,
         );
-    final detalle = Text(widget.subtitulo, maxLines: 1,
-        overflow: TextOverflow.ellipsis, style: estiloSubtitulo);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: MouseRegion(
@@ -147,8 +142,12 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
                                   const SizedBox(width: 4),
                                 ],
                                 Expanded(
-                                  child: widget.altas == null ? detalle :
-                                    ReaccionFluida(cambio: widget.altas!, child: detalle),
+                                  child: Text(
+                                    widget.subtitulo,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: estiloSubtitulo,
+                                  ),
                                 ),
                               ],
                             ),

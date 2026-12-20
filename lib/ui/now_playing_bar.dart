@@ -15,7 +15,6 @@ import 'controles_reproduccion.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
-import 'movimiento.dart';
 import 'titulo_desplazable.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart' show TrackActions;
@@ -276,11 +275,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                         ),
                                       ),
                                     if (widget.onCola != null)
-                                      ValueListenableBuilder<int>(
-                                        valueListenable: widget.player.adicionesCola,
-                                        builder: (context, cambio, hijo) =>
-                                            ReaccionFluida(cambio: cambio, child: hijo!),
-                                        child: IndicadorDePuntoActivo(
+                                      IndicadorDePuntoActivo(
                                         activo: widget.colaAbierta,
                                         mostrarPunto: experimental,
                                         child: IconButton(
@@ -306,7 +301,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                             color: theme.colorScheme.primary,
                                           ),
                                         ),
-                                      )),
+                                      ),
                                     if (experimental && widget.player.isPremium)
                                       _BotonDispositivosConnect(
                                         player: widget.player,

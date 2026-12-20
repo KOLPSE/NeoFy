@@ -663,26 +663,16 @@ class OpcionesDeInterfaz {
     this.preset = PresetDeInterfaz.neofy,
     this.densidadCompacta = false,
     this.panelesSeparados = true,
-    this.fluido = false,
   });
 
   final PresetDeInterfaz preset;
   final bool densidadCompacta;
   final bool panelesSeparados;
-  final bool fluido;
 
   /// Lo que se veía con [tema] antes de separar diseño y brillo.
   factory OpcionesDeInterfaz.equivalentesA(Tema tema) =>
       OpcionesDeInterfaz(preset: presetEquivalenteDeTema(tema.id));
 }
-
-/// Muelles del Modo Fluido: amortiguación ~0,79 (rebote 0,25) y algo más
-/// lentos que los de serie para que el asentamiento ronde 0,35–0,5 s.
-const Movimiento kMovimientoFluido = Movimiento(
-  esquema: EsquemaDeMovimiento.expresivo,
-  rebote: 0.25,
-  velocidad: 0.9,
-);
 
 class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   const EstiloNeoFy({
@@ -698,7 +688,6 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     this.presetExplicito,
     this.densidadCompacta = false,
     this.panelesSeparados = true,
-    this.fluido = false,
   });
 
   final Cristal cristal;
@@ -714,11 +703,6 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   final PresetDeInterfaz? presetExplicito;
   final bool densidadCompacta;
   final bool panelesSeparados;
-
-  /// Modo Fluido pedido por el usuario. Los widgets lo combinan con el modo
-  /// rendimiento y con «Reducir movimiento» antes de animar (ver
-  /// `fluidoActivo` en `ui/movimiento.dart`).
-  final bool fluido;
 
   static const EstiloNeoFy neutro = EstiloNeoFy(
     cristal: Cristal.ninguno,
@@ -786,7 +770,6 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     PresetDeInterfaz? preset,
     bool? densidadCompacta,
     bool? panelesSeparados,
-    bool? fluido,
   }) =>
       EstiloNeoFy(
         cristal: cristal ?? this.cristal,
@@ -801,7 +784,6 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
         presetExplicito: preset ?? presetExplicito,
         densidadCompacta: densidadCompacta ?? this.densidadCompacta,
         panelesSeparados: panelesSeparados ?? this.panelesSeparados,
-        fluido: fluido ?? this.fluido,
       );
 
   @override
@@ -820,7 +802,6 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
       presetExplicito: t < 0.5 ? presetExplicito : otro.presetExplicito,
       densidadCompacta: t < 0.5 ? densidadCompacta : otro.densidadCompacta,
       panelesSeparados: t < 0.5 ? panelesSeparados : otro.panelesSeparados,
-      fluido: t < 0.5 ? fluido : otro.fluido,
     );
   }
 }
@@ -1170,8 +1151,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
         radio: radio,
         radioCaratula: tema.radioCaratula,
         navegacion: tema.navegacion,
-        movimiento: interfaz.fluido ? kMovimientoFluido
-            : interfaz.preset == PresetDeInterfaz.reducido
+        movimiento: interfaz.preset == PresetDeInterfaz.reducido
             ? const Movimiento(esquema: EsquemaDeMovimiento.ninguno)
             : tema.movimiento,
         progreso: tema.progreso,
@@ -1180,7 +1160,6 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
         presetExplicito: interfaz.preset,
         densidadCompacta: interfaz.densidadCompacta,
         panelesSeparados: interfaz.panelesSeparados,
-        fluido: interfaz.fluido,
       ),
     ],
   );

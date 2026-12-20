@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'app_config.dart';
-import 'settings.dart';
 import 'temas.dart';
 import 'temas_incluidos.dart';
 
@@ -9,12 +8,10 @@ final ValueNotifier<String?> caratulaDeFondo = ValueNotifier(null);
 
 /// Construye el tema de la app a partir de tres piezas independientes:
 /// el diseño ([PresetDeInterfaz]), el brillo ([BrilloDeInterfaz]) y el color
-/// de acento. Los interruptores de densidad, paneles y Modo Fluido viajan en
-/// la extensión [EstiloNeoFy].
+/// de acento. Los interruptores de densidad y paneles viajan en la extensión
+/// [EstiloNeoFy].
 class TemaStore extends ChangeNotifier {
-  TemaStore(this.config) {
-    modoRendimiento.addListener(_alCambiarRendimiento);
-  }
+  TemaStore(this.config);
 
   final AppConfig config;
 
@@ -26,20 +23,6 @@ class TemaStore extends ChangeNotifier {
     _cacheOscuro = null;
   }
 
-  @override
-  void dispose() {
-    modoRendimiento.removeListener(_alCambiarRendimiento);
-    super.dispose();
-  }
-
-  /// El Modo Fluido se apaga solo con el modo rendimiento: se reconstruye el
-  /// tema para que los muelles vuelvan a los de serie.
-  void _alCambiarRendimiento() {
-    if (!config.modoFluido) return;
-    _invalidarCache();
-    notifyListeners();
-  }
-
   PresetDeInterfaz get preset => config.presetInterfaz;
 
   BrilloDeInterfaz get brillo => config.brilloInterfaz;
@@ -49,8 +32,6 @@ class TemaStore extends ChangeNotifier {
   bool get densidadCompacta => config.densidadCompacta;
 
   bool get panelesSeparados => config.panelesSeparados;
-
-  bool get modoFluido => config.modoFluido;
 
   /// Id de tema equivalente (para compatibilidad con versiones anteriores).
   String get idSeleccionado => config.tema;
@@ -65,7 +46,6 @@ class TemaStore extends ChangeNotifier {
     preset: preset,
     densidadCompacta: densidadCompacta,
     panelesSeparados: panelesSeparados,
-    fluido: modoFluido && !modoRendimiento.value,
   );
 
   Tema _conAcento(Tema base) {
@@ -153,12 +133,6 @@ class TemaStore extends ChangeNotifier {
   Future<void> setPanelesSeparados(bool activos) async {
     if (config.panelesSeparados == activos) return;
     config.panelesSeparados = activos;
-    await _guardar();
-  }
-
-  Future<void> setModoFluido(bool activo) async {
-    if (config.modoFluido == activo) return;
-    config.modoFluido = activo;
     await _guardar();
   }
 

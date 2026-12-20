@@ -15,13 +15,8 @@ import 'texto_traducido.dart';
 /// y teclado (Tab, flechas, Enter, Espacio, Esc) y recortan el texto en vez de
 /// desbordar en ventanas pequeñas.
 
-const Duration _kDuracionControl = Duration(milliseconds: 160);
-
-bool _seMueve(BuildContext context) =>
-    EstiloNeoFy.de(context).movimiento.seMueve && !modoRendimiento.value;
-
 Duration _duracion(BuildContext context) =>
-    _seMueve(context) ? _kDuracionControl : Duration.zero;
+    duracionNeoFy(context, kDuracionFeedback);
 
 bool get _tecladoActivo =>
     FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
@@ -215,7 +210,7 @@ class _SelectorNeoFyState<V> extends State<SelectorNeoFy<V>> {
     final colorTexto = activo
         ? esquema.onSurface
         : esquema.onSurface.withValues(alpha: 0.38);
-    final mueve = _seMueve(context);
+    final duracion = _duracion(context);
 
     return Semantics(
       button: true,
@@ -252,8 +247,8 @@ class _SelectorNeoFyState<V> extends State<SelectorNeoFy<V>> {
               highlightColor: Colors.transparent,
               splashFactory: NoSplash.splashFactory,
               child: AnimatedContainer(
-                duration: _duracion(context),
-                curve: kCurvaDesplegable,
+                duration: duracion,
+                curve: kCurvaNeoFy,
                 padding: const EdgeInsets.only(left: 12, right: 8),
                 decoration: BoxDecoration(
                   color: esquema.surfaceContainerHigh,
@@ -287,8 +282,8 @@ class _SelectorNeoFyState<V> extends State<SelectorNeoFy<V>> {
                     const SizedBox(width: 6),
                     AnimatedRotation(
                       turns: _abierto ? 0.5 : 0,
-                      duration: mueve ? _kDuracionControl : Duration.zero,
-                      curve: kCurvaDesplegable,
+                      duration: duracion,
+                      curve: kCurvaNeoFy,
                       child: Icon(
                         Icons.expand_more,
                         size: 20,
@@ -533,7 +528,7 @@ class _SegmentoState<V> extends State<_Segmento<V>> {
           splashFactory: NoSplash.splashFactory,
           child: AnimatedContainer(
             duration: _duracion(context),
-            curve: kCurvaDesplegable,
+            curve: kCurvaNeoFy,
             constraints: const BoxConstraints(minHeight: 32),
             padding: EdgeInsets.symmetric(
               horizontal: widget.segmento.icono == null ? 6 : 12,
@@ -850,7 +845,7 @@ class FilaOpcionNeoFy extends StatelessWidget {
           splashFactory: NoSplash.splashFactory,
           child: AnimatedContainer(
             duration: _duracion(context),
-            curve: kCurvaDesplegable,
+            curve: kCurvaNeoFy,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             decoration: BoxDecoration(
               color: elegida

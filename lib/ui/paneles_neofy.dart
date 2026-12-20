@@ -6,10 +6,10 @@ import 'package:flutter/services.dart';
 
 import '../core/models.dart';
 import '../core/settings.dart' show modoRendimiento;
-import '../core/temas.dart';
 import '../core/traductor.dart';
 import 'art_image.dart';
 import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
+import 'movimiento.dart';
 import 'texto_traducido.dart';
 
 // Sistema propio de paneles de NeoFy.
@@ -19,21 +19,12 @@ import 'texto_traducido.dart';
 // centrados para confirmar o pedir un nombre, y popovers anclados al control
 // que los abre con navegación por teclado y cierre con Esc o clic fuera.
 
-/// Color de fondo de menús y paneles: el gris #282828 del cliente de
-/// escritorio en Experimental, y el contenedor alto del tema en el resto.
+/// Color de fondo de menús y paneles: toma la superficie elevada del tema
+/// activo (en claro y en oscuro).
 Color colorPanelNeoFy(BuildContext context) {
-  final estilo = EstiloNeoFy.de(context);
   final colores = Theme.of(context).colorScheme;
-  if (estilo.esExperimental && colores.brightness == Brightness.dark) {
-    return const Color(0xFF282828);
-  }
   return colores.surfaceContainerHigh;
 }
-
-bool _animarPaneles(BuildContext context) =>
-    !modoRendimiento.value &&
-    !MediaQuery.disableAnimationsOf(context) &&
-    EstiloNeoFy.de(context).movimiento.seMueve;
 
 /// Caja con el aspecto común de los paneles de NeoFy.
 class SuperficiePanelNeoFy extends StatelessWidget {
@@ -41,7 +32,7 @@ class SuperficiePanelNeoFy extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(4),
-    this.radio = 8,
+    this.radio = 10,
   });
 
   final Widget child;
@@ -51,6 +42,7 @@ class SuperficiePanelNeoFy extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colores = Theme.of(context).colorScheme;
+    final oscuro = colores.brightness == Brightness.dark;
     return Material(
       type: MaterialType.transparency,
       child: DecoratedBox(
@@ -58,15 +50,28 @@ class SuperficiePanelNeoFy extends StatelessWidget {
           color: colorPanelNeoFy(context),
           borderRadius: BorderRadius.circular(radio),
           border: Border.all(
-            color: colores.outlineVariant.withValues(alpha: 0.35),
+            color: colores.onSurface.withValues(alpha: oscuro ? 0.10 : 0.08),
           ),
           boxShadow: modoRendimiento.value
               ? null
+              : oscuro
+              ? const [
+                  BoxShadow(
+                    color: Color(0x52000000),
+                    blurRadius: 20,
+                    offset: Offset(0, 8),
+                  ),
+                ]
               : const [
                   BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 24,
+                    color: Color(0x14000000),
+                    blurRadius: 20,
                     offset: Offset(0, 8),
+                  ),
+                  BoxShadow(
+                    color: Color(0x0A000000),
+                    blurRadius: 4,
+                    offset: Offset(0, 1),
                   ),
                 ],
         ),
@@ -89,18 +94,25 @@ Widget _transicion(
   Animation<double> animacion,
   Widget hijo, {
   Alignment origen = Alignment.center,
+  double desplazamientoY = 0.015,
 }) {
   final curva = CurvedAnimation(
     parent: animacion,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+    curve: kCurvaNeoFy,
+    reverseCurve: Curves.easeIn,
   );
   return FadeTransition(
     opacity: curva,
-    child: ScaleTransition(
-      alignment: origen,
-      scale: Tween<double>(begin: 0.96, end: 1).animate(curva),
-      child: hijo,
+    child: SlideTransition(
+      position: Tween<Offset>(
+        begin: Offset(0, desplazamientoY),
+        end: Offset.zero,
+      ).animate(curva),
+      child: ScaleTransition(
+        alignment: origen,
+        scale: Tween<double>(begin: 0.97, end: 1).animate(curva),
+        child: hijo,
+      ),
     ),
   );
 }
@@ -121,15 +133,13 @@ Future<V?> mostrarPanelNeoFy<V>({
   Key? key,
   bool barrierDismissible = true,
 }) {
-  final animar = _animarPaneles(context);
   final origen = context;
   return showGeneralDialog<V>(
     context: context,
     barrierDismissible: barrierDismissible,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: const Color(0x99000000),
-    transitionDuration:
-        animar ? const Duration(milliseconds: 160) : Duration.zero,
+    barrierColor: const Color(0x8A000000),
+    transitionDuration: duracionNeoFy(context, kDuracionPanel),
     pageBuilder: (ctx, _, _) => _conTraductor(
       origen,
       _PanelCentrado(
@@ -282,15 +292,13 @@ Future<V?> mostrarPopoverNeoFy<V>({
   double altoMax = 440,
 }) {
   final rect = ancla ?? (punto != null ? punto & Size.zero : null);
-  final animar = _animarPaneles(context);
   final origen = context;
   return showGeneralDialog<V>(
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.transparent,
-    transitionDuration:
-        animar ? const Duration(milliseconds: 120) : Duration.zero,
+    transitionDuration: duracionNeoFy(context, kDuracionFeedback),
     pageBuilder: (ctx, _, _) => _conTraductor(
       origen,
       CustomSingleChildLayout(
@@ -302,8 +310,13 @@ Future<V?> mostrarPopoverNeoFy<V>({
         child: SuperficiePanelNeoFy(child: Builder(builder: builder)),
       ),
     ),
-    transitionBuilder: (ctx, animacion, _, hijo) =>
-        _transicion(ctx, animacion, hijo, origen: Alignment.topLeft),
+    transitionBuilder: (ctx, animacion, _, hijo) => _transicion(
+      ctx,
+      animacion,
+      hijo,
+      origen: Alignment.topLeft,
+      desplazamientoY: -0.015,
+    ),
   );
 }
 

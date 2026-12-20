@@ -22,8 +22,8 @@ const Map<String, String> kNombresDeAcento = {
   '#1DB9A7': 'Turquesa',
 };
 
-/// Bloque «Apariencia» de Ajustes: diseño de la interfaz, brillo, acento y
-/// los interruptores acotados (densidad, paneles, Modo Fluido y menús).
+/// Bloque «Apariencia» de Ajustes: brillo, diseño de la interfaz, acento y
+/// preferencias de densidad, paneles y menús.
 class BotonDeTemas extends StatelessWidget {
   const BotonDeTemas({super.key, required this.temas, required this.settings});
 
@@ -33,9 +33,6 @@ class BotonDeTemas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final tenue = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
     return AnimatedBuilder(
       animation: temas,
       builder: (context, _) {
@@ -48,40 +45,8 @@ class BotonDeTemas extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                T('Diseño de la interfaz', style: theme.textTheme.bodyMedium),
-                const SizedBox(height: 2),
-                T(
-                  'Reducido muestra lo esencial para escuchar música. '
-                  'Clásico recupera el diseño anterior.',
-                  style: tenue,
-                ),
-                const SizedBox(height: 10),
-                SegmentadoNeoFy<PresetDeInterfaz>(
-                  key: const ValueKey('selector-preset-interfaz'),
-                  segmentos: [
-                    SegmentoNeoFy(
-                      valor: PresetDeInterfaz.neofy,
-                      icono: iconos ? Icons.space_dashboard_outlined : null,
-                      etiqueta: 'NeoFy',
-                      traducir: false,
-                    ),
-                    SegmentoNeoFy(
-                      valor: PresetDeInterfaz.reducido,
-                      icono: iconos ? Icons.view_agenda_outlined : null,
-                      etiqueta: 'Reducido',
-                    ),
-                    SegmentoNeoFy(
-                      valor: PresetDeInterfaz.clasico,
-                      icono: iconos ? Icons.history_outlined : null,
-                      etiqueta: 'Clásico',
-                    ),
-                  ],
-                  seleccion: temas.preset,
-                  onChanged: (v) => unawaited(temas.seleccionarPreset(v)),
-                ),
-                const SizedBox(height: 16),
                 T('Brillo', style: theme.textTheme.bodyMedium),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 SegmentadoNeoFy<BrilloDeInterfaz>(
                   key: const ValueKey('selector-brillo-interfaz'),
                   segmentos: [
@@ -105,15 +70,36 @@ class BotonDeTemas extends StatelessWidget {
                   onChanged: (v) => unawaited(temas.seleccionarBrillo(v)),
                 ),
                 const SizedBox(height: 16),
+                T('Diseño de la interfaz', style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 8),
+                SegmentadoNeoFy<PresetDeInterfaz>(
+                  key: const ValueKey('selector-preset-interfaz'),
+                  segmentos: [
+                    SegmentoNeoFy(
+                      valor: PresetDeInterfaz.neofy,
+                      icono: iconos ? Icons.space_dashboard_outlined : null,
+                      etiqueta: 'NeoFy',
+                      traducir: false,
+                    ),
+                    SegmentoNeoFy(
+                      valor: PresetDeInterfaz.reducido,
+                      icono: iconos ? Icons.view_agenda_outlined : null,
+                      etiqueta: 'Reducido',
+                    ),
+                  ],
+                  seleccion: temas.preset,
+                  onChanged: (v) => unawaited(temas.seleccionarPreset(v)),
+                ),
+                const SizedBox(height: 16),
                 T('Color de acento', style: theme.textTheme.bodyMedium),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 _SelectorDeAcento(
                   seleccionado: temas.acento,
                   onElegir: (hex) => unawaited(temas.seleccionarAcento(hex)),
                 ),
                 const SizedBox(height: 16),
                 T('Densidad', style: theme.textTheme.bodyMedium),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 SegmentadoNeoFy<bool>(
                   key: const ValueKey('selector-densidad-interfaz'),
                   segmentos: const [
@@ -131,7 +117,7 @@ class BotonDeTemas extends StatelessWidget {
                   seleccion: temas.densidadCompacta,
                   onChanged: (v) => unawaited(temas.setDensidadCompacta(v)),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 FilaInterruptorNeoFy(
                   key: const ValueKey('interruptor-paneles-separados'),
                   valor: temas.panelesSeparados,
@@ -140,25 +126,10 @@ class BotonDeTemas extends StatelessWidget {
                       : (v) => unawaited(temas.setPanelesSeparados(v)),
                   titulo: 'Paneles separados',
                   subtitulo: clasico
-                      ? 'Solo en los diseños NeoFy y Reducido.'
+                      ? 'No disponible en el diseño anterior.'
                       : 'Deja espacio entre la biblioteca, la lista y el reproductor.',
                 ),
-                const SizedBox(height: 6),
-                ValueListenableBuilder<bool>(
-                  valueListenable: modoRendimiento,
-                  builder: (context, rendimiento, _) => FilaInterruptorNeoFy(
-                    key: const ValueKey('interruptor-modo-fluido'),
-                    valor: temas.modoFluido && !rendimiento,
-                    onChanged: rendimiento
-                        ? null
-                        : (v) => unawaited(temas.setModoFluido(v)),
-                    titulo: 'Modo Fluido',
-                    subtitulo: rendimiento
-                        ? 'No disponible con el modo rendimiento activo.'
-                        : 'Anima las portadas al abrirlas y resalta los cambios en Me gusta y la cola.',
-                  ),
-                ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 ValueListenableBuilder<bool>(
                   valueListenable: menusEnElemento,
                   builder: (context, activo, _) => FilaInterruptorNeoFy(

@@ -10,7 +10,6 @@ import '../core/auth.dart';
 import '../core/comprobar_client_id.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
-import 'movimiento.dart';
 import 'texto_traducido.dart';
 
 String _resumen(String id) => id.length <= 12
@@ -583,13 +582,7 @@ class _LoginScreenState extends State<LoginScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ReaccionFluida(
-          error: true,
-          cambio: switch (_estado) {
-            EstadoClientId.formatoIncorrecto || EstadoClientId.desconocido => 1,
-            _ => 0,
-          },
-          child: CampoTextoTraducido(
+        CampoTextoTraducido(
           controller: _clientIdCtrl,
           // En ventanas estrechas, enfocar el campo desplazaría la marca fuera de vista.
           autofocus: !configurada &&
@@ -605,7 +598,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
           onSubmitted: (_) => _guardarClientId(),
-        )),
+        ),
         const SizedBox(height: 8),
         _EstadoDelCampo(estado: _estado, longitud: _texto.length),
       ],

@@ -287,10 +287,6 @@ class AppConfig {
   /// Paneles redondeados con separación de 8 px; si no, unidos.
   bool panelesSeparados;
 
-  /// Animaciones con muelles más vivos y reacciones encadenadas. Se ignora
-  /// con el modo rendimiento activo.
-  bool modoFluido;
-
   /// Vacío = sigue el idioma del PC. Formato Spotify: `es_ES`, `en_US`…
   String idiomaPreferido;
 
@@ -345,7 +341,6 @@ class AppConfig {
     this.acentoInterfaz = '',
     this.densidadCompacta = false,
     this.panelesSeparados = true,
-    this.modoFluido = false,
     this.idiomaPreferido = kIdiomaSistema,
     Map<String, Map<String, String>>? temaColores,
     Map<String, int>? desfasesLetraMs,
@@ -408,7 +403,6 @@ class AppConfig {
             : '',
         densidadCompacta: (map['densidadCompacta'] as bool?) ?? false,
         panelesSeparados: (map['panelesSeparados'] as bool?) ?? true,
-        modoFluido: (map['modoFluido'] as bool?) ?? false,
         initialVolume: (map['initialVolume'] as int?) ?? 60,
         bitrate: (map['bitrate'] as int?) ?? 320,
         cacheAudioMb: cacheAudioValida(map['cacheAudioMb']),
@@ -523,7 +517,6 @@ class AppConfig {
         if (acentoInterfaz.isNotEmpty) 'acentoInterfaz': acentoInterfaz,
         'densidadCompacta': densidadCompacta,
         'panelesSeparados': panelesSeparados,
-        'modoFluido': modoFluido,
         'idiomaPreferido': idiomaPreferido,
         if (temaColores.isNotEmpty) 'temaColores': temaColores,
         if (desfasesLetraMs.isNotEmpty) 'desfasesLetraMs': desfasesLetraMs,

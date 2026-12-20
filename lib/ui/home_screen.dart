@@ -805,9 +805,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: sinAnimar
                       ? cuerpoInicio()
                       : AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 220),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
+                          duration: kDuracionPanel,
+                          switchInCurve: kCurvaNeoFy,
+                          switchOutCurve: Curves.easeIn,
                           layoutBuilder: (actual, anteriores) => Stack(
                             alignment: Alignment.topCenter,
                             children: [...anteriores, ?actual],
@@ -2515,10 +2515,8 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
         width: widget.ancho,
         height: widget.altura,
         child: AnimatedContainer(
-          duration: sinAnimar
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+          duration: sinAnimar ? Duration.zero : kDuracionFeedback,
+          curve: kCurvaNeoFy,
           decoration: BoxDecoration(
             color: Theme.of(
               context,
@@ -2708,19 +2706,15 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
             bottom: estiloWeb ? 8 : 6,
             child: AnimatedOpacity(
               opacity: mostrarBoton ? 1 : 0,
-              duration: sinAnimar
-                  ? Duration.zero
-                  : Duration(milliseconds: estiloWeb ? 200 : 140),
-              curve: Curves.easeOut,
+              duration: sinAnimar ? Duration.zero : kDuracionFeedback,
+              curve: kCurvaNeoFy,
               child: estiloWeb
                   ? AnimatedSlide(
                       offset: mostrarBoton
                           ? Offset.zero
                           : const Offset(0, 8 / 48),
-                      duration: sinAnimar
-                          ? Duration.zero
-                          : const Duration(milliseconds: 200),
-                      curve: Curves.easeOut,
+                      duration: sinAnimar ? Duration.zero : kDuracionPanel,
+                      curve: kCurvaNeoFy,
                       child: _botonPlay(
                         colores: colores,
                         tamano: 48,
@@ -2769,9 +2763,8 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: AnimatedContainer(
-          duration: sinAnimar
-              ? Duration.zero
-              : const Duration(milliseconds: 150),
+          duration: sinAnimar ? Duration.zero : kDuracionFeedback,
+          curve: kCurvaNeoFy,
           decoration: BoxDecoration(
             color: _hovered
                 ? Theme.of(context).colorScheme.surfaceContainerHigh

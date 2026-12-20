@@ -36,7 +36,6 @@ import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'fila_biblioteca_spotify.dart';
 import 'paneles_neofy.dart';
 import 'movimiento.dart';
-import 'transicion_portada.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
 import 'inicio_reducido.dart';
@@ -162,14 +161,6 @@ class _AppShellState extends State<AppShell> {
   bool _colaAbierta = false;
   bool _letraAbierta = false;
   bool _pantallaCompleta = false;
-  Offset _puntero = Offset.zero;
-  Rect? _origenPortada;
-
-  void _prepararPortada(String? url, {bool reproductor = false}) {
-    _origenPortada = OrigenPortada.buscar(context, url, _puntero, reproductor: reproductor);
-    // El origen solo pertenece a la primera construcción del destino.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _origenPortada = null);
-  }
   bool _sidebarDerechoExpandido = false;
   bool _sidebarDerechoAbiertoEnEstrecho = false;
   double? _anchoIzqDrag;
@@ -404,9 +395,6 @@ class _AppShellState extends State<AppShell> {
       podcast: podcast,
     );
     final mismaRuta = _ruta == ruta;
-    if (!mismaRuta && (playlist != null || album != null)) {
-      _prepararPortada(playlist?.art ?? album?.art);
-    }
     if (mismaRuta) {
       if (vista == _View.home && EstiloNeoFy.de(context).esReducido) {
         unawaited(widget.home.cargarRecientes(forzar: true));
@@ -672,7 +660,7 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     _revisarSiCargarMas();
-    return OrigenPortada(rect: () => _origenPortada, child: _scaffold(context));
+    return _scaffold(context);
   }
 
   void _enfocarBusqueda() {
@@ -755,7 +743,6 @@ class _AppShellState extends State<AppShell> {
       child: Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
-        _puntero = event.position;
         if ((event.buttons & kBackMouseButton) != 0) {
           if (_historial.isNotEmpty) _recorrer(_historial, _adelante);
         } else if ((event.buttons & kForwardMouseButton) != 0) {
@@ -1045,36 +1032,88 @@ class _AppShellState extends State<AppShell> {
                                   )
                                 : null,
                             clipBehavior: nocturno ? Clip.antiAlias : Clip.none,
-                            child: expandido
-                                ? _panelDerecho(
-                                    plegado: false,
-                                    expandido: true,
-                                    enColumna: enColumna,
-                                    anchoCompacto: anchoDerEfectivo,
-                                  )
-                                : _letraAbierta && nocturno
-                                ? ValueListenableBuilder<String?>(
-                                    valueListenable: widget.player.currentUri,
-                                    builder: (context, _, _) {
-                                      final track = widget.player.state.track;
-                                      if (track == null || track.isEpisode) {
-                                        return Center(
-                                          child: TextButton(
-                                            onPressed: _cerrarLetra,
-                                            child: const T('Volver al contenido'),
-                                          ),
-                                        );
-                                      }
-                                      return LyricsView(
-                                        key: ValueKey(track.uri),
-                                        track: track,
-                                        player: widget.player,
-                                        letrasService: _letras,
-                                        onClose: _cerrarLetra,
-                                      );
-                                    },
-                                  )
-                                : _content(nocturno),
+                            child: Builder(
+                              builder: (context) {
+                                final claveVista = ValueKey<String>(
+                                  'vista|${expandido ? 'der' : _letraAbierta && nocturno ? 'letra' : _view.name}|${_selected?.id ?? ''}|${_artista?.id ?? ''}|${_album?.id ?? ''}|${_podcast?.id ?? ''}',
+                                );
+                                final contenidoVista = KeyedSubtree(
+                                  key: claveVista,
+                                  child: expandido
+                                      ? _panelDerecho(
+                                          plegado: false,
+                                          expandido: true,
+                                          enColumna: enColumna,
+                                          anchoCompacto: anchoDerEfectivo,
+                                        )
+                                      : _letraAbierta && nocturno
+                                      ? ValueListenableBuilder<String?>(
+                                          valueListenable:
+                                              widget.player.currentUri,
+                                          builder: (context, _, _) {
+                                            final track =
+                                                widget.player.state.track;
+                                            if (track == null ||
+                                                track.isEpisode) {
+                                              return Center(
+                                                child: TextButton(
+                                                  onPressed: _cerrarLetra,
+                                                  child: const T(
+                                                    'Volver al contenido',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                            return LyricsView(
+                                              key: ValueKey(track.uri),
+                                              track: track,
+                                              player: widget.player,
+                                              letrasService: _letras,
+                                              onClose: _cerrarLetra,
+                                            );
+                                          },
+                                        )
+                                      : _content(nocturno),
+                                );
+                                final duracion = duracionNeoFy(
+                                  context,
+                                  kDuracionVista,
+                                );
+                                if (duracion == Duration.zero) {
+                                  return contenidoVista;
+                                }
+                                return AnimatedSwitcher(
+                                  duration: duracion,
+                                  reverseDuration: kDuracionFeedback,
+                                  switchInCurve: kCurvaNeoFy,
+                                  switchOutCurve: Curves.easeIn,
+                                  layoutBuilder: (actual, anteriores) => Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      for (final viejo in anteriores)
+                                        IgnorePointer(child: viejo),
+                                      ?actual,
+                                    ],
+                                  ),
+                                  transitionBuilder: (child, anim) {
+                                    final entrando = child.key == claveVista;
+                                    final fade = FadeTransition(
+                                      opacity: anim,
+                                      child: child,
+                                    );
+                                    if (!entrando) return fade;
+                                    return SlideTransition(
+                                      position: Tween<Offset>(
+                                        begin: const Offset(0, 0.014),
+                                        end: Offset.zero,
+                                      ).animate(anim),
+                                      child: fade,
+                                    );
+                                  },
+                                  child: contenidoVista,
+                                );
+                              },
+                            ),
                           ),
                         ),
                         if (derVisibleEnColumna) ...[
@@ -1137,7 +1176,7 @@ class _AppShellState extends State<AppShell> {
                             child: TweenAnimationBuilder<double>(
                               tween: Tween(begin: .06, end: 0),
                               duration: _duracionPanel(context),
-                              curve: Curves.easeOutCubic,
+                              curve: kCurvaNeoFy,
                               builder: (context, offset, child) =>
                                   FractionalTranslation(
                                     translation: Offset(offset, 0),
@@ -1201,17 +1240,15 @@ class _AppShellState extends State<AppShell> {
                   child: IgnorePointer(
                     ignoring: !(estilo.esExperimental && _pantallaCompleta),
                     child: AnimatedSwitcher(
-                      duration: (modoRendimiento.value ||
-                              MediaQuery.disableAnimationsOf(context))
-                          ? Duration.zero
-                          : const Duration(milliseconds: 240),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
+                      duration: duracionNeoFy(context, kDuracionVista),
+                      reverseDuration: duracionNeoFy(context, kDuracionPanel),
+                      switchInCurve: kCurvaNeoFy,
+                      switchOutCurve: Curves.easeIn,
                       transitionBuilder: (child, anim) => FadeTransition(
                         opacity: anim,
-                        child: estilo.fluido ? child : SlideTransition(
+                        child: SlideTransition(
                           position: Tween<Offset>(
-                            begin: const Offset(0, 0.03),
+                            begin: const Offset(0, 0.025),
                             end: Offset.zero,
                           ).animate(anim),
                           child: child,
@@ -1287,9 +1324,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   Duration _duracionPanel(BuildContext context) =>
-      MediaQuery.disableAnimationsOf(context)
-      ? Duration.zero
-      : const Duration(milliseconds: 210);
+      duracionNeoFy(context, kDuracionVista);
 
   void _alternarCola() => setState(() {
     _colaAbierta = !_colaAbierta;
@@ -1304,7 +1339,6 @@ class _AppShellState extends State<AppShell> {
     if (!EstiloNeoFy.de(context).esExperimental && (forzar ?? true)) return;
     final nuevo = forzar ?? !_pantallaCompleta;
     if (nuevo == _pantallaCompleta) return;
-    if (nuevo) _prepararPortada(null, reproductor: true);
     setState(() => _pantallaCompleta = nuevo);
     if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(windowManager.setFullScreen(nuevo).catchError((_) {}));
@@ -2308,20 +2342,15 @@ class _CajonLateralState extends State<_CajonLateral>
   }
 
   void _asentar() {
-    final movimiento = EstiloNeoFy.de(context).movimiento;
-    if (!movimiento.seMueve ||
-        modoRendimiento.value ||
-        MediaQuery.disableAnimationsOf(context)) {
+    if (!permitirMovimiento(context)) {
       _ancho.value = _destino;
       return;
     }
     unawaited(
       _ancho.animateTo(
         _destino,
-        duration: widget.cabecera == null
-            ? kDuracionDesplegable
-            : Duration(milliseconds: widget.plegado ? 170 : 220),
-        curve: widget.cabecera == null ? kCurvaDesplegable : Curves.easeOutCubic,
+        duration: widget.plegado ? kDuracionPanel : kDuracionVista,
+        curve: kCurvaNeoFy,
       ),
     );
   }
@@ -2559,11 +2588,11 @@ class _DialogoNombre extends StatefulWidget {
 }
 
 class _DialogoNombreState extends State<_DialogoNombre> {
-  int _errores = 0;
+  bool _vacio = false;
   void _confirmar() {
     final nombre = _controlador.text.trim();
     if (nombre.isEmpty) {
-      setState(() => _errores++);
+      setState(() => _vacio = true);
       return;
     }
     Navigator.of(context).pop(nombre);
@@ -2584,19 +2613,21 @@ class _DialogoNombreState extends State<_DialogoNombre> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ReaccionFluida(cambio: _errores, error: true, child: TextField(
+        TextField(
           controller: _controlador,
           autofocus: true,
           onChanged: (v) {
-            if (_errores != 0 && v.trim().isNotEmpty) setState(() => _errores = 0);
+            if (_vacio && v.trim().isNotEmpty) setState(() => _vacio = false);
           },
           decoration: InputDecoration(
             labelText: textoFijoVisible(context, widget.etiqueta),
             hintText: widget.pista,
-            errorText: _errores == 0 ? null : textoFijoVisible(context, 'Escribe un nombre.'),
+            errorText: !_vacio
+                ? null
+                : textoFijoVisible(context, 'Escribe un nombre.'),
           ),
           onSubmitted: (_) => _confirmar(),
-        )),
+        ),
         const SizedBox(height: 20),
         Wrap(
           alignment: WrapAlignment.end,
@@ -3015,8 +3046,7 @@ class _Sidebar extends StatelessWidget {
             child: Tooltip(
               message: 'Contraer barra lateral',
               child: Pulsable(
-                escalaSobre: 1.03,
-                escalaPulsada: 0.96,
+                escalaPulsada: 0.98,
                 child: InkWell(
                   onTap: onTogglePlegado,
                   borderRadius: BorderRadius.circular(8),
@@ -3898,7 +3928,7 @@ class _Sidebar extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               if (entrada is _BibLiked && likes.totalBiblioteca != null)
-                ReaccionFluida(cambio: likes.altas, child: Text('${likes.totalBiblioteca}', style: tema.textTheme.labelMedium))
+                Text('${likes.totalBiblioteca}', style: tema.textTheme.labelMedium)
               else if (!EstiloNeoFy.de(context).esReducido)
                 T(entrada.tipoCorto, style: tema.textTheme.labelSmall?.copyWith(
                   color: colores.onSurfaceVariant,
@@ -4280,8 +4310,7 @@ class _Sidebar extends StatelessWidget {
             child: Tooltip(
               message: 'Expandir barra lateral',
               child: Pulsable(
-                escalaSobre: 1.08,
-                escalaPulsada: 0.92,
+                escalaPulsada: 0.96,
                 child: InkWell(
                   onTap: onTogglePlegado,
                   customBorder: const CircleBorder(),
@@ -5140,7 +5169,6 @@ class _LikedLibraryTileState extends State<_LikedLibraryTile> {
       return RegionContextual(
         opciones: opciones,
         child: FilaBibliotecaSpotify(
-          altas: widget.likes.altas,
           titulo: textoFijoVisible(context, 'Canciones que te gustan'),
           subtitulo: unirTipoYDato(
             context,
@@ -5580,8 +5608,7 @@ class _NavTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Pulsable(
-        escalaSobre: 1.015,
-        escalaPulsada: 0.97,
+        escalaPulsada: 0.98,
         child: PildoraDeNavegacion(
           seleccionado: selected,
           color: esquema.secondaryContainer,
@@ -5655,8 +5682,8 @@ class _IconoRail extends StatelessWidget {
               child: Center(child: Icon(icon, size: 20, color: tinta)),
             )
           : AnimatedContainer(
-              duration: kDuracionDesplegable,
-              curve: kCurvaDesplegable,
+              duration: duracionNeoFy(context, kDuracionFeedback),
+              curve: kCurvaNeoFy,
               decoration: BoxDecoration(
                 color: selected
                     ? esquema.secondaryContainer
@@ -5670,8 +5697,7 @@ class _IconoRail extends StatelessWidget {
     return Tooltip(
       message: label,
       child: Pulsable(
-        escalaSobre: 1.06,
-        escalaPulsada: 0.94,
+        escalaPulsada: 0.96,
         child: InkWell(
           onTap: onTap,
           customBorder: const StadiumBorder(),
@@ -5713,8 +5739,7 @@ class _CaratulaRail extends StatelessWidget {
     return Tooltip(
       message: redonda ? 'Artista · $nombre' : 'Playlist · $nombre',
       child: Pulsable(
-        escalaSobre: 1.08,
-        escalaPulsada: 0.92,
+        escalaPulsada: 0.96,
         child: InkWell(
           onTap: onTap,
           customBorder: const StadiumBorder(),
@@ -5722,8 +5747,8 @@ class _CaratulaRail extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Center(
               child: AnimatedContainer(
-                duration: kDuracionDesplegable,
-                curve: kCurvaDesplegable,
+                duration: duracionNeoFy(context, kDuracionFeedback),
+                curve: kCurvaNeoFy,
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: seleccionada
