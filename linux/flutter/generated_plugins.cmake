@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  desktop_webview_window
   screen_retriever_linux
   tray_manager
   url_launcher_linux

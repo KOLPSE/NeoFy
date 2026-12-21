@@ -7,7 +7,8 @@
 
 ## Fixes
 
-- Cuando Spotify rechaza la clave de descifrado de audio (`audio key`), NeoFy cambia al instante al motor alternativo y reproduce la pista elegida sin esperas ni saltos en silencio.
+- En Spotify Free, Crossfade prepara el audio de la siguiente canción en segundo plano y ajusta la mezcla al tiempo restante. Si la pista todavía no está lista, la actual sigue hasta el final. También se aplica Crossfade si tenías AutoMix guardado en Premium.
+- Al iniciar sesión con tu Client ID, NeoFy mantiene Spotify Connect si una pista falla al cargar, si vinculas el catálogo web o si Spotify deniega permisos de la app. Puedes consultar los rechazos de clave en Ajustes → Audio.
 - Menor consumo de memoria RAM: el panel derecho plegado ya no despierta ni retiene el proceso auxiliar de metadatos, las cabeceras generan el color de portada sin capas de desenfoque fuera de pantalla, las carátulas acotan su resolución en caché y la lista completa de Me gusta libera memoria al salir de esa vista.
 - Al cambiar de canción varias veces seguidas, NeoFy da prioridad a la última selección y descarta las peticiones anteriores.
 - Los episodios de pódcasts con restricción de reproducción directa se abren desde el contexto de su programa.
