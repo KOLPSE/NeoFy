@@ -42,6 +42,13 @@ class Motor extends ChangeNotifier {
   String? error;
   Pista? pista;
   EstadoReproduccion estado = EstadoReproduccion.parado;
+  bool aleatorio = false;
+  bool repetirContexto = false;
+  bool repetirPista = false;
+
+  /// Lista, album o artista que suena, si se puso desde este movil.
+  String? contextoUri;
+  String? contextoNombre;
   int _posicionBase = 0;
   DateTime _posicionDesde = DateTime.now();
   final List<String> registro = [];
@@ -74,6 +81,9 @@ class Motor extends ChangeNotifier {
         conectado = false;
         conectando = false;
         estado = EstadoReproduccion.parado;
+        pista = null;
+        contextoUri = null;
+        contextoNombre = null;
       case 'pista':
         pista = Pista(
           uri: e['uri'] as String? ?? '',
@@ -92,6 +102,11 @@ class Motor extends ChangeNotifier {
           _ => EstadoReproduccion.parado,
         };
         _fijarPosicion((e['pos'] as num?)?.toInt() ?? 0);
+      case 'aleatorio':
+        aleatorio = e['v'] == true;
+      case 'repetir':
+        repetirContexto = e['contexto'] == true;
+        repetirPista = e['pista'] == true;
       case 'posicion':
         _fijarPosicion((e['pos'] as num?)?.toInt() ?? 0);
       case 'error':
@@ -166,10 +181,42 @@ class Motor extends ChangeNotifier {
   Future<void> instalarApk(String ruta) =>
       _m.invokeMethod<void>('instalarApk', {'ruta': ruta});
 
-  Future<void> reproducirContexto(String uri, {String? pista}) =>
-      comando('cargar', pista == null ? uri : '$uri#$pista');
-  Future<void> reproducirPistas(List<String> uris) =>
-      comando('cargarPistas', uris.join(','));
+  Future<void> reproducirContexto(String uri, {String? pista, String? nombre, bool aleatorio = false}) {
+    contextoUri = uri;
+    contextoNombre = nombre;
+    return comando(aleatorio ? 'cargarAleatorio' : 'cargar', pista == null ? uri : '$uri#$pista');
+  }
+
+  /// Una lista suelta de canciones, empezando por la de la posicion `desde`.
+  /// `contexto` identifica de donde salen para marcar la lista activa.
+  Future<void> reproducirPistas(
+    List<String> uris, {
+    int desde = 0,
+    String? contexto,
+    String? nombre,
+    bool aleatorio = false,
+  }) {
+    contextoUri = contexto;
+    contextoNombre = nombre;
+    return comando(
+      aleatorio ? 'cargarPistasAleatorio' : 'cargarPistas',
+      '$desde|${uris.join(',')}',
+    );
+  }
+
+  Future<void> alternarAleatorio() => comando('aleatorio', aleatorio ? '0' : '1');
+
+  /// Apagado, toda la lista, una cancion.
+  Future<void> ciclarRepetir() async {
+    if (repetirPista) {
+      await comando('repetirPista', '0');
+      await comando('repetir', '0');
+    } else if (repetirContexto) {
+      await comando('repetirPista', '1');
+    } else {
+      await comando('repetir', '1');
+    }
+  }
   Future<void> alternar() => comando('alternar');
   Future<void> siguiente() => comando('siguiente');
   Future<void> anterior() => comando('anterior');

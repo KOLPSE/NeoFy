@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -98,26 +99,51 @@ class CarpetasStore extends ChangeNotifier {
   }
 }
 
+/// Modo rendimiento, como en escritorio: sin color ambiental, sombras ni
+/// animaciones continuas, y con la cache de imagenes al minimo.
+final ValueNotifier<bool> modoRendimiento = ValueNotifier(false);
+
 class Ajustes extends ChangeNotifier {
   Ajustes(this._archivo, this.canal);
   final File _archivo;
   CanalActualizacion canal;
+  ThemeMode brillo = ThemeMode.dark;
 
   static Future<Ajustes> abrir(String dir, CanalActualizacion porDefecto) async {
     final f = File(p.join(dir, 'ajustes.json'));
-    var canal = porDefecto;
+    final a = Ajustes(f, porDefecto);
     try {
       if (await f.exists()) {
         final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-        canal = CanalActualizacion.desdeValor(j['canal'] as String?);
+        a.canal = CanalActualizacion.desdeValor(j['canal'] as String?);
+        a.brillo = ThemeMode.values.asNameMap()[j['brillo']] ?? ThemeMode.dark;
+        modoRendimiento.value = j['rendimiento'] == true;
       }
     } catch (_) {}
-    return Ajustes(f, canal);
+    return a;
   }
 
   Future<void> fijarCanal(CanalActualizacion c) async {
     canal = c;
-    await escribirJson(_archivo, {'canal': c.name});
+    await _guardar();
+  }
+
+  Future<void> fijarBrillo(ThemeMode m) async {
+    brillo = m;
+    await _guardar();
+  }
+
+  Future<void> fijarRendimiento(bool activo) async {
+    modoRendimiento.value = activo;
+    await _guardar();
+  }
+
+  Future<void> _guardar() async {
     notifyListeners();
+    await escribirJson(_archivo, {
+      'canal': canal.name,
+      'brillo': brillo.name,
+      'rendimiento': modoRendimiento.value,
+    });
   }
 }

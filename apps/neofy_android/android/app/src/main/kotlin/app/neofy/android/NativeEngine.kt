@@ -28,7 +28,7 @@ object NativeEngine {
         val tipo = Regex("\"t\":\"([a-z]+)\"").find(json)?.groupValues?.get(1)
         if (tipo != null) {
             if (tipo == "desconectado") ultimos.clear()
-            if (tipo in setOf("conectado", "pista", "estado", "volumen")) ultimos[tipo] = json
+            if (tipo in setOf("conectado", "pista", "estado", "volumen", "aleatorio", "repetir")) ultimos[tipo] = json
             if (tipo == "estado") reproduciendo = json.contains("\"s\":\"playing\"")
         }
         oyentes.forEach { runCatching { it(json) } }

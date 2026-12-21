@@ -4,7 +4,9 @@
 use crate::sink::AndroidSink;
 use jni::objects::{GlobalRef, JValue};
 use jni::JavaVM;
-use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
+use librespot_connect::{
+    ConnectConfig, LoadContextOptions, LoadRequest, LoadRequestOptions, Options, PlayingTrack, Spirc,
+};
 use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::{DeviceType, SessionConfig};
@@ -154,6 +156,8 @@ async fn ejecutar(
     let cfg = ConnectConfig {
         name: nombre,
         device_type: DeviceType::Smartphone,
+        // El volumen lo llevan los botones del movil; librespot empezaria al 50 %.
+        initial_volume: u16::MAX,
         ..ConnectConfig::default()
     };
     let (spirc, tarea) =
@@ -192,6 +196,10 @@ fn evento(e: PlayerEvent) -> Option<Value> {
         PlayerEvent::EndOfTrack { .. } => json!({"t":"estado","s":"loading","pos":0}),
         PlayerEvent::Unavailable { .. } => json!({"t":"error","etapa":"catalogo","m":"pista no disponible"}),
         PlayerEvent::VolumeChanged { volume } => json!({"t":"volumen","v":volume}),
+        PlayerEvent::ShuffleChanged { shuffle } => json!({"t":"aleatorio","v":shuffle}),
+        PlayerEvent::RepeatChanged { context, track } => {
+            json!({"t":"repetir","contexto":context,"pista":track})
+        }
         PlayerEvent::PositionCorrection { position_ms, .. }
         | PlayerEvent::Seeked { position_ms, .. } => json!({"t":"posicion","pos":position_ms}),
         PlayerEvent::TrackChanged { audio_item } => {
@@ -243,19 +251,30 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
         "anterior" => spirc.prev(),
         "aleatorio" => spirc.shuffle(arg == "1"),
         "repetir" => spirc.repeat(arg == "1"),
+        "repetirPista" => spirc.repeat_track(arg == "1"),
         "volumen" => spirc.set_volume(arg.parse::<u16>().map_err(|e| e.to_string())?),
         "posicion" => spirc.set_position_ms(arg.parse::<u32>().map_err(|e| e.to_string())?),
-        "cargar" | "cargarPistas" => {
-            // "cargar": `contexto` o `contexto#pista` para empezar en esa pista.
+        "cargar" | "cargarPistas" | "cargarAleatorio" | "cargarPistasAleatorio" => {
+            // Con contexto: `contexto` o `contexto#pista` para empezar en esa pista.
+            // Con pistas: `posicion|uri,uri,...`.
             let mut opciones = LoadRequestOptions { start_playing: true, ..Default::default() };
-            let peticion = if cmd == "cargar" {
+            if cmd.ends_with("Aleatorio") {
+                opciones.context_options =
+                    Some(LoadContextOptions::Options(Options { shuffle: true, ..Default::default() }));
+            }
+            let peticion = if cmd.starts_with("cargarPistas") {
+                let (desde, uris) = arg.split_once('|').unwrap_or(("0", arg));
+                let desde = desde.parse::<u32>().unwrap_or(0);
+                if desde > 0 {
+                    opciones.playing_track = Some(PlayingTrack::Index(desde));
+                }
+                LoadRequest::from_tracks(uris.split(',').map(str::to_string).collect(), opciones)
+            } else {
                 let (contexto, pista) = arg.split_once('#').unwrap_or((arg, ""));
                 if !pista.is_empty() {
                     opciones.playing_track = Some(PlayingTrack::Uri(pista.to_string()));
                 }
                 LoadRequest::from_context_uri(contexto.to_string(), opciones)
-            } else {
-                LoadRequest::from_tracks(arg.split(',').map(str::to_string).collect(), opciones)
             };
             spirc.activate().and_then(|_| spirc.load(peticion))
         }

@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -22,6 +24,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 
 /**
  * Dueno unico de la salida de audio. Vive aparte de la interfaz: destruir la
@@ -40,6 +45,8 @@ class AudioService : Service() {
     private var artista = ""
     private var album = ""
     private var duracion = 0L
+    private var urlPortada: String? = null
+    private var portada: Bitmap? = null
     private var posicion = 0L
     private var estado = PlaybackState.STATE_STOPPED
 
@@ -149,6 +156,7 @@ class AudioService : Service() {
                 artista = e.optString("artistas")
                 album = e.optString("album")
                 duracion = e.optLong("dur")
+                cargarPortada(if (e.isNull("portada")) null else e.optString("portada"))
             }
             "estado" -> {
                 posicion = e.optLong("pos")
@@ -166,14 +174,7 @@ class AudioService : Service() {
             else -> return
         }
         synchronized(lock) { lock.notifyAll() }
-        sesion?.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, titulo)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artista)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, duracion)
-                .build()
-        )
+        publicarMetadatos()
         sesion?.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
@@ -185,6 +186,40 @@ class AudioService : Service() {
                 .build()
         )
         getSystemService(NotificationManager::class.java).notify(ID_NOTIF, notificacion())
+    }
+
+    private fun publicarMetadatos() {
+        sesion?.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, titulo)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artista)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, duracion)
+                .apply { portada?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                .build()
+        )
+    }
+
+    /** Portada para la pantalla bloqueada: una descarga por disco, fuera del hilo principal. */
+    private fun cargarPortada(url: String?) {
+        if (url == urlPortada) return
+        urlPortada = url
+        portada = null
+        if (url == null || !url.startsWith("https://")) return
+        thread(name = "neofy-portada") {
+            val bmp = runCatching {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.connectTimeout = 8000
+                c.readTimeout = 8000
+                try { c.inputStream.use { BitmapFactory.decodeStream(it) } } finally { c.disconnect() }
+            }.getOrNull() ?: return@thread
+            principal.post {
+                if (!activo || urlPortada != url) return@post
+                portada = bmp
+                publicarMetadatos()
+                getSystemService(NotificationManager::class.java).notify(ID_NOTIF, notificacion())
+            }
+        }
     }
 
     /** Si nadie reproduce durante 10 min, se libera el servicio (plan: liberar al detenerse). */
@@ -241,7 +276,8 @@ class AudioService : Service() {
         )
         val jugando = estado == PlaybackState.STATE_PLAYING
         val b = Notification.Builder(this, CANAL)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_notificacion)
+            .setColor(getColor(R.color.neofy_marca))
             .setContentTitle(titulo)
             .setContentText(artista)
             .setContentIntent(abrir)
