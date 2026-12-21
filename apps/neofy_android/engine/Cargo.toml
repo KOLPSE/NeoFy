@@ -13,6 +13,12 @@ jni = { version = "0.21", default-features = false }
 # hacia la revision fijada de librespot (tool/prepare_librespot.dart).
 # Sin rodio/cpal ni TLS del sistema: la salida de audio es AudioTrack.
 librespot-core = { path = "librespot-src/core", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-connect = { path = "librespot-src/connect", default-features = false }
+librespot-metadata = { path = "librespot-src/metadata", default-features = false, features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+serde_json = "1"
+sha1 = "0.10"
+log = "0.4"
 librespot-playback = { path = "librespot-src/playback", default-features = false, features = ["rustls-tls-webpki-roots"] }
 
 [profile.release]

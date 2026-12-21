@@ -1,0 +1,157 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:neofy_android/core/almacen.dart';
+import 'package:neofy_android/core/auth.dart';
+import 'package:neofy_android/core/canal.dart';
+import 'package:neofy_android/core/motor.dart';
+import 'package:neofy_android/core/updater.dart';
+import 'package:neofy_android/core/web_api.dart';
+
+Map<String, dynamic> release(String tag, {List<String> enlaces = const []}) => {
+  'tag_name': tag,
+  'description': 'notas $tag',
+  'assets': {
+    'links': [
+      for (final u in enlaces) {'url': u},
+    ],
+  },
+};
+
+void main() {
+  group('versiones (mismas reglas que Desktop)', () {
+    test('esMasNueva compara tramo a tramo', () {
+      expect(esMasNueva('1.7.3.120', '1.7.3.119'), isTrue);
+      expect(esMasNueva('1.7.4', '1.7.3.119'), isTrue);
+      expect(esMasNueva('1.7.3', '1.7.3.119'), isFalse);
+      expect(esMasNueva('1.7.3.119', '1.7.3.119'), isFalse);
+    });
+
+    test('el canal sale de la forma de la version', () {
+      expect(canalDeVersion('1.7.3.119'), CanalActualizacion.preview);
+      expect(canalDeVersion('1.7.3'), CanalActualizacion.estable);
+    });
+  });
+
+  group('actualizador', () {
+    final lista = [
+      release('v1.7.2'),
+      release('v1.7.3.118'),
+      release(
+        'v1.7.3.120',
+        enlaces: [
+          'https://git.neogex.xyz/apps/neofy/-/packages/x/NeoFy-1.7.3.120-setup.exe',
+          'https://git.neogex.xyz/apps/neofy/-/packages/x/NeoFy-1.7.3.120-android-arm64.apk',
+        ],
+      ),
+    ];
+
+    test('elige la release mas nueva del canal', () {
+      expect(
+        Updater.seleccionarRelease(lista, CanalActualizacion.preview)!['tag_name'],
+        'v1.7.3.120',
+      );
+      expect(
+        Updater.seleccionarRelease(lista, CanalActualizacion.estable)!['tag_name'],
+        'v1.7.2',
+      );
+    });
+
+    test('solo acepta el APK de https del host de confianza', () {
+      expect(Updater.urlApk(lista[2]), endsWith('-android-arm64.apk'));
+      expect(Updater.urlApk(release('v1', enlaces: ['http://git.neogex.xyz/a.apk'])), isNull);
+      expect(Updater.urlApk(release('v1', enlaces: ['https://otro.example/a.apk'])), isNull);
+      expect(Updater.urlApk(release('v1', enlaces: ['https://git.neogex.xyz/a.exe'])), isNull);
+    });
+
+    test('la consulta usa %2F sin volver a escapar', () {
+      expect(Updater.uriReleases().toString(), contains('apps%2Fneofy/releases'));
+    });
+  });
+
+  group('autorizacion', () {
+    test('PKCE S256 con el vector del RFC 7636', () {
+      expect(
+        SpotifyAuth.desafio('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'),
+        'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      );
+    });
+
+    test('la URL lleva cliente, retorno 127.0.0.1 y desafio', () {
+      final u = SpotifyAuth.urlAutorizacion('abc', 'est');
+      expect(u.host, 'accounts.spotify.com');
+      expect(u.queryParameters['redirect_uri'], 'http://127.0.0.1:8898/login');
+      expect(u.queryParameters['code_challenge_method'], 'S256');
+      expect(u.queryParameters['scope'], contains('streaming'));
+    });
+  });
+
+  group('motor', () {
+    test('los eventos actualizan el estado', () {
+      final m = Motor();
+      m.procesar({'t': 'conectado', 'usuario': 'u', 'dispositivo': 'd'});
+      m.procesar({
+        't': 'pista',
+        'uri': 'spotify:track:1',
+        'nombre': 'N',
+        'artistas': 'A',
+        'album': 'B',
+        'dur': 1000,
+      });
+      m.procesar({'t': 'estado', 's': 'playing', 'pos': 400});
+      expect(m.conectado, isTrue);
+      expect(m.pista!.nombre, 'N');
+      expect(m.estado, EstadoReproduccion.sonando);
+      expect(m.posicionMs, inInclusiveRange(400, 1000));
+      m.procesar({'t': 'estado', 's': 'paused', 'pos': 500});
+      expect(m.posicionMs, 500);
+      m.sesionCerrada();
+      expect(m.conectado, isFalse);
+      expect(m.estado, EstadoReproduccion.parado);
+    });
+  });
+
+  group('catalogo y carpetas', () {
+    test('Item.desdeApi elige una miniatura suficiente', () {
+      final it = Item.desdeApi({
+        'uri': 'spotify:playlist:1',
+        'id': '1',
+        'type': 'playlist',
+        'name': 'Lista',
+        'owner': {'display_name': 'yo'},
+        'images': [
+          {'url': 'grande', 'width': 640},
+          {'url': 'media', 'width': 300},
+          {'url': 'pequena', 'width': 64},
+        ],
+      })!;
+      expect(it.imagen, 'media');
+      expect(it.subtitulo, 'yo');
+    });
+
+    test('carpetas: sin duplicados y persistencia', () async {
+      final dir = await Directory.systemTemp.createTemp('neofy_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final s = await CarpetasStore.abrir(dir.path);
+      final c = await s.crear('Mis listas');
+      const item = Item(uri: 'spotify:playlist:1', id: '1', tipo: 'playlist', nombre: 'L');
+      expect(await s.agregar(c, item), isTrue);
+      expect(await s.agregar(c, item), isFalse);
+      final otra = await CarpetasStore.abrir(dir.path);
+      expect(otra.carpetas.single.items.single.uri, item.uri);
+      expect(
+        jsonDecode(await File('${dir.path}/carpetas.json').readAsString()),
+        isA<List<dynamic>>(),
+      );
+    });
+
+    test('un carpetas.json danado no impide arrancar', () async {
+      final dir = await Directory.systemTemp.createTemp('neofy_test');
+      addTearDown(() => dir.delete(recursive: true));
+      await File('${dir.path}/carpetas.json').writeAsString('{no es json');
+      final s = await CarpetasStore.abrir(dir.path);
+      expect(s.carpetas, isEmpty);
+    });
+  });
+}

@@ -5,41 +5,71 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import org.json.JSONObject
 
 /**
- * Dueno unico del motor y de la salida de audio. Vive aparte de la interfaz:
- * destruir la vista Flutter no lo para ni lo duplica.
+ * Dueno unico de la salida de audio. Vive aparte de la interfaz: destruir la
+ * vista Flutter no lo para ni lo duplica. Una sola AudioTrack, un solo hilo.
  */
 class AudioService : Service() {
-    @Volatile private var hilo: Thread? = null
+    private val lock = Object()
     @Volatile private var activo = false
+    private var hilo: Thread? = null
     private var foco: AudioFocusRequest? = null
+    private var sesion: MediaSession? = null
+    private val principal = Handler(Looper.getMainLooper())
+    private val ocioso = Runnable { detener() }
+
+    private var titulo = "NeoFy"
+    private var artista = ""
+    private var album = ""
+    private var duracion = 0L
+    private var posicion = 0L
+    private var estado = PlaybackState.STATE_STOPPED
+
+    private val oyente: (String) -> Unit = { json -> principal.post { alEvento(JSONObject(json)) } }
+
+    private val ruidoso = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            if (i?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                NativeEngine.nativeCommand("pausa", "")
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> detener()
+            ACCION_PARAR -> detener()
+            ACCION_ALTERNAR -> NativeEngine.nativeCommand("alternar", "")
+            ACCION_SIGUIENTE -> NativeEngine.nativeCommand("siguiente", "")
+            ACCION_ANTERIOR -> NativeEngine.nativeCommand("anterior", "")
             else -> iniciar()
         }
         return START_NOT_STICKY
     }
 
     private fun iniciar() {
-        if (activo) return // una sola instancia del motor
+        if (activo) { programarOcio(); return } // una sola instancia
         crearCanal()
-        startForeground(
-            ID_NOTIF, notificacion(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
+        startForeground(ID_NOTIF, notificacion(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val atributos = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -48,16 +78,32 @@ class AudioService : Service() {
         foco = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(atributos)
             .setOnAudioFocusChangeListener { cambio ->
-                if (cambio == AudioManager.AUDIOFOCUS_LOSS) detener()
+                when (cambio) {
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> NativeEngine.nativeCommand("pausa", "")
+                }
             }
             .build()
-        if (audio.requestAudioFocus(foco!!) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            detener(); return
+        audio.requestAudioFocus(foco!!)
+        registerReceiver(ruidoso, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+
+        sesion = MediaSession(this, "NeoFy").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() { NativeEngine.nativeCommand("play", "") }
+                override fun onPause() { NativeEngine.nativeCommand("pausa", "") }
+                override fun onSkipToNext() { NativeEngine.nativeCommand("siguiente", "") }
+                override fun onSkipToPrevious() { NativeEngine.nativeCommand("anterior", "") }
+                override fun onSeekTo(pos: Long) { NativeEngine.nativeCommand("posicion", pos.toString()) }
+            })
+            isActive = true
         }
-        if (!NativeEngine.nativeStart()) { detener(); return }
+        NativeEngine.nativeStart()
+        NativeEngine.suscribir(oyente)
         activo = true
         hilo = Thread({ bucle(atributos) }, "neofy-audio").also { it.start() }
-        Estado.reproduciendo = true
+        // Estado ya conocido (p. ej. la pista que acaba de cargar la orden).
+        NativeEngine.instantanea().forEach { alEvento(JSONObject(it)) }
+        programarOcio()
     }
 
     private fun bucle(atributos: AudioAttributes) {
@@ -72,33 +118,97 @@ class AudioService : Service() {
         val pista = AudioTrack.Builder()
             .setAudioAttributes(atributos)
             .setAudioFormat(formato)
-            .setBufferSizeInBytes(minimo * 2)
+            .setBufferSizeInBytes(minimo * 3)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         val trozo = ShortArray(4096)
+        var sonando = false
         try {
-            pista.play()
             while (activo) {
+                if (!NativeEngine.nativeSonando()) {
+                    if (sonando) { pista.pause(); sonando = false }
+                    // Sin audio: dormir hasta que un evento despierte el hilo.
+                    synchronized(lock) { if (activo) lock.wait(1000) }
+                    continue
+                }
+                if (!sonando) { pista.play(); sonando = true }
                 val n = NativeEngine.nativeRead(trozo, trozo.size)
-                if (n <= 0) break
-                pista.write(trozo, 0, n) // bloquea al ritmo de la salida
+                if (n < 0) break
+                if (n > 0) pista.write(trozo, 0, n) // bloquea al ritmo de la salida
             }
         } finally {
-            pista.stop()
-            pista.release()
+            runCatching { pista.pause(); pista.flush(); pista.release() }
         }
     }
 
+    private fun alEvento(e: JSONObject) {
+        when (e.optString("t")) {
+            "pista" -> {
+                titulo = e.optString("nombre", "NeoFy")
+                artista = e.optString("artistas")
+                album = e.optString("album")
+                duracion = e.optLong("dur")
+            }
+            "estado" -> {
+                posicion = e.optLong("pos")
+                estado = when (e.optString("s")) {
+                    "playing" -> PlaybackState.STATE_PLAYING
+                    "paused" -> PlaybackState.STATE_PAUSED
+                    "loading" -> PlaybackState.STATE_BUFFERING
+                    else -> PlaybackState.STATE_STOPPED
+                }
+                if (estado == PlaybackState.STATE_PLAYING) principal.removeCallbacks(ocioso)
+                else programarOcio()
+            }
+            "posicion" -> posicion = e.optLong("pos")
+            "desconectado" -> { detener(); return }
+            else -> return
+        }
+        synchronized(lock) { lock.notifyAll() }
+        sesion?.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, titulo)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artista)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, duracion)
+                .build()
+        )
+        sesion?.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
+                )
+                .setState(estado, posicion, if (estado == PlaybackState.STATE_PLAYING) 1f else 0f)
+                .build()
+        )
+        getSystemService(NotificationManager::class.java).notify(ID_NOTIF, notificacion())
+    }
+
+    /** Si nadie reproduce durante 10 min, se libera el servicio (plan: liberar al detenerse). */
+    private fun programarOcio() {
+        principal.removeCallbacks(ocioso)
+        if (estado != PlaybackState.STATE_PLAYING) principal.postDelayed(ocioso, 10 * 60 * 1000L)
+    }
+
     private fun detener() {
+        if (!activo) { stopSelf(); return }
         activo = false
-        hilo?.join(500)
+        principal.removeCallbacks(ocioso)
+        NativeEngine.quitar(oyente)
+        NativeEngine.nativeCommand("pausa", "")
+        NativeEngine.nativeTone(false)
+        synchronized(lock) { lock.notifyAll() }
+        hilo?.join(800)
         hilo = null
         NativeEngine.nativeStop()
-        NativeEngine.nativeRelease()
+        runCatching { unregisterReceiver(ruidoso) }
         foco?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(it) }
         foco = null
-        Estado.reproduciendo = false
+        sesion?.release()
+        sesion = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -109,35 +219,56 @@ class AudioService : Service() {
     }
 
     private fun crearCanal() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CANAL, "Reproduccion", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
-    private fun notificacion(): Notification {
-        val parar = PendingIntent.getService(
-            this, 0,
-            Intent(this, AudioService::class.java).setAction(ACTION_STOP),
+    private fun accion(texto: String, icono: Int, accion: String): Notification.Action {
+        val pi = PendingIntent.getService(
+            this, accion.hashCode(),
+            Intent(this, AudioService::class.java).setAction(accion),
             PendingIntent.FLAG_IMMUTABLE
         )
+        return Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(this, icono), texto, pi
+        ).build()
+    }
+
+    private fun notificacion(): Notification {
         val abrir = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CANAL)
+        val jugando = estado == PlaybackState.STATE_PLAYING
+        val b = Notification.Builder(this, CANAL)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("NeoFy")
-            .setContentText("Reproduciendo")
+            .setContentTitle(titulo)
+            .setContentText(artista)
             .setContentIntent(abrir)
-            .addAction(Notification.Action.Builder(null, "Parar", parar).build())
-            .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setOngoing(jugando)
+            .addAction(accion("Anterior", android.R.drawable.ic_media_previous, ACCION_ANTERIOR))
+            .addAction(
+                accion(
+                    if (jugando) "Pausa" else "Reproducir",
+                    if (jugando) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    ACCION_ALTERNAR
+                )
+            )
+            .addAction(accion("Siguiente", android.R.drawable.ic_media_next, ACCION_SIGUIENTE))
+        sesion?.let {
+            b.setStyle(
+                Notification.MediaStyle().setMediaSession(it.sessionToken).setShowActionsInCompactView(0, 1, 2)
+            )
+        }
+        return b.build()
     }
 
-    object Estado { @Volatile var reproduciendo = false }
-
     companion object {
-        const val ACTION_STOP = "app.neofy.android.STOP"
+        const val ACCION_PARAR = "app.neofy.android.PARAR"
+        const val ACCION_ALTERNAR = "app.neofy.android.ALTERNAR"
+        const val ACCION_SIGUIENTE = "app.neofy.android.SIGUIENTE"
+        const val ACCION_ANTERIOR = "app.neofy.android.ANTERIOR"
         private const val CANAL = "reproduccion"
         private const val ID_NOTIF = 1
     }

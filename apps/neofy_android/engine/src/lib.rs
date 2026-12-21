@@ -1,17 +1,20 @@
-//! Motor de NeoFy Android (A1).
+//! Motor de NeoFy Android.
 //!
 //! Una sola salida: Kotlin (AudioTrack) tira de `nativeRead` y el motor llena
-//! el bufer con una senal de prueba o, en A2, con el `Sink` de librespot. Las
-//! muestras no pasan por Dart.
+//! el bufer con el `Sink` de librespot (o con una senal de prueba). Las
+//! muestras no pasan por Dart. El control va por JNI y los eventos suben a
+//! Kotlin como JSON, sin sondeos.
 
 mod buffer;
+mod session;
 mod sink;
 
-use jni::objects::{JObject, JShortArray};
+use jni::objects::{JObject, JShortArray, JString};
 use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 pub use buffer::PcmBuffer;
 pub use sink::AndroidSink;
@@ -20,9 +23,10 @@ pub const SAMPLE_RATE: u32 = librespot_playback::SAMPLE_RATE;
 pub const CHANNELS: u32 = librespot_playback::NUM_CHANNELS as u32;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static TONO: AtomicBool = AtomicBool::new(false);
 static PHASE: AtomicU32 = AtomicU32::new(0);
 
-/// Bufer compartido que alimentara la sesion de librespot en A2.
+/// Bufer compartido entre el `Sink` de librespot y AudioTrack.
 pub fn shared_buffer() -> &'static PcmBuffer {
     static B: OnceLock<PcmBuffer> = OnceLock::new();
     // 0,5 s de audio estereo: acotado para no disparar la RAM.
@@ -41,18 +45,112 @@ fn tone(out: &mut [i16]) {
     PHASE.store((phase * u32::MAX as f32) as u32, Ordering::Relaxed);
 }
 
+fn texto(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    env.get_string(s).ok().map(Into::into)
+}
+
+fn a_jstring(env: &mut JNIEnv, s: &str) -> jstring {
+    env.new_string(s).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Registra la JVM y el objeto que recibe los eventos (`onEvent(String)`).
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeInit(
+    env: JNIEnv,
+    this: JObject,
+) -> jboolean {
+    let (Ok(vm), Ok(cb)) = (env.get_java_vm(), env.new_global_ref(&this)) else {
+        return JNI_FALSE;
+    };
+    if session::iniciar(vm, cb) { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeHasCredentials(
+    mut env: JNIEnv,
+    _this: JObject,
+    dir: JString,
+) -> jboolean {
+    match texto(&mut env, &dir) {
+        Some(d) if session::hay_credenciales(&d) => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+/// `token` nulo = usar las credenciales guardadas.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeConnect(
+    mut env: JNIEnv,
+    _this: JObject,
+    dir: JString,
+    token: JString,
+    nombre: JString,
+) {
+    let (Some(dir), Some(nombre)) = (texto(&mut env, &dir), texto(&mut env, &nombre)) else {
+        return;
+    };
+    session::conectar(dir, texto(&mut env, &token), nombre);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeDisconnect(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    session::desconectar();
+}
+
+/// Devuelve "" si salio bien o el motivo del fallo.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeCommand(
+    mut env: JNIEnv,
+    _this: JObject,
+    cmd: JString,
+    arg: JString,
+) -> jstring {
+    let cmd = texto(&mut env, &cmd).unwrap_or_default();
+    let arg = texto(&mut env, &arg).unwrap_or_default();
+    let r = session::comando(&cmd, &arg).err().unwrap_or_default();
+    a_jstring(&mut env, &r)
+}
+
+/// Token de la API web con los permisos pedidos. Bloquea: llamar fuera del hilo principal.
+/// Devuelve "ERROR:..." si falla.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
+    mut env: JNIEnv,
+    _this: JObject,
+    scopes: JString,
+) -> jstring {
+    let scopes = texto(&mut env, &scopes).unwrap_or_default();
+    let r = session::token(&scopes).unwrap_or_else(|e| format!("ERROR:{e}"));
+    a_jstring(&mut env, &r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeTone(
+    _env: JNIEnv,
+    _this: JObject,
+    activo: jboolean,
+) {
+    TONO.store(activo != 0, Ordering::SeqCst);
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeStart(
     _env: JNIEnv,
     _this: JObject,
 ) -> jboolean {
     PHASE.store(0, Ordering::Relaxed);
-    shared_buffer().clear();
     RUNNING.store(true, Ordering::SeqCst);
     JNI_TRUE
 }
 
-/// Rellena `buf` y devuelve cuantas muestras escribio (0 si esta parado).
+/// Rellena `buf` y devuelve cuantas muestras escribio. Devuelve -1 si el motor
+/// esta parado y 0 si no hay audio (espera hasta 50 ms antes de volver).
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeRead(
     env: JNIEnv,
@@ -60,14 +158,38 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeRead(
     buf: JShortArray,
     len: jint,
 ) -> jint {
-    if !RUNNING.load(Ordering::SeqCst) || len <= 0 {
+    if !RUNNING.load(Ordering::SeqCst) {
+        return -1;
+    }
+    if len <= 0 {
         return 0;
     }
     let mut tmp = vec![0i16; len as usize];
-    tone(&mut tmp);
-    match env.set_short_array_region(&buf, 0, &tmp) {
-        Ok(()) => len,
+    let n = if TONO.load(Ordering::SeqCst) {
+        tone(&mut tmp);
+        tmp.len()
+    } else {
+        shared_buffer().pop_wait(&mut tmp, Duration::from_millis(50))
+    };
+    if n == 0 {
+        return 0;
+    }
+    match env.set_short_array_region(&buf, 0, &tmp[..n]) {
+        Ok(()) => n as jint,
         Err(_) => 0,
+    }
+}
+
+/// Indica si hay algo que sonar (librespot reproduciendo, datos en cola o tono).
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeSonando(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jboolean {
+    if TONO.load(Ordering::SeqCst) || shared_buffer().sonando() || !shared_buffer().is_empty() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
     }
 }
 
@@ -77,31 +199,28 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeStop(
     _this: JObject,
 ) {
     RUNNING.store(false, Ordering::SeqCst);
+    TONO.store(false, Ordering::SeqCst);
     shared_buffer().clear();
 }
 
-/// Libera el motor. Es idempotente y no deja hilos vivos.
+/// Libera el motor. Es idempotente y cierra la sesion.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeRelease(
     _env: JNIEnv,
     _this: JObject,
 ) -> jboolean {
     RUNNING.store(false, Ordering::SeqCst);
+    TONO.store(false, Ordering::SeqCst);
+    session::desconectar();
     shared_buffer().clear();
-    if RUNNING.load(Ordering::SeqCst) {
-        JNI_FALSE
-    } else {
-        JNI_TRUE
-    }
+    JNI_TRUE
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeVersion(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
     let text = format!("neofy-engine/librespot-{}", librespot_core::version::SEMVER);
-    env.new_string(text)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    a_jstring(&mut env, &text)
 }
