@@ -395,12 +395,9 @@ check:android:
   variables:
     GIT_CLEAN_FLAGS: '-ffdx -e .ci-tools/'
   script:
-    - cd apps/neofy_android
-    - flutter pub get
-    - flutter analyze
-    - flutter test
-    - flutter build apk --release --split-per-abi
-    - ../../tool/android/auditar_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+    - tool/android/build_engine.sh
+    - tool/android/build_apk.sh
+    - tool/android/auditar_apk.sh apps/neofy_android/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
   artifacts:
     when: always
     expire_in: 14 days

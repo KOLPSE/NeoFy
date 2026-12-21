@@ -21,8 +21,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // Solo ARM64 en el piloto (plan, A1).
-        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     buildTypes {

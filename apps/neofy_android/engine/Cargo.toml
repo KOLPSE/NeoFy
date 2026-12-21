@@ -1,0 +1,24 @@
+[package]
+name = "neofy_engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+# `librespot-src` es un enlace simbolico que crea tool/android/build_engine.sh
+# hacia la revision fijada de librespot (tool/prepare_librespot.dart).
+# Sin rodio/cpal ni TLS del sistema: la salida de audio es AudioTrack.
+librespot-core = { path = "librespot-src/core", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-playback = { path = "librespot-src/playback", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
