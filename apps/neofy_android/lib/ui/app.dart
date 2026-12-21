@@ -14,6 +14,8 @@ import '../core/paginador.dart';
 import '../core/updater.dart';
 import '../core/version.dart';
 import '../core/web_api.dart';
+import 'biblioteca.dart';
+import 'buscar.dart';
 import 'home.dart';
 import 'login.dart';
 import 'tema.dart';
@@ -110,6 +112,8 @@ class Servicios {
   /// Al cerrar sesion no queda nada de la cuenta anterior en memoria.
   void olvidarCuenta() {
     api.olvidarToken();
+    olvidarBiblioteca();
+    olvidarBuscar();
     inicio.limpiar();
     gustos.limpiar();
     otroDispositivo.value = null;

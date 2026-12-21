@@ -15,6 +15,11 @@ import 'widgets.dart';
 int _filtro = 0;
 final Set<String> _abiertas = {};
 
+void olvidarBiblioteca() {
+  _filtro = 0;
+  _abiertas.clear();
+}
+
 /// Biblioteca como la barra lateral de escritorio: «Me gusta», las carpetas
 /// locales, que se despliegan en su sitio, y debajo las playlists.
 class PestanaBiblioteca extends StatefulWidget {

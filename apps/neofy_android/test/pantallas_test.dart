@@ -216,6 +216,7 @@ Future<Servicios> _montar(WidgetTester t, {Size tam = const Size(393, 852), doub
   late Servicios s;
   await t.runAsync(() async {
     s = await _servicios(Directory.systemTemp.createTempSync('neofy').path);
+    s.olvidarCuenta(); // cada prueba empieza como una cuenta nueva
     await s.ajustes.fijarIdioma('es');
   });
   if (conectar) _conectar(s);

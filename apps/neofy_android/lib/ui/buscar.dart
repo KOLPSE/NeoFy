@@ -15,6 +15,12 @@ String _texto = '';
 int _filtro = 0;
 Map<String, List<Item>> _resultados = {};
 
+void olvidarBuscar() {
+  _texto = '';
+  _filtro = 0;
+  _resultados = {};
+}
+
 class PestanaBuscar extends StatefulWidget {
   const PestanaBuscar({super.key});
 
