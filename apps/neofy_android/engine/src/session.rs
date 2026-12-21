@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 
 const LIMITE_CACHE_AUDIO: u64 = 256 * 1024 * 1024;
+/// Mismo cliente OAuth que `SpotifyAuth.clientId` en Dart.
+const CLIENTE_KEYMASTER: &str = "65b708073fc0480ea92a077233ca87bd";
 
 pub struct Motor {
     rt: Runtime,
@@ -131,7 +133,15 @@ async fn ejecutar(
             .ok_or_else(|| Error::unauthenticated("no hay credenciales guardadas"))?,
     };
 
-    let sesion_cfg = SessionConfig { device_id: id_dispositivo(&nombre), ..SessionConfig::default() };
+    // El token de la autorizacion se pide con el cliente Keymaster (el de Desktop,
+    // con retorno en 127.0.0.1). En Android librespot usaria por defecto el cliente
+    // "Android" y Spotify rechazaria el token con "invalid credentials": la sesion
+    // debe usar el mismo cliente que el token.
+    let sesion_cfg = SessionConfig {
+        client_id: CLIENTE_KEYMASTER.to_string(),
+        device_id: id_dispositivo(&nombre),
+        ..SessionConfig::default()
+    };
     let sesion = Session::new(sesion_cfg, Some(cache));
     let mezclador: Arc<dyn Mixer> = Arc::new(SoftMixer::open(MixerConfig::default())?);
     let jugador = Player::new(
