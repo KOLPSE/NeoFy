@@ -79,7 +79,14 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   int _reintentosCuracion = 0;
   int _fallosResolucionConsecutivos = 0;
-  bool _crossfadeDisparado = false;
+  // La preparación pertenece a una única pista de la cola y generación.
+  String? _preparandoId;
+  ({MatchEntry match, ResolvedAudioStream stream})? _preparada;
+
+  int get _crossfadeMs => _config.modoTransicion == ModoTransicion.desactivado
+      ? 0
+      : min(_config.crossfadeSegundos * 1000, _durationMs ~/ 2);
+
   String? _prefetchedTrackId;
 
   @override
@@ -485,6 +492,10 @@ class LocalFallbackBackend implements PlaybackBackend {
     // AutoMix es de librespot: en el respaldo degrada a Crossfade.
     final enabled = modo != ModoTransicion.desactivado;
     final durMs = enabled ? crossfadeSegundos * 1000 : 0;
+    if (!enabled) {
+      _preparandoId = null;
+      _preparada = null;
+    }
     await _sidecar.setCrossfade(enabled, durMs);
   }
 
@@ -745,7 +756,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   Future<void> _reproducirPistaActual({
     required int startMs,
     required int gen,
-    bool esCrossfade = false,
+    int crossfadeMs = 0,
     bool esSaltoAutomatico = false,
     Future<({MatchEntry match, ResolvedAudioStream stream})?>? preResuelta,
     String? preResueltaTrackId,
@@ -762,7 +773,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     if (track == null) return;
 
     _reintentosCuracion = 0;
-    _crossfadeDisparado = false;
+    _preparandoId = null;
+    _preparada = null;
     _prefetchedTrackId = null;
     _activeVideoId = null;
     _activeClientName = null;
@@ -772,7 +784,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     _duracionSpotifyMs = track.durationMs;
     _diferenciaDuracionMs = 0;
     _durationMs = track.durationMs;
-    if (!esCrossfade) {
+    if (crossfadeMs == 0) {
       _isPlaying = false;
     }
     _emitirEstado();
@@ -834,10 +846,8 @@ class LocalFallbackBackend implements PlaybackBackend {
       crossfadeSegundos: _config.crossfadeSegundos,
     );
 
-    final crossfadeMs = _config.modoTransicion == ModoTransicion.crossfade
-        ? _config.crossfadeSegundos * 1000
-        : 0;
-    final iniciado = esCrossfade && crossfadeMs >= 1000
+    if (gen != _playGeneration) return;
+    final iniciado = crossfadeMs > 0
         ? await _sidecar.crossfade(
             url: preparada.stream.url,
             trackId: track.id,
@@ -894,6 +904,57 @@ class LocalFallbackBackend implements PlaybackBackend {
     }());
   }
 
+  Future<void> _prepararMezcla(Track siguiente, int gen) async {
+    _preparandoId = siguiente.id;
+    _preparada = null;
+    bool vigente() =>
+        gen == _playGeneration &&
+        _preparandoId == siguiente.id &&
+        _peekSiguiente()?.uri == siguiente.uri &&
+        _crossfadeMs > 0;
+    try {
+      final audio = await _resolverPistaYStream(siguiente);
+      if (audio == null || !vigente()) return;
+      final lista = await _sidecar.prepareCrossfade(
+        trackId: siguiente.id,
+        url: audio.stream.url,
+        userAgent: audio.stream.userAgent,
+        mimeType: audio.stream.mimeType,
+      );
+      if (!lista || !vigente()) return;
+      _preparada = audio;
+      _intentarMezcla();
+    } catch (_) {
+      // Si falla la precarga, la pista sigue hasta el final y next reintenta.
+    }
+  }
+
+  void _intentarMezcla() {
+    final fade = _crossfadeMs;
+    final restante = _durationMs - _positionMs;
+    final siguiente = _peekSiguiente();
+    if (!_isPlaying || _repeat == 'track' || siguiente == null ||
+        fade < 200 || restante < 200 || restante > 25000) {
+      return;
+    }
+    if (_preparandoId != siguiente.id) {
+      unawaited(_prepararMezcla(siguiente, _playGeneration));
+      return;
+    }
+    final audio = _preparada;
+    if (restante > fade || audio == null || audio.stream.isExpired) return;
+    if (!_avanzarPunteroSiguiente()) return;
+    unawaited(
+      _reproducirPistaActual(
+        startMs: 0,
+        gen: ++_playGeneration,
+        crossfadeMs: restante,
+        preResuelta: Future.value(audio),
+        preResueltaTrackId: siguiente.id,
+      ),
+    );
+  }
+
   void _onSidecarEvent(AudioSidecarEvent ev) {
     final track = _currentTrack;
     switch (ev) {
@@ -926,32 +987,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         }
         _emitirEstado();
 
-        // Precarga con 25s de margen y crossfade automatico cuando toque.
-        if (_isPlaying && _durationMs > 0) {
-          final restante = _durationMs - _positionMs;
-          if (restante <= 25000) _precargarSiguienteSiExiste();
-
-          final fadeMs = _config.modoTransicion == ModoTransicion.crossfade
-              ? _config.crossfadeSegundos * 1000
-              : 0;
-          if (fadeMs >= 1000 &&
-              !_crossfadeDisparado &&
-              _repeat != 'track' &&
-              _durationMs > fadeMs + 2500 &&
-              restante <= fadeMs &&
-              _peekSiguiente() != null) {
-            _crossfadeDisparado = true;
-            if (_avanzarPunteroSiguiente()) {
-              unawaited(
-                _reproducirPistaActual(
-                  startMs: 0,
-                  gen: ++_playGeneration,
-                  esCrossfade: true,
-                ),
-              );
-            }
-          }
-        }
+        if (!ev.crossfadeActive) _intentarMezcla();
       case AudioEndedEvent():
         if (track != null && ev.trackId.isNotEmpty && ev.trackId != track.id) {
           return;

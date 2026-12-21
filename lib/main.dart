@@ -342,19 +342,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         ),
       );
     };
-    _librespot.onClaveAudioRechazada = (_) {
-      unawaited(
-        _player.activarModoFallback(
-          motivo:
-              'Spotify bloqueó la clave de audio directo · Reproduciendo con el motor alternativo',
-          autoPlay: true,
-        ),
-      );
-    };
     _librespot.onFalloDeAudio = (linea) =>
         unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
     _ram.start();
-    _auth.webCatalogRequired.addListener(_alCambiarWebCatalogRequired);
     unawaited(_updater.buscar());
     _aplicarTechoDeMemoria(_settings.performanceMode);
     unawaited(_setupTray());
@@ -364,7 +354,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   @override
   void dispose() {
     _onMostrarOtraInstancia = null;
-    _auth.webCatalogRequired.removeListener(_alCambiarWebCatalogRequired);
     _podaAlEsconder?.cancel();
     _podaAlEsconderTardia?.cancel();
     _reinicioAplazado?.cancel();
@@ -456,17 +445,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _fallbackBackend.precalentar();
   }
 
-  void _alCambiarWebCatalogRequired() {
-    if (!mounted || !_sessionStarted) return;
-    if (_auth.webCatalogRequired.value &&
-        _player.isPremium &&
-        !_player.premiumChecked) {
-      unawaited(_sidecar.stop());
-      unawaited(_librespot.stop());
-      unawaited(_player.activarModoFallback(autoPlay: false));
-    }
-  }
-
   Future<void> _entrarEnFreeLimpio(UltimaReproduccion? ultima) async {
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
@@ -475,17 +453,13 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   }
 
   Future<void> _iniciarReproduccionSpotify(int generacion) async {
-    var meDio403 = false;
     try {
-      final perfil = await _api.me();
+      final perfil = await _api.perfilReproduccion();
       if (!mounted || generacion != _generacionSesion) return;
-      final perfilEfectivo = _auth.isWebSession && perfil['product'] == null
-          ? {...perfil, 'product': 'free'}
-          : perfil;
-      _player.aplicarPerfilSpotify(perfilEfectivo);
-    } on ApiException catch (e) {
-      meDio403 = e.isForbidden;
-    } catch (_) {}
+      _player.aplicarPerfilSpotify(perfil);
+    } catch (_) {
+      // Un fallo de perfil no determina la suscripción del usuario.
+    }
 
     if (!mounted || generacion != _generacionSesion) {
       return;
@@ -494,31 +468,22 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     final ultima = await _memoria.cargar();
     if (!mounted || generacion != _generacionSesion) return;
 
-    final webSinPremiumConfirmado =
-        !_player.premiumChecked &&
-        (_auth.webCatalogRequired.value || _auth.hasWebCatalog);
-    if (_auth.isWebSession ||
-        !_player.isPremium ||
-        meDio403 ||
-        webSinPremiumConfirmado) {
+    if (_auth.isWebSession || !_player.isPremium) {
       await _entrarEnFreeLimpio(ultima);
       return;
     }
 
-    // Spotify Dev Mode 2026 omite `product` en GET /v1/me: verificar si Connect
-    // o el catálogo rechazan con 403 antes de lanzar `librespot` en cuentas Free.
+    // Si falta product, solo una respuesta explícita de Connect confirma
+    // que la cuenta no admite reproducción directa.
     if (!_player.premiumChecked) {
-      var connectProhibido = false;
+      var requierePremium = false;
       try {
         await _api.playbackState();
       } on ApiException catch (e) {
-        connectProhibido = e.isForbidden;
+        requierePremium = e.isPremiumRequired;
       } catch (_) {}
       if (!mounted || generacion != _generacionSesion) return;
-      if (connectProhibido ||
-          !_player.isPremium ||
-          _auth.webCatalogRequired.value ||
-          _auth.hasWebCatalog) {
+      if (requierePremium || !_player.isPremium) {
         await _entrarEnFreeLimpio(ultima);
         return;
       }
@@ -702,11 +667,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   Future<void> _conectarCatalogoWeb() async {
     try {
       await _auth.vincularSesionWebCatalogo();
-      if (_player.isPremium && !_player.premiumChecked) {
-        unawaited(_sidecar.stop());
-        unawaited(_librespot.stop());
-        await _player.activarModoFallback(autoPlay: false);
-      }
       _api.limpiarCacheHomeWeb();
       if (widget.temas.preset == PresetDeInterfaz.reducido) {
         unawaited(_home.cargarRecientes(forzar: true));

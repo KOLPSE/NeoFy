@@ -78,6 +78,12 @@ abstract interface class AudioSidecarClient {
     String? userAgent,
     String? mimeType,
   });
+  Future<bool> prepareCrossfade({
+    required String url,
+    required String trackId,
+    String? userAgent,
+    String? mimeType,
+  });
   Future<bool> crossfade({
     required String url,
     required String trackId,
@@ -116,6 +122,8 @@ class AudioFallbackSidecar implements AudioSidecarClient {
   String? _lastError;
   Future<bool>? _starting;
   Completer<void>? _readyCompleter;
+  int _requestId = 0;
+  Completer<bool>? _preparacion;
   bool _deteniendo = false;
   bool _disposed = false;
 
@@ -320,6 +328,10 @@ class AudioFallbackSidecar implements AudioSidecarClient {
           final rc = _readyCompleter;
           if (rc != null && !rc.isCompleted) rc.complete();
           _emitEvent(const AudioReadyEvent());
+        case 'prepared':
+          if (m['request_id'] == _requestId) {
+            _terminarPreparacion(m['success'] == true);
+          }
         case 'state':
           _emitEvent(
             AudioStateEvent(
@@ -376,6 +388,35 @@ class AudioFallbackSidecar implements AudioSidecarClient {
     return true;
   }
 
+  void _terminarPreparacion(bool ok) {
+    _preparacion?.complete(ok);
+    _preparacion = null;
+  }
+
+  @override
+  Future<bool> prepareCrossfade({
+    required String url,
+    required String trackId,
+    String? userAgent,
+    String? mimeType,
+  }) async {
+    _terminarPreparacion(false);
+    if (!isRunning) return false;
+    final pendiente = _preparacion = Completer<bool>();
+    _enviar({
+      'cmd': 'prepare_crossfade',
+      'request_id': ++_requestId,
+      'url': url,
+      'track_id': trackId,
+      'user_agent': userAgent,
+      'mime_type': mimeType,
+    });
+    return pendiente.future.timeout(
+      const Duration(seconds: 20),
+      onTimeout: () => false,
+    );
+  }
+
   @override
   Future<bool> crossfade({
     required String url,
@@ -428,6 +469,7 @@ class AudioFallbackSidecar implements AudioSidecarClient {
 
   @override
   Future<void> stop() async {
+    _terminarPreparacion(false);
     _deteniendo = true;
     final proc = _proc;
     if (proc == null) {

@@ -169,6 +169,21 @@ class _FakeSidecarClient implements AudioSidecarClient {
   }
 
   @override
+  Future<bool> prepareCrossfade({
+    required String url,
+    required String trackId,
+    String? userAgent,
+    String? mimeType,
+  }) async {
+    comandos.add('preparar:$trackId');
+    final pendiente = preparacion;
+    if (pendiente != null) return pendiente.future;
+    return true;
+  }
+
+  Completer<bool>? preparacion;
+
+  @override
   Future<bool> crossfade({
     required String url,
     required String trackId,
@@ -859,6 +874,23 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(sidecar.ultimaUrl, 'https://cdn.example/yt_1-v2.m4a');
 
+      // Free presenta AutoMix guardado como Crossfade. No debe consumir la
+      // cola mientras el motor sigue esperando el primer bloque de audio.
+      config.modoTransicion = ModoTransicion.automix;
+      sidecar.preparacion = Completer<bool>();
+      sidecar.emit(
+        const AudioStateEvent(
+          status: 'playing',
+          trackId: 'sp_1',
+          positionMs: 160000,
+          durationMs: 180000,
+          crossfadeActive: false,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sidecar.comandos, contains('preparar:sp_2'));
+      expect(sidecar.ultimoTrackId, 'sp_1');
+
       // Simular llegada a la ventana de crossfade (restan 2500 ms < 3000 ms).
       sidecar.emit(
         const AudioStateEvent(
@@ -870,8 +902,12 @@ void main() {
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sidecar.ultimoTrackId, 'sp_1');
+      expect(player.colaFallback.map((t) => t.id), ['sp_2']);
+      sidecar.preparacion!.complete(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(sidecar.ultimoTrackId, 'sp_2');
-      expect(sidecar.ultimoCrossfadeMs, 3000);
+      expect(sidecar.ultimoCrossfadeMs, 2500);
       // En crossfade no debe parpadear a isPlaying=false y debe aceptar eventos del entrante.
       expect(player.state.isPlaying, isTrue);
       sidecar.emit(
@@ -885,6 +921,43 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(player.progressMs.value, greaterThanOrEqualTo(1200));
+
+      // Crossfade normal: una precarga fallida no consume la cola.
+      config.modoTransicion = ModoTransicion.crossfade;
+      sidecar.preparacion = Completer<bool>()..complete(false);
+      await backend.addToQueue(t1.uri, pista: t1);
+      const finalPista = AudioStateEvent(
+        status: 'playing',
+        trackId: 'sp_2',
+        positionMs: 202000,
+        durationMs: 205000,
+        crossfadeActive: false,
+      );
+      sidecar.emit(finalPista);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sidecar.comandos, contains('preparar:sp_1'));
+      expect(sidecar.ultimoTrackId, 'sp_2');
+      expect(player.colaFallback.map((t) => t.id), ['sp_1']);
+      sidecar.emit(const AudioEndedEvent('sp_2'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sidecar.ultimoTrackId, 'sp_1');
+      expect(sidecar.comandos.where((c) => c.startsWith('crossfade:')), hasLength(1));
+
+      // Con el audio listo se mezcla solo una vez, aunque se repita el estado.
+      sidecar.preparacion = null;
+      await backend.addToQueue(t2.uri, pista: t2);
+      const finalPrimera = AudioStateEvent(
+        status: 'playing',
+        trackId: 'sp_1',
+        positionMs: 177000,
+        durationMs: 180000,
+        crossfadeActive: false,
+      );
+      sidecar.emit(finalPrimera);
+      sidecar.emit(finalPrimera);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sidecar.ultimoCrossfadeMs, 3000);
+      expect(sidecar.comandos.where((c) => c.startsWith('crossfade:')), hasLength(2));
     });
 
     group('posición y duración que ven las letras', () {

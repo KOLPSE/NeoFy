@@ -102,7 +102,6 @@ class LibrespotManager extends ChangeNotifier {
 
   void Function(String linea)? onFalloDeAudio;
   void Function(String linea)? onCuentaSinPremium;
-  void Function(String linea)? onClaveAudioRechazada;
 
   static bool esErrorSinPremium(String linea) {
     final lower = linea.toLowerCase();
@@ -284,8 +283,10 @@ class LibrespotManager extends ChangeNotifier {
     logTail.add(line);
     if (logTail.length > 200) logTail.removeAt(0);
 
+    // Una clave puede ser de la pista que se está precargando. Conservar
+    // el diagnóstico sin detener el audio actual ni cambiar de cuenta.
+    if (esClaveAudioRechazada(line)) return;
     if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
-    if (esClaveAudioRechazada(line)) onClaveAudioRechazada?.call(line);
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
 
     final match = _reOAuthUrl.firstMatch(line);

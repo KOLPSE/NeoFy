@@ -818,13 +818,11 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }
     } on ApiException catch (e) {
-      if ((e.isPremiumRequired || (!premiumChecked && e.isForbidden)) &&
-          _fallbackBackend != null) {
+      if (e.isPremiumRequired && _fallbackBackend != null) {
         unawaited(
           activarModoFallback(
-            motivo: e.isPremiumRequired || state.track != null
-                ? 'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free'
-                : null,
+            motivo:
+                'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
             autoPlay: state.isPlaying,
           ),
         );

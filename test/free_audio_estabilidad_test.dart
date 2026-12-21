@@ -49,6 +49,14 @@ class _SidecarSpy implements AudioSidecarClient {
       true;
 
   @override
+  Future<bool> prepareCrossfade({
+    required String url,
+    required String trackId,
+    String? userAgent,
+    String? mimeType,
+  }) async => true;
+
+  @override
   Future<bool> crossfade({
     required String url,
     required String trackId,
@@ -343,6 +351,10 @@ void main() {
       isFalse,
     );
 
+    const rechazo = '[ERROR librespot_core::audio_key] error audio key 0 1';
+    expect(LibrespotManager.esErrorSinPremium(rechazo), isFalse);
+    expect(esFalloDeAudio(rechazo), isFalse);
+
     final consejos = recomendacionesAudio(
       const DatosDiagnosticoAudio(
         sistema: 'windows 10',
@@ -483,7 +495,7 @@ void main() {
     expect(backend.upNextTracks.length, 199);
   });
 
-  test('activarModoFallback ante rechazo de clave conserva pista pedida y evita doble disparo', () async {
+  test('activarModoFallback tras caducar Premium conserva la pista y evita doble disparo', () async {
     final tmp = Directory.systemTemp.createTempSync('neofy_key_fb_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     final config = AppConfig();
@@ -617,10 +629,10 @@ void main() {
       pista: pistaClick,
     );
 
-    // Llegan dos líneas seguidas de librespot (error audio key 0 1 + WARN) antes de cualquier poll.
+    // Dos avisos de cuenta Free antes del primer sondeo.
     await Future.wait([
-      player.activarModoFallback(motivo: 'Bloqueo clave', autoPlay: true),
-      player.activarModoFallback(motivo: 'Bloqueo clave', autoPlay: true),
+      player.activarModoFallback(motivo: 'Premium requerido', autoPlay: true),
+      player.activarModoFallback(motivo: 'Premium requerido', autoPlay: true),
     ]);
     await Future<void>.delayed(const Duration(milliseconds: 50));
 

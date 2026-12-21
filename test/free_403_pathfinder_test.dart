@@ -717,6 +717,40 @@ void main() {
       return auth;
     }
 
+    test('El perfil de reproducción usa el token PKCE aunque haya catálogo web',
+        () async {
+      final mock = MockClient((req) async {
+        if (req.url.host == 'accounts.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'access_token': 'pkce',
+              'expires_in': 3600,
+              'scope': kScopes.join(' '),
+            }),
+            200,
+          );
+        }
+        expect(req.url.path, '/v1/me');
+        expect(req.headers['Authorization'], 'Bearer pkce');
+        return http.Response('{"error":{"message":"Forbidden"}}', 403);
+      });
+      final auth = await crearPkceAuth(mock);
+      await auth.vincularSesionWebCatalogo(
+        capturarWeb: () async => SpotifyWebSession(
+          accessToken: 'catalogo',
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          clientId: SpotifyWebMetadata.defaultClientId,
+          clientToken: 'ct_catalogo',
+          spDc: 'sp_dc_catalogo',
+        ),
+      );
+      expect(auth.hasWebCatalog, isTrue);
+      final api = SpotifyApi(auth, cliente: mock);
+      await expectLater(api.perfilReproduccion(), throwsA(isA<ApiException>()));
+      expect(auth.isWebSession, isFalse);
+      expect(await auth.accessToken(), 'pkce');
+    });
+
     test('marca webCatalogRequired ante 403 con /v1/me 200 y al vincular web carga todo sin romper PKCE',
         () async {
       final mock = MockClient((req) async {
@@ -1739,72 +1773,73 @@ void main() {
       expect(webview.cerrada, isTrue);
     });
 
-    test(
-        'ApiException y PlayerController manejan 403 Dev Mode / Active premium subscription required en Free',
-        () async {
-      final eDev = ApiException(
-        403,
-        'Active premium subscription required for the owner of the app',
-      );
-      expect(eDev.isPremiumRequired, isTrue);
+    for (final (mensaje, requiereFree) in [
+      ('Active premium subscription required for the owner of the app', false),
+      ('Forbidden', false),
+      ('Player command failed: Premium required', true),
+    ]) {
+      test('Connect sin product y con 403: $mensaje', () async {
+        expect(ApiException(403, mensaje).isPremiumRequired, requiereFree);
 
-      final tmpDir = await Directory.systemTemp.createTemp('neofy_free_poll_');
-      addTearDown(() => _borrarDirTempSinFallo(tmpDir));
-      File(p.join(tmpDir.path, 'tokens.json')).writeAsStringSync(
-        jsonEncode({
-          'mode': 'pkce',
-          'refresh_token': 'rt_free',
-          'scope': kScopes.join(' '),
-        }),
-      );
-      final mock = MockClient((req) async {
-        if (req.url.host == 'accounts.spotify.com') {
+        final tmpDir = await Directory.systemTemp.createTemp('neofy_free_poll_');
+        addTearDown(() => _borrarDirTempSinFallo(tmpDir));
+        File(p.join(tmpDir.path, 'tokens.json')).writeAsStringSync(
+          jsonEncode({
+            'mode': 'pkce',
+            'refresh_token': 'rt_free',
+            'scope': kScopes.join(' '),
+          }),
+        );
+        final mock = MockClient((req) async {
+          if (req.url.host == 'accounts.spotify.com') {
+            return http.Response(
+              jsonEncode({
+                'access_token': 'tok_free',
+                'expires_in': 3600,
+                'scope': kScopes.join(' '),
+              }),
+              200,
+            );
+          }
           return http.Response(
             jsonEncode({
-              'access_token': 'tok_free',
-              'expires_in': 3600,
-              'scope': kScopes.join(' '),
+              'error': {
+                'status': 403,
+                'message': mensaje,
+              },
             }),
-            200,
+            403,
           );
-        }
-        return http.Response(
-          jsonEncode({
-            'error': {
-              'status': 403,
-              'message':
-                  'Active premium subscription required for the owner of the app',
-            },
-          }),
-          403,
+        });
+        final auth = SpotifyAuth(
+          _ConfigTest(),
+          cliente: mock,
+          directorio: tmpDir,
+          webMetadata: SpotifyWebMetadata(disableRemoteRefresh: true),
         );
+        await auth.loadStored();
+        final api = SpotifyApi(auth, cliente: mock);
+        var librespotDetenido = 0;
+        final player = PlayerController(api, _ConfigTest());
+        addTearDown(player.dispose);
+        player.conectarFallbackBackend(
+          _DummyFallbackBackend(),
+          onEntrarModoFallback: () => librespotDetenido++,
+        );
+
+        // La petición del catálogo web no debe forzar el modo Free.
+        auth.markWebCatalogRequired(true);
+        player.aplicarPerfilSpotify(const {'id': 'u_free', 'display_name': 'A'});
+        expect(player.premiumChecked, isFalse);
+        player.start();
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+
+        expect(player.isPremium, !requiereFree);
+        expect(player.enModoFallback, requiereFree);
+        expect(librespotDetenido, requiereFree ? 1 : 0);
+        if (!requiereFree) expect(player.lastError, mensaje);
       });
-      final auth = SpotifyAuth(
-        _ConfigTest(),
-        cliente: mock,
-        directorio: tmpDir,
-        webMetadata: SpotifyWebMetadata(disableRemoteRefresh: true),
-      );
-      await auth.loadStored();
-      final api = SpotifyApi(auth, cliente: mock);
-      var librespotDetenido = 0;
-      final player = PlayerController(api, _ConfigTest());
-      addTearDown(player.dispose);
-      player.conectarFallbackBackend(
-        _DummyFallbackBackend(),
-        onEntrarModoFallback: () => librespotDetenido++,
-      );
-
-      // Perfil Dev Mode sin `product`: si /me/player devuelve 403 pasa a fallback y para librespot.
-      player.aplicarPerfilSpotify(const {'id': 'u_free', 'display_name': 'A'});
-      expect(player.premiumChecked, isFalse);
-      player.start();
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-
-      expect(player.isPremium, isFalse);
-      expect(player.enModoFallback, isTrue);
-      expect(librespotDetenido, greaterThanOrEqualTo(1));
-    });
+    }
 
     testWidgets(
         'NowPlayingBar oculta error rojo de librespot en cuentas Free aunque librespot haya fallado antes',

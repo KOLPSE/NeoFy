@@ -49,12 +49,10 @@ List<String> recomendacionesAudio(DatosDiagnosticoAudio d) {
     );
   }
   final texto = d.log.join('\n').toLowerCase();
-  if (texto.contains('error audio key') ||
-      texto.contains('audio key error') ||
-      (texto.contains('no audio key') && texto.contains('file is encrypted'))) {
+  if (d.log.any(LibrespotManager.esClaveAudioRechazada)) {
     consejos.add(
-      'Spotify rechazó la clave de descifrado directo en esta sesión: '
-      'NeoFy cambia automáticamente al motor de audio alternativo.',
+      'Spotify rechazó la clave de descifrado directo de una pista. '
+      'Si no suena, vuelve a intentarlo o reinicia el audio en Ajustes.',
     );
   }
   if (texto.contains('underrun') || texto.contains('audclnt_e')) {

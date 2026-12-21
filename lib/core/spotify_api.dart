@@ -25,6 +25,8 @@ class ApiException implements Exception {
   bool get isPremiumRequired {
     if (!isForbidden) return false;
     final lower = message.toLowerCase();
+    // Las restricciones de la app de desarrollo no indican el plan del oyente.
+    if (lower.contains('owner of the app')) return false;
     final pidePremium = lower.contains('premium') &&
         (lower.contains('required') ||
             lower.contains('necesit') ||
@@ -442,6 +444,13 @@ class SpotifyApi {
       return 'Spotify no está disponible temporalmente (HTTP 503)';
     }
     return 'HTTP ${res.statusCode}';
+  }
+
+  /// El catálogo web vinculado puede pertenecer a otra cuenta. Solo la
+  /// sesión elegida para reproducir determina si hay que usar el modo Free.
+  Future<Map<String, dynamic>> perfilReproduccion() async {
+    if (auth.isWebSession) return {...await me(), 'product': 'free'};
+    return (await _request('GET', '/me')) as Map<String, dynamic>;
   }
 
   Future<Map<String, dynamic>> me() async {

@@ -46,6 +46,13 @@ enum Command {
         #[serde(default)]
         mime_type: Option<String>,
     },
+    PrepareCrossfade {
+        request_id: u64,
+        url: String,
+        track_id: String,
+        user_agent: Option<String>,
+        mime_type: Option<String>,
+    },
     Crossfade {
         url: String,
         track_id: String,
@@ -53,10 +60,6 @@ enum Command {
         start_ms: u64,
         #[serde(default)]
         duration_ms: u32,
-        #[serde(default)]
-        user_agent: Option<String>,
-        #[serde(default)]
-        mime_type: Option<String>,
     },
     Pause,
     Resume,
@@ -82,6 +85,7 @@ enum Command {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum OutEvent {
     Ready,
+    Prepared { request_id: u64, success: bool },
     State {
         status: &'static str,
         track_id: String,
@@ -977,6 +981,25 @@ fn open_http_deck(
     AudioDeck::from_source(track_id, Box::new(source), ext, output_sample_rate, start_ms)
 }
 
+// Abrir la conexión y decodificar el primer bloque fuera del hilo de audio.
+// Al sustituir el receptor se descarta cualquier precarga antigua.
+struct PreparedDeck {
+    track_id: String,
+    url: String,
+    receiver: Receiver<AudioDeck>,
+}
+
+fn overlap_frames(outgoing: &AudioDeck, incoming: &AudioDeck, fade_ms: u32) -> u64 {
+    let mut ms = u64::from(fade_ms);
+    if outgoing.duration_ms > 0 {
+        ms = ms.min(outgoing.duration_ms.saturating_sub(outgoing.position_ms()));
+    }
+    if incoming.duration_ms > 0 {
+        ms = ms.min(incoming.duration_ms / 2);
+    }
+    (ms * u64::from(outgoing.output_sample_rate) / 1000).max(1)
+}
+
 fn ensure_sink(
     sink: &mut Option<Box<dyn AudioSink>>,
     output_rate: &mut u32,
@@ -996,6 +1019,7 @@ fn run_loop(rx: Receiver<Command>) {
     let mut output_rate: u32 = DEFAULT_OUTPUT_SAMPLE_RATE;
     let mut active: Option<AudioDeck> = None;
     let mut crossfade: Option<CrossfadeMix> = None;
+    let mut prepared: Option<PreparedDeck> = None;
     let mut paused = false;
     let mut volume_pct: u8 = 100;
     let mut muted = false;
@@ -1025,6 +1049,7 @@ fn run_loop(rx: Receiver<Command>) {
             match cmd {
                 Command::Quit => return,
                 Command::Stop => {
+                    prepared = None;
                     active = None;
                     crossfade = None;
                     paused = false;
@@ -1093,6 +1118,9 @@ fn run_loop(rx: Receiver<Command>) {
                     duration_ms,
                 } => {
                     default_crossfade_ms = if enabled { duration_ms } else { 0 };
+                    if !enabled {
+                        prepared = None;
+                    }
                 }
                 Command::Seek { position_ms } => {
                     if let Some(mut cf) = crossfade.take() {
@@ -1138,6 +1166,27 @@ fn run_loop(rx: Receiver<Command>) {
                         }
                     }
                 }
+                Command::PrepareCrossfade {
+                    request_id, url, track_id, user_agent, mime_type,
+                } => {
+                    let (tx, receiver) = mpsc::channel();
+                    prepared = Some(PreparedDeck {
+                        track_id: track_id.clone(),
+                        url: url.clone(),
+                        receiver,
+                    });
+                    thread::spawn(move || {
+                        let deck = open_http_deck(
+                            track_id, url, 0, user_agent, mime_type, output_rate,
+                        );
+                        let success = deck.is_ok_and(|mut deck| {
+                            deck.decode_until(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS).is_ok()
+                                && !deck.pending_pcm.is_empty()
+                                && tx.send(deck).is_ok()
+                        });
+                        emit_event(&OutEvent::Prepared { request_id, success });
+                    });
+                }
                 Command::Play {
                     url,
                     track_id,
@@ -1145,6 +1194,7 @@ fn run_loop(rx: Receiver<Command>) {
                     user_agent,
                     mime_type,
                 } => {
+                    prepared = None;
                     crossfade = None;
                     paused = false;
                     emit_event(&OutEvent::State {
@@ -1201,8 +1251,6 @@ fn run_loop(rx: Receiver<Command>) {
                     track_id,
                     start_ms,
                     duration_ms,
-                    user_agent,
-                    mime_type,
                 } => {
                     let fade_ms = if duration_ms > 0 {
                         duration_ms
@@ -1217,73 +1265,40 @@ fn run_loop(rx: Receiver<Command>) {
                         });
                         continue;
                     }
-                    if active.is_none() || fade_ms < 200 {
-                        crossfade = None;
-                        paused = false;
-                        match open_http_deck(
-                            track_id.clone(),
-                            url,
-                            start_ms,
-                            user_agent,
-                            mime_type,
-                            output_rate,
-                        ) {
-                            Ok(deck) => {
-                                let dur = deck.duration_ms;
-                                let pos = deck.position_ms();
-                                active = Some(deck);
-                                emit_event(&OutEvent::State {
-                                    status: "playing",
-                                    track_id,
-                                    position_ms: pos,
-                                    duration_ms: dur,
-                                    crossfade_active: false,
-                    output_latency_ms: 0,
-                                });
-                            }
-                            Err(err) => emit_event(&OutEvent::Error {
-                                track_id,
-                                code: err.code(),
-                                message: err.message(),
-                            }),
-                        }
-                        continue;
-                    }
-                    match open_http_deck(
-                        track_id.clone(),
-                        url,
-                        start_ms,
-                        user_agent,
-                        mime_type,
-                        output_rate,
-                    ) {
-                        Ok(incoming) => {
-                            let total_frames =
-                                ((fade_ms as u64) * output_rate as u64 / 1000).max(1);
-                            paused = false;
-                            let pos = incoming.position_ms();
-                            let dur = incoming.duration_ms;
-                            crossfade = Some(CrossfadeMix {
-                                incoming,
-                                total_frames,
-                                elapsed_frames: 0,
-                            });
-                            emit_event(&OutEvent::State {
-                                status: "playing",
-                                track_id,
-                                position_ms: pos,
-                                duration_ms: dur,
-                                crossfade_active: true,
-                    output_latency_ms: 0,
-                            });
-                            last_emit = Instant::now();
-                        }
-                        Err(err) => emit_event(&OutEvent::Error {
+                    let cached = prepared.take()
+                        .filter(|p| p.track_id == track_id && p.url == url && start_ms == 0)
+                        .and_then(|p| p.receiver.try_recv().ok());
+                    // Solo una pista ya preparada puede iniciar una mezcla.
+                    let Some(incoming) = cached else {
+                        emit_event(&OutEvent::Error {
                             track_id,
-                            code: err.code(),
-                            message: err.message(),
-                        }),
+                            code: "io_error".to_string(),
+                            message: "Precarga de audio no disponible".to_string(),
+                        });
+                        continue;
+                    };
+                    let pos = incoming.position_ms();
+                    let dur = incoming.duration_ms;
+                    if let Some(deck) = active.as_ref().filter(|_| fade_ms > 0) {
+                        let total_frames = overlap_frames(deck, &incoming, fade_ms);
+                        crossfade = Some(CrossfadeMix {
+                            incoming,
+                            total_frames,
+                            elapsed_frames: 0,
+                        });
+                    } else {
+                        crossfade = None;
+                        active = Some(incoming);
                     }
+                    emit_event(&OutEvent::State {
+                        status: if paused { "paused" } else { "playing" },
+                        track_id,
+                        position_ms: pos,
+                        duration_ms: dur,
+                        crossfade_active: crossfade.is_some(),
+                        output_latency_ms: 0,
+                    });
+                    last_emit = Instant::now();
                 }
             }
         }
@@ -1512,6 +1527,23 @@ mod tests {
             out.extend_from_slice(&sample.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn crossfade_fits_remaining_audio_and_prebuffer_preserves_intro() {
+        let open = |ms| AudioDeck::from_source(
+            "track".to_string(),
+            Box::new(MemorySource::new(build_wav_mono_pcm(44_100, ms))),
+            Some("wav"), 48_000, 0,
+        ).unwrap();
+        let mut a = open(4000);
+        let mut b = open(6000);
+        b.decode_until(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS).unwrap();
+        assert_eq!(b.position_ms(), 0);
+        assert!(b.pending_pcm.len() >= FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS);
+        assert_eq!(overlap_frames(&a, &b, 5000), 3 * 48_000);
+        a.read_frames(3 * 48_000, &mut Vec::new()).unwrap();
+        assert_eq!(overlap_frames(&a, &b, 5000), 48_000);
     }
 
     #[test]
