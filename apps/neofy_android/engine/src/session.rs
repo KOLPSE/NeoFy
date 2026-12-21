@@ -134,9 +134,9 @@ async fn ejecutar(
     };
 
     // El token de la autorizacion se pide con el cliente Keymaster (el de Desktop,
-    // con retorno en 127.0.0.1). En Android librespot usaria por defecto el cliente
-    // "Android" y Spotify rechazaria el token con "invalid credentials": la sesion
-    // debe usar el mismo cliente que el token.
+    // con retorno en 127.0.0.1). La sesion, el client-token y el user-agent deben
+    // declarar ese mismo cliente o login5 responde "invalid credentials": lo primero
+    // se fija aqui y lo demas en tool/librespot/android-keymaster.patch.
     let sesion_cfg = SessionConfig {
         client_id: CLIENTE_KEYMASTER.to_string(),
         device_id: id_dispositivo(&nombre),
@@ -264,11 +264,12 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
     r.map_err(|e| e.to_string())
 }
 
-/// Token de la sesion para la API web, con los permisos pedidos.
-pub fn token(scopes: &str) -> Result<String, String> {
+/// Token de la sesion para la API web. Sale de login5 (lo guarda y renueva
+/// librespot); `hm://keymaster/token` responde 403 desde agosto de 2025.
+pub fn token() -> Result<String, String> {
     let m = motor().ok_or("motor sin iniciar")?;
     let sesion = m.sesion.lock().unwrap().clone().ok_or("sin sesion")?;
-    m.rt.block_on(async { sesion.token_provider().get_token(scopes).await })
+    m.rt.block_on(async { sesion.login5().auth_token().await })
         .map(|t| t.access_token)
         .map_err(|e| e.to_string())
 }

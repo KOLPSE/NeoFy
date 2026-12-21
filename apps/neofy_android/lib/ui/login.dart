@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/auth.dart';
+import '../core/version.dart';
 import 'app.dart';
 
 class Login extends StatefulWidget {
@@ -65,6 +66,12 @@ class _LoginState extends State<Login> {
                 const SizedBox(height: 16),
                 Text(error, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent)),
               ],
+              const SizedBox(height: 24),
+              const Text(
+                '$kVersion · $kCompilacion',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: Colors.white38),
+              ),
             ],
           ),
         ),

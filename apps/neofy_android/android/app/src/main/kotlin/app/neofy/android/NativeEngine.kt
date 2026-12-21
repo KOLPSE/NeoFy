@@ -41,7 +41,7 @@ object NativeEngine {
     external fun nativeConnect(dir: String, token: String?, nombre: String)
     external fun nativeDisconnect()
     external fun nativeCommand(cmd: String, arg: String): String
-    external fun nativeToken(scopes: String): String
+    external fun nativeToken(): String
     external fun nativeTone(activo: Boolean)
     external fun nativeStart(): Boolean
     external fun nativeRead(buf: ShortArray, len: Int): Int

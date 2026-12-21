@@ -1,0 +1,215 @@
+Perfil HTTP de escritorio para sesiones Keymaster en Android.
+Origen: https://github.com/librespot-org/librespot/pull/1766 (MIT), sin CHANGELOG.
+
+diff --git a/core/src/config.rs b/core/src/config.rs
+index 1b81123c3..e62290774 100644
+--- a/core/src/config.rs
++++ b/core/src/config.rs
+@@ -32,6 +32,13 @@ pub struct SessionConfig {
+ }
+ 
+ impl SessionConfig {
++    // Keymaster issues desktop playback grants even when the application runs
++    // on a mobile OS. Keep client-token data and the HTTP user agent consistent
++    // with that grant; native mobile grants keep their native protocol profile.
++    pub(crate) fn http_os(&self) -> &'static str {
++        http_os_for_client(OS, &self.client_id)
++    }
++
+     pub(crate) fn default_for_os(os: &str) -> Self {
+         let device_id = uuid::Uuid::new_v4().as_hyphenated().to_string();
+         let client_id = match os {
+@@ -52,6 +59,44 @@ impl SessionConfig {
+     }
+ }
+ 
++fn http_os_for_client<'a>(os: &'a str, client_id: &str) -> &'a str {
++    match os {
++        "android" | "ios" if client_id == KEYMASTER_CLIENT_ID => "linux",
++        _ => os,
++    }
++}
++
++#[cfg(test)]
++mod http_profile_tests {
++    use super::*;
++
++    #[test]
++    fn keymaster_mobile_grants_use_the_desktop_protocol() {
++        for os in ["android", "ios"] {
++            let profile = http_os_for_client(os, KEYMASTER_CLIENT_ID);
++            assert_eq!(profile, "linux");
++            assert_eq!(
++                SessionConfig::default_for_os(profile).client_id,
++                KEYMASTER_CLIENT_ID
++            );
++            assert_eq!(
++                crate::version::spotify_semantic_version_for_os(profile),
++                crate::version::SPOTIFY_SEMANTIC_VERSION
++            );
++        }
++    }
++
++    #[test]
++    fn native_grants_and_desktop_profiles_are_unchanged() {
++        for os in ["android", "ios", "linux", "macos", "windows", "freebsd"] {
++            let config = SessionConfig::default_for_os(os);
++            assert_eq!(http_os_for_client(os, &config.client_id), os);
++        }
++        assert_eq!(http_os_for_client("android", ANDROID_CLIENT_ID), "android");
++        assert_eq!(http_os_for_client("ios", IOS_CLIENT_ID), "ios");
++    }
++}
++
+ impl Default for SessionConfig {
+     fn default() -> Self {
+         Self::default_for_os(OS)
+diff --git a/core/src/http_client.rs b/core/src/http_client.rs
+index 03af57edc..38727fb66 100644
+--- a/core/src/http_client.rs
++++ b/core/src/http_client.rs
+@@ -30,7 +30,7 @@ use crate::{
+     Error,
+     config::{OS, os_version},
+     date::Date,
+-    version::{FALLBACK_USER_AGENT, VERSION_STRING, spotify_version},
++    version::{FALLBACK_USER_AGENT, VERSION_STRING, spotify_version_for_os},
+ };
+ 
+ // The 30 seconds interval is documented by Spotify, but the calls per interval
+@@ -105,10 +105,14 @@ pub struct HttpClient {
+ 
+ impl HttpClient {
+     pub fn new(proxy_url: Option<&Url>) -> Self {
++        Self::new_for_os(proxy_url, OS)
++    }
++
++    pub(crate) fn new_for_os(proxy_url: Option<&Url>, os: &str) -> Self {
+         let zero_str = String::from("0");
+         let os_version = os_version();
+ 
+-        let (spotify_platform, os_version) = match OS {
++        let (spotify_platform, os_version) = match os {
+             "android" => ("Android", os_version),
+             "ios" => ("iOS", os_version),
+             "macos" => ("OSX", zero_str),
+@@ -118,7 +122,7 @@ impl HttpClient {
+ 
+         let user_agent_str = &format!(
+             "Spotify/{} {}/{} ({})",
+-            spotify_version(),
++            spotify_version_for_os(os),
+             spotify_platform,
+             os_version,
+             VERSION_STRING
+@@ -299,3 +303,26 @@ impl HttpClient {
+         None
+     }
+ }
++
++#[cfg(test)]
++mod profile_tests {
++    use super::*;
++    use crate::version::SPOTIFY_VERSION;
++
++    #[test]
++    fn desktop_protocol_uses_a_desktop_user_agent() {
++        let client = HttpClient::new_for_os(None, "linux");
++        assert_eq!(
++            client.user_agent.to_str().unwrap(),
++            format!("Spotify/{SPOTIFY_VERSION} Linux/0 ({VERSION_STRING})")
++        );
++    }
++
++    #[test]
++    fn default_http_client_keeps_the_native_profile() {
++        assert_eq!(
++            HttpClient::new(None).user_agent,
++            HttpClient::new_for_os(None, OS).user_agent
++        );
++    }
++}
+diff --git a/core/src/session.rs b/core/src/session.rs
+index 333678fd2..f7e667cf4 100644
+--- a/core/src/session.rs
++++ b/core/src/session.rs
+@@ -131,7 +131,7 @@ pub struct Session(Arc<SessionInternal>);
+ 
+ impl Session {
+     pub fn new(config: SessionConfig, cache: Option<Cache>) -> Self {
+-        let http_client = HttpClient::new(config.proxy.as_ref());
++        let http_client = HttpClient::new_for_os(config.proxy.as_ref(), config.http_os());
+ 
+         debug!("new Session");
+ 
+diff --git a/core/src/spclient.rs b/core/src/spclient.rs
+index e9ca99317..01ebd95b6 100644
+--- a/core/src/spclient.rs
++++ b/core/src/spclient.rs
+@@ -24,7 +24,7 @@ use crate::{
+     },
+     token::Token,
+     util,
+-    version::spotify_semantic_version,
++    version::spotify_semantic_version_for_os,
+ };
+ use bytes::Bytes;
+ use data_encoding::HEXUPPER_PERMISSIVE;
+@@ -176,15 +176,16 @@ impl SpClient {
+ 
+         let client_data = request.mut_client_data();
+ 
+-        client_data.client_version = spotify_semantic_version();
++        let os = self.session().config().http_os();
++        client_data.client_version = spotify_semantic_version_for_os(os);
+ 
+         // Current state of affairs: keymaster ID works on all tested platforms, but may be phased out,
+         // so it seems a good idea to mimick the real clients. `self.session().client_id()` returns the
+         // ID of the client that last connected, but requesting a client token with this ID only works
+         // on macOS and Windows. On Android and iOS we can send a platform-specific client ID and are
+         // then presented with a hash cash challenge. On Linux, we have to pass the old keymaster ID.
+-        // We delegate most of this logic to `SessionConfig`.
+-        let os = OS;
++        // SessionConfig also maps mobile Keymaster grants to the desktop Linux
++        // profile, matching the grant's login5 identity and HTTP user agent.
+         let client_id = match os {
+             "macos" | "windows" => self.session().client_id(),
+             os => SessionConfig::default_for_os(os).client_id,
+@@ -198,7 +199,7 @@ impl SpClient {
+             .platform_specific_data
+             .mut_or_insert_default();
+ 
+-        let os_version = os_version();
++        let os_version = if os == OS { os_version() } else { "0".into() };
+         let kernel_version = System::kernel_version().unwrap_or_else(|| String::from("0"));
+ 
+         match os {
+diff --git a/core/src/version.rs b/core/src/version.rs
+index 0e48a47ad..8af4a1136 100644
+--- a/core/src/version.rs
++++ b/core/src/version.rs
+@@ -39,14 +39,22 @@ pub const SPOTIFY_SPIRC_VERSION: &str = "3.2.6";
+ pub const FALLBACK_USER_AGENT: &str = "Spotify/124200290 Linux/0 (librespot)";
+ 
+ pub fn spotify_version() -> String {
+-    match crate::config::OS {
++    spotify_version_for_os(crate::config::OS)
++}
++
++pub(crate) fn spotify_version_for_os(os: &str) -> String {
++    match os {
+         "android" | "ios" => SPOTIFY_MOBILE_VERSION.to_owned(),
+         _ => SPOTIFY_VERSION.to_string(),
+     }
+ }
+ 
+ pub fn spotify_semantic_version() -> String {
+-    match crate::config::OS {
++    spotify_semantic_version_for_os(crate::config::OS)
++}
++
++pub(crate) fn spotify_semantic_version_for_os(os: &str) -> String {
++    match os {
+         "android" | "ios" => SPOTIFY_MOBILE_VERSION.to_owned(),
+         _ => SPOTIFY_SEMANTIC_VERSION.to_string(),
+     }

@@ -60,7 +60,7 @@ class MainActivity : FlutterActivity() {
                     if (cmd in setOf("cargar", "cargarPistas", "play", "alternar")) arrancarServicio()
                     thread { r.successEnUi(NativeEngine.nativeCommand(cmd, arg("arg") ?: "")) }
                 }
-                "token" -> thread { r.successEnUi(NativeEngine.nativeToken(arg("scopes") ?: "")) }
+                "token" -> thread { r.successEnUi(NativeEngine.nativeToken()) }
                 "tono" -> {
                     val on = llamada.argument<Boolean>("activo") == true
                     if (on) arrancarServicio()

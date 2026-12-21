@@ -70,7 +70,7 @@ class _PestanaAjustesState extends State<PestanaAjustes> {
         ListTile(
           leading: const Icon(Icons.info_outline),
           title: Text('NeoFy Android $kVersion'),
-          subtitle: Text('Motor: $_motor'),
+          subtitle: Text('Compilación $kCompilacion\nMotor: $_motor'),
         ),
         ListenableBuilder(
           listenable: s.motor,

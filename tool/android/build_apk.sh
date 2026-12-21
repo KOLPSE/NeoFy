@@ -19,7 +19,8 @@ flutter pub get
 flutter analyze
 flutter test
 flutter build apk --release --split-per-abi --target-platform android-arm64 \
-  --build-name="$version" --build-number="$codigo" "$@"
+  --build-name="$version" --build-number="$codigo" \
+  --dart-define=NEOFY_COMPILACION="$(date -u +%Y%m%d-%H%M)" "$@"
 apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 mkdir -p "$raiz/dist"
 cp "$apk" "$raiz/dist/NeoFy-$version-android-arm64.apk"

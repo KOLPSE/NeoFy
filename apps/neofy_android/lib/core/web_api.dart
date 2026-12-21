@@ -98,26 +98,24 @@ class Pagina {
   final bool siguiente;
 }
 
-/// Cliente minimo de la API web. El token sale de la sesion nativa (permisos
-/// pedidos al motor), no de un segundo inicio de sesion.
+/// Cliente minimo de la API web. El token sale de la sesion nativa, que lo
+/// guarda y renueva; aqui solo se retiene unos minutos.
 class WebApi {
   WebApi(this.motor, {http.Client? cliente}) : _http = cliente ?? http.Client();
 
   final Motor motor;
   final http.Client _http;
-  static const _scopes =
-      'playlist-read-private,playlist-read-collaborative,user-library-read,user-read-private';
   String? _token;
   DateTime _caduca = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<String> _obtenerToken({bool forzar = false}) async {
     if (!forzar && _token != null && DateTime.now().isBefore(_caduca)) return _token!;
-    final t = await motor.token(_scopes);
+    final t = await motor.token();
     if (t.isEmpty || t.startsWith('ERROR:')) {
       throw ApiException(401, 'Sin sesión de Spotify: $t');
     }
     _token = t;
-    _caduca = DateTime.now().add(const Duration(minutes: 45));
+    _caduca = DateTime.now().add(const Duration(minutes: 5));
     return t;
   }
 

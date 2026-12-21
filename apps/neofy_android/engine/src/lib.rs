@@ -117,16 +117,14 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeCommand(
     a_jstring(&mut env, &r)
 }
 
-/// Token de la API web con los permisos pedidos. Bloquea: llamar fuera del hilo principal.
+/// Token de la API web. Bloquea: llamar fuera del hilo principal.
 /// Devuelve "ERROR:..." si falla.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
     mut env: JNIEnv,
     _this: JObject,
-    scopes: JString,
 ) -> jstring {
-    let scopes = texto(&mut env, &scopes).unwrap_or_default();
-    let r = session::token(&scopes).unwrap_or_else(|e| format!("ERROR:{e}"));
+    let r = session::token().unwrap_or_else(|e| format!("ERROR:{e}"));
     a_jstring(&mut env, &r)
 }
 

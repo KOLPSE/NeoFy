@@ -155,8 +155,7 @@ class Motor extends ChangeNotifier {
     return null;
   }
 
-  Future<String> token(String scopes) async =>
-      await _m.invokeMethod<String>('token', {'scopes': scopes}) ?? '';
+  Future<String> token() async => await _m.invokeMethod<String>('token') ?? '';
 
   Future<void> tono(bool activo) =>
       _m.invokeMethod<void>('tono', {'activo': activo});

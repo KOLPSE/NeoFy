@@ -5,8 +5,20 @@ raiz="$(cd "$(dirname "$0")/../.." && pwd)"
 source "$raiz/tool/android/entorno.sh"
 
 fuente="$(dart "$raiz/tool/prepare_librespot.dart" | tail -1)"
+fuente="${fuente%/}"
 motor="$raiz/apps/neofy_android/engine"
-ln -sfn "${fuente%/}" "$motor/librespot-src"
+
+# Copia propia de Android con su parche; la fuente de Desktop no se toca.
+parche="$raiz/tool/librespot/android-keymaster.patch"
+huella="$(git hash-object --no-filters "$parche" | cut -c1-10)"
+android="$(dirname "$fuente")/android-$(basename "$fuente")-$huella"
+if [ ! -f "$android/.neofy-android-ready" ]; then
+  rm -rf "$android"
+  cp -a "$fuente" "$android"
+  git -C "$android" apply --whitespace=nowarn "$parche"
+  touch "$android/.neofy-android-ready"
+fi
+ln -sfn "$android" "$motor/librespot-src"
 
 # Versiones de dependencias: las del Cargo.lock de librespot (reproducible).
 [ -f "$motor/Cargo.lock" ] || cp "$motor/librespot-src/Cargo.lock" "$motor/Cargo.lock"
