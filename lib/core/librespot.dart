@@ -88,6 +88,13 @@ class LibrespotManager extends ChangeNotifier {
   LibrespotStatus _status = LibrespotStatus.stopped;
   String? _lastError;
   int _restartAttempts = 0;
+
+  /// Intentos seguidos antes de avisar. Después sigue probando, más despacio:
+  /// un corte de red de unos minutos no puede dejar el equipo sin audio.
+  static const _intentosRapidos = 5;
+  static const _esperaLenta = Duration(minutes: 1);
+
+  Completer<void> _sesion = Completer<void>();
   Timer? _restartTimer;
   DateTime? _startedAt;
   bool _stopping = false;
@@ -130,6 +137,17 @@ class LibrespotManager extends ChangeNotifier {
   String? get lastError => _lastError;
 
   int? get pid => _proc?.pid;
+
+  /// Se cumple cuando el proceso actual ha entrado en la cuenta; `false` si
+  /// tarda más de [limite].
+  Future<bool> esperarSesion(Duration limite) => _sesion.future
+      .then((_) => true)
+      .timeout(limite, onTimeout: () => false);
+
+  @visibleForTesting
+  static Duration esperaDeReintento(int intentos) => intentos < _intentosRapidos
+      ? Duration(seconds: 1 << intentos)
+      : _esperaLenta;
 
   Directory get _credencialesDir {
     final d = Directory(p.join(appDataDir().path, 'librespot'));
@@ -209,6 +227,7 @@ class LibrespotManager extends ChangeNotifier {
     }
 
     _setStatus(LibrespotStatus.starting);
+    _sesion = Completer<void>();
 
     await matarHuerfano('librespot', bin);
     if (generacion != _generacion) return;
@@ -308,6 +327,9 @@ class LibrespotManager extends ChangeNotifier {
     if (line.contains('https://accounts.spotify.com/')) return;
     logTail.add(line);
     if (logTail.length > 200) logTail.removeAt(0);
+    if (line.contains('Authenticated as') && !_sesion.isCompleted) {
+      _sesion.complete();
+    }
 
     // Una clave puede ser de la pista que se está precargando. Conservar
     // el diagnóstico sin detener el audio actual ni cambiar de cuenta.
@@ -329,17 +351,22 @@ class LibrespotManager extends ChangeNotifier {
         : DateTime.now().difference(_startedAt!);
     if (ranFor > const Duration(minutes: 1)) _restartAttempts = 0;
 
-    if (!hasCredentials || _restartAttempts >= 5) {
+    final aviso = 'librespot no arranca (código $code). Últimas líneas:\n'
+        '${logTail.takeLast(6).join('\n')}';
+    if (!hasCredentials) {
       _setStatus(LibrespotStatus.failed,
-          error: 'librespot no arranca (código $code). Últimas líneas:\n'
-              '${logTail.takeLast(6).join('\n')}');
+          error: aviso);
       return;
     }
 
-    final delay = Duration(seconds: 1 << _restartAttempts);
-    _restartAttempts++;
-    _setStatus(LibrespotStatus.starting,
-        error: 'librespot se cerró (código $code); reintentando en ${delay.inSeconds} s.');
+    final delay = esperaDeReintento(_restartAttempts);
+    if (_restartAttempts >= _intentosRapidos) {
+      _setStatus(LibrespotStatus.failed, error: aviso);
+    } else {
+      _restartAttempts++;
+      _setStatus(LibrespotStatus.starting,
+          error: 'librespot se cerró (código $code); reintentando en ${delay.inSeconds} s.');
+    }
     _restartTimer = Timer(delay, start);
   }
 

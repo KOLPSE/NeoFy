@@ -1,12 +1,65 @@
 Backport de Crossfade de librespot (revolutionxk, PR #1756, f4ab4aa).
 https://github.com/librespot-org/librespot/pull/1756
 Adaptado a librespot v0.8.0. El módulo AutoMix de NeoFy se copia por separado.
+Incluye tiempos de espera para que un corte de red silencioso no deje el
+dispositivo colgado sin sesión (http_client.rs, spirc.rs y main.rs).
 
 diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
-index 3f9a06f..908dc43 100644
+index 3f9a06f..9236042 100644
 --- a/connect/src/spirc.rs
 +++ b/connect/src/spirc.rs
-@@ -1561,8 +1561,14 @@ impl SpircTask {
+@@ -41,7 +41,10 @@ use std::{
+     time::{Duration, SystemTime, UNIX_EPOCH},
+ };
+ use thiserror::Error;
+-use tokio::{sync::mpsc, time::sleep};
++use tokio::{
++    sync::mpsc,
++    time::{sleep, timeout},
++};
+ 
+ #[derive(Debug, Error)]
+ enum SpircError {
+@@ -139,6 +142,8 @@ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+ // delay to update volume after a certain amount of time, instead on each update request
+ const VOLUME_UPDATE_DELAY: Duration = Duration::from_millis(500);
+ // to reduce updates to remote, we group some request by waiting for a set amount of time
++const DEALER_START_TIMEOUT: Duration = Duration::from_secs(30);
++const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+ const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
+ 
+ /// The spotify connect handle
+@@ -433,9 +438,16 @@ impl SpircTask {
+             };
+         }
+ 
+-        if let Err(why) = self.session.dealer().start().await {
+-            error!("starting dealer failed: {why}");
+-            return;
++        match timeout(DEALER_START_TIMEOUT, self.session.dealer().start()).await {
++            Ok(Ok(())) => (),
++            Ok(Err(why)) => {
++                error!("starting dealer failed: {why}");
++                return;
++            }
++            Err(_) => {
++                error!("starting dealer timed out");
++                return;
++            }
+         }
+ 
+         while !self.session.is_invalid() && !self.shutdown {
+@@ -560,6 +572,9 @@ impl SpircTask {
+                         }
+                     }
+                 },
++                // NeoFy: the session can become invalid without waking any of the
++                // branches above. Look again so that the loop always ends.
++                _ = sleep(SESSION_CHECK_INTERVAL) => (),
+                 else => break
+             }
+         }
+@@ -1561,8 +1576,14 @@ impl SpircTask {
              _ => (),
          }
  
@@ -21,7 +74,7 @@ index 3f9a06f..908dc43 100644
          }
      }
  
-@@ -1788,6 +1794,19 @@ impl SpircTask {
+@@ -1788,6 +1809,19 @@ impl SpircTask {
      }
  
      async fn notify(&mut self) -> Result<(), Error> {
@@ -41,6 +94,45 @@ index 3f9a06f..908dc43 100644
          self.connect_state.set_status(&self.play_status);
  
          if self.connect_state.is_playing() {
+diff --git a/core/src/http_client.rs b/core/src/http_client.rs
+index bbd6383..e74c7aa 100644
+--- a/core/src/http_client.rs
++++ b/core/src/http_client.rs
+@@ -38,6 +38,10 @@ use crate::{
+ // and may change at any time.
+ pub const RATE_LIMIT_INTERVAL: Duration = Duration::from_secs(30);
+ pub const RATE_LIMIT_MAX_WAIT: Duration = Duration::from_secs(10);
++
++/// NeoFy: a request on a connection that died silently (network change, sleep)
++/// would otherwise wait forever and leave the device without a session.
++const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+ pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
+ 
+ #[derive(Debug, Error)]
+@@ -195,7 +199,10 @@ impl HttpClient {
+             *req.headers_mut() = parts.headers.clone();
+ 
+             let request = self.request_fut(req)?;
+-            let response = request.await;
++            let response = match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
++                Ok(response) => response,
++                Err(_) => return Err(Error::deadline_exceeded("request timed out")),
++            };
+ 
+             if let Ok(response) = &response {
+                 let code = response.status();
+@@ -223,7 +230,10 @@ impl HttpClient {
+ 
+     pub async fn request_body(&self, req: Request<Bytes>) -> Result<Bytes, Error> {
+         let response = self.request(req).await?;
+-        Ok(response.into_body().collect().await?.to_bytes())
++        match tokio::time::timeout(REQUEST_TIMEOUT, response.into_body().collect()).await {
++            Ok(body) => Ok(body?.to_bytes()),
++            Err(_) => Err(Error::deadline_exceeded("response timed out")),
++        }
+     }
+ 
+     pub fn request_stream(&self, req: Request<Bytes>) -> Result<IntoStream<ResponseFuture>, Error> {
 diff --git a/playback/src/config.rs b/playback/src/config.rs
 index 95d4871..46e34f7 100644
 --- a/playback/src/config.rs
@@ -1194,7 +1286,7 @@ index 9c09be5..47cdb55 100644
 +    }
 +}
 diff --git a/src/main.rs b/src/main.rs
-index fb85803..3b48ef8 100644
+index fb85803..243974a 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -225,6 +225,7 @@ struct Setup {
@@ -1258,3 +1350,47 @@ index fb85803..3b48ef8 100644
              passthrough,
              normalisation,
              normalisation_type,
+@@ -1883,6 +1902,7 @@ async fn main() {
+     const RECONNECT_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(600);
+     const DISCOVERY_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
+     const RECONNECT_RATE_LIMIT: usize = 5;
++    const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+ 
+     if env::var(RUST_BACKTRACE).is_err() {
+         set_env_var(RUST_BACKTRACE, "full").await;
+@@ -2047,16 +2067,28 @@ async fn main() {
+ 
+                 let connect_config = setup.connect_config.clone();
+ 
+-                let (spirc_, spirc_task_) = match Spirc::new(connect_config,
+-                                                                session.clone(),
+-                                                                last_credentials.clone().unwrap_or_default(),
+-                                                                player.clone(),
+-                                                                mixer.clone()).await {
+-                    Ok((spirc_, spirc_task_)) => (spirc_, spirc_task_),
+-                    Err(e) => {
++                // NeoFy: exit instead of waiting forever; NeoFy starts it again.
++                let (spirc_, spirc_task_) = match tokio::time::timeout(
++                    CONNECT_TIMEOUT,
++                    Spirc::new(
++                        connect_config,
++                        session.clone(),
++                        last_credentials.clone().unwrap_or_default(),
++                        player.clone(),
++                        mixer.clone(),
++                    ),
++                )
++                .await
++                {
++                    Ok(Ok((spirc_, spirc_task_))) => (spirc_, spirc_task_),
++                    Ok(Err(e)) => {
+                         error!("could not initialize spirc: {e}");
+                         exit(1);
+                     }
++                    Err(_) => {
++                        error!("could not initialize spirc: timed out");
++                        exit(1);
++                    }
+                 };
+                 spirc = Some(spirc_);
+                 spirc_task = Some(Box::pin(spirc_task_));

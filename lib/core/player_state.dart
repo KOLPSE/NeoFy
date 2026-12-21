@@ -941,12 +941,12 @@ class PlayerController extends ChangeNotifier {
     progressMs.value = posicionActualMs;
   }
 
-  Future<bool> resolveDevice({bool transfer = true, String? distintoDe}) async {
+  Future<bool> resolveDevice({bool transfer = true}) async {
     if (!isPremium) return false;
     try {
       final list = await api.devices();
       final ours = list
-          .where((d) => d.name == kDeviceName && d.id != distintoDe)
+          .where((d) => d.name == kDeviceName)
           .toList();
       if (ours.isEmpty) return false;
       ourDeviceId = ours.first.id;
@@ -961,11 +961,9 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  String? olvidarDispositivo() {
-    final anterior = ourDeviceId;
+  void olvidarDispositivo() {
     ourDeviceId = null;
     notifyListeners();
-    return anterior;
   }
 
   ReproduccionEnCurso instantanea() => ReproduccionEnCurso(

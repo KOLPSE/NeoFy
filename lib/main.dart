@@ -563,19 +563,18 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _ultimoReinicioDeAudio = DateTime.now();
     try {
       final antes = _player.instantanea();
-      final viejo = _player.olvidarDispositivo();
+      _player.olvidarDispositivo();
       await _librespot.reiniciar(interactivo: porElUsuario);
+      // El identificador del equipo no cambia al reiniciar: hasta que el proceso
+      // nuevo entra en la cuenta, Spotify puede listar todavía al anterior.
+      await _librespot.esperarSesion(const Duration(seconds: 20));
 
       for (var i = 0; i < 20; i++) {
         if (!mounted) return;
-        if (await _player.resolveDevice(transfer: false, distintoDe: viejo)) {
+        if (await _player.resolveDevice(transfer: false)) {
           break;
         }
         await Future<void>.delayed(const Duration(seconds: 1));
-      }
-      if (!mounted) return;
-      if (_player.ourDeviceId == null) {
-        await _player.resolveDevice(transfer: false);
       }
       if (!mounted) return;
       await _player.retomar(antes);

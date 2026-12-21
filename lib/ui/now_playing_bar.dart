@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/app_config.dart' show kDeviceName;
 import '../core/home_store.dart';
 import '../core/librespot.dart';
 import '../core/liked_store.dart';
@@ -26,6 +27,7 @@ class NowPlayingBar extends StatefulWidget {
     super.key,
     required this.player,
     required this.librespot,
+    this.onRecuperarEquipo,
     this.likes,
     this.home,
     this.onAbrirArtista,
@@ -42,6 +44,9 @@ class NowPlayingBar extends StatefulWidget {
 
   final PlayerController player;
   final LibrespotManager librespot;
+
+  /// Vuelve a poner en marcha el audio de este equipo y sigue sonando en él.
+  final Future<void> Function()? onRecuperarEquipo;
   final LikedStore? likes;
   final HomeStore? home;
   final void Function(Artist artista)? onAbrirArtista;
@@ -304,6 +309,8 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                                       ),
                                     if (experimental && widget.player.isPremium)
                                       _BotonDispositivosConnect(
+                                        onRecuperarEquipo:
+                                            widget.onRecuperarEquipo,
                                         player: widget.player,
                                       ),
                                     if (widget.player.puedeReproducir)
@@ -602,9 +609,10 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
 }
 
 class _BotonDispositivosConnect extends StatefulWidget {
-  const _BotonDispositivosConnect({required this.player});
+  const _BotonDispositivosConnect({required this.player, this.onRecuperarEquipo});
 
   final PlayerController player;
+  final Future<void> Function()? onRecuperarEquipo;
 
   @override
   State<_BotonDispositivosConnect> createState() =>
@@ -615,6 +623,7 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
   final MenuController _menu = MenuController();
   List<Device> _dispositivos = const [];
   bool _cargando = false;
+  bool _recuperando = false;
   String? _error;
 
   Future<void> _cargar() async {
@@ -638,6 +647,27 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
     }
   }
 
+  /// El equipo no está en la lista de Spotify (se cortó la red, se cerró el
+  /// proceso): se arranca de nuevo y la música sigue aquí.
+  Future<void> _usarEsteEquipo() async {
+    setState(() => _recuperando = true);
+    try {
+      await widget.onRecuperarEquipo?.call();
+      if (!mounted) return;
+      await _cargar();
+      if (!mounted || _hayEsteEquipo) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: T('No se pudo conectar este equipo. Comprueba la conexión.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _recuperando = false);
+    }
+  }
+
+  bool get _hayEsteEquipo => _dispositivos.any((d) => d.name == kDeviceName);
+
   Future<void> _transferir(Device d) async {
     _menu.close();
     try {
@@ -649,10 +679,27 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
       await _cargar();
     } catch (e) {
       if (!mounted) return;
+      // Spotify lo lista todavía, pero ya no responde.
+      if (d.name == kDeviceName && widget.onRecuperarEquipo != null) {
+        return _usarEsteEquipo();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('$e'), duration: const Duration(seconds: 2)),
       );
     }
+  }
+
+  Widget _nombre(Device d, ColorScheme colores) {
+    final estilo = d.isActive
+        ? TextStyle(color: colores.primary, fontWeight: FontWeight.w600)
+        : null;
+    if (d.name == kDeviceName) return T('Este equipo', style: estilo);
+    return Text(
+      d.name.isEmpty ? d.id : d.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: estilo,
+    );
   }
 
   @override
@@ -737,12 +784,22 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
                 ),
               ),
             )
-          else if (_dispositivos.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: T('Sin dispositivos activos'),
-            )
-          else
+          else ...[
+            // Este equipo se puede elegir siempre, aunque Spotify no lo vea.
+            if (!_hayEsteEquipo && widget.onRecuperarEquipo != null)
+              MenuItemButton(
+                closeOnActivate: false,
+                leadingIcon: _recuperando
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.computer_rounded, size: 18),
+                onPressed: _recuperando
+                    ? null
+                    : () => unawaited(_usarEsteEquipo()),
+                child: T(_recuperando ? 'Conectando este equipo…' : 'Este equipo'),
+              ),
             for (final d in _dispositivos)
               MenuItemButton(
                 leadingIcon: Icon(
@@ -762,18 +819,9 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
                       )
                     : null,
                 onPressed: d.isActive ? null : () => unawaited(_transferir(d)),
-                child: Text(
-                  d.name.isEmpty ? d.id : d.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: d.isActive
-                      ? TextStyle(
-                          color: colores.primary,
-                          fontWeight: FontWeight.w600,
-                        )
-                      : null,
-                ),
+                child: _nombre(d, colores),
               ),
+          ],
         ],
         builder: (context, controller, _) => IconButton(
           tooltip: 'Conectar a un dispositivo',

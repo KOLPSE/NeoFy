@@ -1230,6 +1230,7 @@ class _AppShellState extends State<AppShell> {
                     NowPlayingBar(
                       player: widget.player,
                       librespot: widget.librespot,
+                      onRecuperarEquipo: widget.onReiniciarAudio,
                       likes: widget.likes,
                       home: widget.home,
                       onAbrirArtista: _abrirArtista,

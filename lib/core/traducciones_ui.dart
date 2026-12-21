@@ -9,6 +9,9 @@ String? buscarTraduccionUiFijada(String idioma, String texto) {
 
 const Map<String, Map<String, String>> _diccionarioPorIdioma = {
   'en': {
+    'Este equipo': 'This computer',
+    'Conectando este equipo…': 'Connecting this computer…',
+    'No se pudo conectar este equipo. Comprueba la conexión.': 'Could not connect this computer. Check your connection.',
     'Iniciar sesión en Spotify · NeoFy': 'Sign in to Spotify · NeoFy',
     'Se cerró la ventana antes de completar el inicio de sesión.': 'The window was closed before sign-in was complete.',
     'Se agotó el tiempo esperando el login web.': 'Spotify sign-in timed out.',
@@ -403,6 +406,9 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Your account is using Free mode with limited access. Connect the web session once to load your playlists and activity.',
   },
   'fr': {
+    'Este equipo': 'Cet ordinateur',
+    'Conectando este equipo…': 'Connexion de cet ordinateur…',
+    'No se pudo conectar este equipo. Comprueba la conexión.': 'Impossible de connecter cet ordinateur. Vérifiez la connexion.',
     'Tu app de Spotify': 'Votre application Spotify',
     'Abrir el panel': 'Ouvrir le tableau de bord',
     'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino': 'Toute votre musique Spotify dans un client natif optimisé pour le quotidien, avec toutes vos fonctionnalités.',
@@ -598,6 +604,9 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Votre compte utilise le mode Free avec un accès limité. Connectez la session web une fois pour voir vos playlists et votre activité.',
   },
   'de': {
+    'Este equipo': 'Dieser Computer',
+    'Conectando este equipo…': 'Dieser Computer wird verbunden…',
+    'No se pudo conectar este equipo. Comprueba la conexión.': 'Dieser Computer konnte nicht verbunden werden. Prüfe die Verbindung.',
     'Tu app de Spotify': 'Deine Spotify-App',
     'Abrir el panel': 'Dashboard öffnen',
     'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino': 'Deine gesamte Spotify-Musik in einer nativen App mit allen Funktionen für den Alltag.',
@@ -793,6 +802,9 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Dein Konto nutzt den Free-Modus mit eingeschränktem Zugriff. Verbinde die Websitzung einmalig, um Playlists und Aktivitäten zu laden.',
   },
   'pt': {
+    'Este equipo': 'Este computador',
+    'Conectando este equipo…': 'A ligar este computador…',
+    'No se pudo conectar este equipo. Comprueba la conexión.': 'Não foi possível ligar este computador. Verifica a ligação.',
     'Tu app de Spotify': 'A tua aplicação Spotify',
     'Abrir el panel': 'Abrir o painel',
     'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino': 'Toda a tua música do Spotify numa aplicação nativa otimizada para o dia a dia, com todas as funcionalidades.',
@@ -988,6 +1000,9 @@ const Map<String, Map<String, String>> _diccionarioPorIdioma = {
         'Sua conta usa o modo Free com acesso limitado. Conecte a sessão web uma vez para ver suas playlists e atividades.',
   },
   'it': {
+    'Este equipo': 'Questo computer',
+    'Conectando este equipo…': 'Connessione di questo computer…',
+    'No se pudo conectar este equipo. Comprueba la conexión.': 'Impossibile connettere questo computer. Controlla la connessione.',
     'Tu app de Spotify': 'La tua app Spotify',
     'Abrir el panel': 'Apri la dashboard',
     'Toda tu música de Spotify en un cliente nativo y optimizado para el día a día sin perder funciones por el camino': 'Tutta la tua musica di Spotify in un’app nativa ottimizzata per l’uso quotidiano, con tutte le funzionalità.',
