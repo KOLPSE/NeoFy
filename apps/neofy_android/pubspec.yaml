@@ -1,0 +1,22 @@
+name: neofy_android
+description: "NeoFy para Android: reproduccion autonoma de bajo consumo (A1, pantalla vacia sin plugins)"
+publish_to: 'none'
+# Misma version que NeoFy Desktop (kVersion en lib/core/app_config.dart).
+version: 1.7.3+119
+
+environment:
+  sdk: ^3.12.2
+
+# Sin plugins a proposito: nada de WebView, url_launcher ni window_manager.
+# Cada dependencia nueva se audita con tool/android/auditar_apk.sh.
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: false

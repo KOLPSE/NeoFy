@@ -379,3 +379,30 @@ publish:gitlab-preview:
           "${CI_API_V4_URL}/projects/${APP_PROJECT_ID}/releases" >/dev/null
         echo "Release preview $TAG creada en apps/neofy"
       fi
+
+# ------------------------------------------------------------------- android
+# Piloto Android (PLAN_ANDROID.md, A4). Solo manual hasta que exista un runner
+# con la etiqueta `android` (Flutter + JDK 17 + SDK + NDK). No afecta a los
+# pipelines de Windows y Linux.
+check:android:
+  stage: check
+  tags:
+    - android
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+      when: manual
+      allow_failure: true
+  variables:
+    GIT_CLEAN_FLAGS: '-ffdx -e .ci-tools/'
+  script:
+    - cd apps/neofy_android
+    - flutter pub get
+    - flutter analyze
+    - flutter test
+    - flutter build apk --release --split-per-abi
+    - ../../tool/android/auditar_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - apps/neofy_android/build/app/outputs/flutter-apk/*.apk
