@@ -1255,6 +1255,7 @@ dependencies = [
 name = "neofy_engine"
 version = "0.1.0"
 dependencies = [
+ "http",
  "jni",
  "librespot-connect",
  "librespot-core",

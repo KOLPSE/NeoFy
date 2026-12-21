@@ -119,6 +119,25 @@ check:arch:
     - flutter analyze
     - flutter test -j 2
 
+# Analisis y pruebas de NeoFy Android. No necesita el SDK de Android: compilar
+# el APK sigue en check:android.
+check:android-dart:
+  extends: .arch:flutter
+  stage: check
+  rules:
+    - if: '$CLEAN_WINDOWS_DIR == "true"'
+      when: never
+    - changes:
+        - apps/neofy_android/**/*
+        - packages/neofy_core/**/*
+        - lib/core/temas_incluidos.dart
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - cd apps/neofy_android
+    - flutter pub get
+    - flutter analyze
+    - flutter test -j 2
+
 # --------------------------------------------------------------------- builds
 build:windows:
   stage: build

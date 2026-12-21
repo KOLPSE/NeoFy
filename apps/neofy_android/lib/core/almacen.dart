@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'canal.dart';
+import 'idioma.dart';
 import 'web_api.dart';
 
 /// Escritura atomica de JSON en el directorio privado de la app.
@@ -103,11 +104,45 @@ class CarpetasStore extends ChangeNotifier {
 /// animaciones continuas, y con la cache de imagenes al minimo.
 final ValueNotifier<bool> modoRendimiento = ValueNotifier(false);
 
+/// Diseño y color de acento, los mismos que ofrece escritorio.
+typedef Aspecto = ({bool clasico, String acento});
+final ValueNotifier<Aspecto> aspecto = ValueNotifier((clasico: false, acento: ''));
+
+/// `kAcentosDeInterfaz` de escritorio. Vacio = el verde de cada diseño.
+const kAcentos = {
+  '': 'Verde NeoFy',
+  '#3D91F4': 'Azul',
+  '#8D67AB': 'Morado',
+  '#E8115B': 'Rosa',
+  '#F59B23': 'Naranja',
+  '#E22134': 'Rojo',
+  '#1DB9A7': 'Turquesa',
+};
+
+const kCalidades = {96: 'Baja', 160: 'Normal', 320: 'Alta'};
+const kTamanosCacheMb = [128, 256, 512, 1024, 2048];
+enum OrdenBiblioteca { recientes, alfabetico }
+
 class Ajustes extends ChangeNotifier {
   Ajustes(this._archivo, this.canal);
   final File _archivo;
   CanalActualizacion canal;
   ThemeMode brillo = ThemeMode.dark;
+
+  /// Vacio = el del movil.
+  String idiomaElegido = '';
+  int calidad = 160;
+  int cacheMb = 256;
+
+  /// `desactivado`, `crossfade` o `automix`.
+  String transicion = 'desactivado';
+  int segundosTransicion = 5;
+  OrdenBiblioteca orden = OrdenBiblioteca.recientes;
+  List<String> fijados = [];
+  List<String> busquedas = [];
+
+  /// Adelanto o retraso de la letra por cancion, en milisegundos.
+  Map<String, int> desfases = {};
 
   static Future<Ajustes> abrir(String dir, CanalActualizacion porDefecto) async {
     final f = File(p.join(dir, 'ajustes.json'));
@@ -118,8 +153,25 @@ class Ajustes extends ChangeNotifier {
         a.canal = CanalActualizacion.desdeValor(j['canal'] as String?);
         a.brillo = ThemeMode.values.asNameMap()[j['brillo']] ?? ThemeMode.dark;
         modoRendimiento.value = j['rendimiento'] == true;
+        aspecto.value = (
+          clasico: j['clasico'] == true,
+          acento: kAcentos.containsKey(j['acento']) ? j['acento'] as String : '',
+        );
+        a.idiomaElegido = kIdiomas.containsKey(j['idioma']) ? j['idioma'] as String : '';
+        if (kCalidades.containsKey(j['calidad'])) a.calidad = j['calidad'] as int;
+        if (kTamanosCacheMb.contains(j['cacheMb'])) a.cacheMb = j['cacheMb'] as int;
+        if (const ['crossfade', 'automix'].contains(j['transicion'])) a.transicion = j['transicion'] as String;
+        a.segundosTransicion = ((j['segundos'] as num?)?.toInt() ?? 5).clamp(1, 12);
+        a.orden = OrdenBiblioteca.values.asNameMap()[j['orden']] ?? OrdenBiblioteca.recientes;
+        a.fijados = [...?(j['fijados'] as List?)?.whereType<String>()];
+        a.busquedas = [...?(j['busquedas'] as List?)?.whereType<String>()];
+        a.desfases = {
+          for (final MapEntry(:key, :value) in ((j['desfases'] as Map?) ?? const {}).entries)
+            if (value is int) '$key': value,
+        };
       }
     } catch (_) {}
+    idioma.value = idiomaEfectivo(a.idiomaElegido);
     return a;
   }
 
@@ -138,12 +190,94 @@ class Ajustes extends ChangeNotifier {
     await _guardar();
   }
 
-  Future<void> _guardar() async {
+  Future<void> fijarIdioma(String codigo) async {
+    idiomaElegido = codigo;
+    idioma.value = idiomaEfectivo(codigo);
+    await _guardar();
+  }
+
+  Future<void> fijarAspecto({bool? clasico, String? acento}) async {
+    aspecto.value = (clasico: clasico ?? aspecto.value.clasico, acento: acento ?? aspecto.value.acento);
+    await _guardar();
+  }
+
+  /// El motor lee la calidad y la cache al abrir la sesion.
+  Future<void> fijarAudio({int? calidad, int? cacheMb}) async {
+    this.calidad = calidad ?? this.calidad;
+    this.cacheMb = cacheMb ?? this.cacheMb;
+    await escribirJson(File(p.join(_archivo.parent.path, 'motor.json')), {
+      'bitrate': this.calidad,
+      'cacheMb': this.cacheMb,
+    });
+    await _guardar();
+  }
+
+  /// El motor vuelve a leer este archivo mientras suena: se aplica al momento.
+  Future<void> fijarTransicion(String modo, int segundos) async {
+    transicion = modo;
+    segundosTransicion = segundos.clamp(1, 12);
+    final f = File(p.join(_archivo.parent.path, 'transiciones'));
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString('$modo $segundosTransicion\n', flush: true);
+    await tmp.rename(f.path);
+    await _guardar();
+  }
+
+  Future<void> fijarOrden(OrdenBiblioteca o) async {
+    orden = o;
+    await _guardar();
+  }
+
+  Future<void> alternarFijado(String uri) async {
+    if (!fijados.remove(uri)) fijados.add(uri);
+    await _guardar();
+  }
+
+  Future<void> recordarBusqueda(String texto) async {
+    final t = texto.trim();
+    if (t.isEmpty) return;
+    busquedas = [t, ...busquedas.where((b) => b.toLowerCase() != t.toLowerCase())].take(12).toList();
+    await _guardar();
+  }
+
+  Future<void> olvidarBusqueda([String? texto]) async {
+    busquedas = texto == null ? [] : (busquedas..remove(texto));
+    await _guardar();
+  }
+
+  Future<void> fijarDesfase(String uri, int ms) async {
+    desfases.remove(uri);
+    if (ms != 0) desfases[uri] = ms.clamp(-5000, 5000);
+    while (desfases.length > 300) {
+      desfases.remove(desfases.keys.first);
+    }
+    await _guardar();
+  }
+
+  Future<void>? _escribiendo;
+
+  /// Una escritura detras de otra: dos a la vez se pisarian el temporal.
+  Future<void> _guardar() {
     notifyListeners();
+    return _escribiendo = (_escribiendo ?? Future.value()).then((_) => _escribir());
+  }
+
+  Future<void> _escribir() async {
     await escribirJson(_archivo, {
       'canal': canal.name,
       'brillo': brillo.name,
       'rendimiento': modoRendimiento.value,
+      'clasico': aspecto.value.clasico,
+      'acento': aspecto.value.acento,
+      'idioma': idiomaElegido,
+      'calidad': calidad,
+      'cacheMb': cacheMb,
+      'transicion': transicion,
+      'segundos': segundosTransicion,
+      'orden': orden.name,
+      'fijados': fijados,
+      'busquedas': busquedas,
+      'desfases': desfases,
     });
   }
 }

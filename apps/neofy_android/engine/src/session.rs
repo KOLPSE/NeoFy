@@ -1,7 +1,9 @@
 //! Sesion de librespot: credenciales en cache, dispositivo Connect propio y
 //! eventos hacia Kotlin. Una sola sesion, un solo `Player`, una sola salida.
 
+use crate::reproduccion::{espera, Reproduccion};
 use crate::sink::AndroidSink;
+use http::Method;
 use jni::objects::{GlobalRef, JValue};
 use jni::JavaVM;
 use librespot_connect::{
@@ -11,18 +13,22 @@ use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::session::Session;
+use librespot_core::error::ErrorKind;
 use librespot_core::Error;
 use librespot_metadata::audio::UniqueFields;
-use librespot_playback::config::PlayerConfig;
+use librespot_playback::config::{Bitrate, PlayerConfig};
 use librespot_playback::mixer::softmixer::SoftMixer;
 use librespot_playback::mixer::{Mixer, MixerConfig};
 use librespot_playback::player::{Player, PlayerEvent};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::runtime::Runtime;
+use tokio::sync::Notify;
 
-const LIMITE_CACHE_AUDIO: u64 = 256 * 1024 * 1024;
+/// Entrar en la cuenta no puede quedarse esperando para siempre.
+const LIMITE_CONEXION: Duration = Duration::from_secs(45);
 /// Mismo cliente OAuth que `SpotifyAuth.clientId` en Dart.
 const CLIENTE_KEYMASTER: &str = "65b708073fc0480ea92a077233ca87bd";
 
@@ -34,6 +40,34 @@ pub struct Motor {
     sesion: Mutex<Option<Session>>,
     /// Generacion de conexion: descarta eventos de una sesion ya sustituida.
     generacion: Mutex<u64>,
+    reproduccion: Mutex<Reproduccion>,
+    red: Notify,
+    /// Hay que rehacer la sesion ya: cambio de red o de ajustes de audio.
+    rehacer: Notify,
+    dir: Mutex<Option<PathBuf>>,
+}
+
+/// Ajustes de audio que escribe la interfaz en `motor.json`.
+struct Opciones {
+    bitrate: Bitrate,
+    cache: u64,
+}
+
+impl Opciones {
+    fn leer(dir: &Path) -> Self {
+        let j: Value = std::fs::read_to_string(dir.join("motor.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self {
+            bitrate: match j["bitrate"].as_u64() {
+                Some(96) => Bitrate::Bitrate96,
+                Some(320) => Bitrate::Bitrate320,
+                _ => Bitrate::Bitrate160,
+            },
+            cache: j["cacheMb"].as_u64().unwrap_or(256).clamp(64, 4096) << 20,
+        }
+    }
 }
 
 static MOTOR: OnceLock<Motor> = OnceLock::new();
@@ -59,6 +93,10 @@ pub fn iniciar(vm: JavaVM, callback: GlobalRef) -> bool {
             spirc: Mutex::new(None),
             sesion: Mutex::new(None),
             generacion: Mutex::new(0),
+            reproduccion: Mutex::new(Reproduccion::default()),
+            red: Notify::new(),
+            rehacer: Notify::new(),
+            dir: Mutex::new(None),
         })
         .is_ok()
 }
@@ -104,29 +142,120 @@ pub fn conectar(dir: String, token: Option<String>, nombre: String) {
         *g
     };
     desconectar_sin_evento(m);
+    let base = PathBuf::from(&dir);
+    // Las transiciones se leen de este archivo mientras suena la musica.
+    std::env::set_var("NEOFY_TRANSITIONS_FILE", base.join("transiciones"));
+    *m.dir.lock().unwrap() = Some(base.clone());
+    if token.is_none() {
+        recuperar_ultima(m, &base);
+    } else {
+        *m.reproduccion.lock().unwrap() = Reproduccion::default();
+    }
     m.rt.spawn(async move {
-        if let Err(e) = ejecutar(m, gen, dir, token, nombre).await {
-            emitir(m, json!({"t":"error","etapa":"sesion","m":e.to_string()}));
-        }
-        if *m.generacion.lock().unwrap() == gen {
-            emitir(m, json!({"t":"desconectado"}));
+        let vigente = || *m.generacion.lock().unwrap() == gen;
+        let mut token = token;
+        let mut intento = 0;
+        loop {
+            let autorizando = token.is_some();
+            let mut conecto = false;
+            let r = ejecutar(m, gen, &dir, token.take(), &nombre, &mut conecto).await;
+            if !vigente() {
+                return;
+            }
+            // Solo un rechazo de la cuenta (o fallar recien autorizado) lleva a
+            // iniciar sesion. Lo demas es la red: se conserva todo y se reintenta.
+            if let Err(e) = &r {
+                if (autorizando && !conecto) || rechazo_de_cuenta(e) {
+                    emitir(m, json!({"t":"error","etapa":"sesion","m":e.to_string()}));
+                    emitir(m, json!({"t":"desconectado"}));
+                    return;
+                }
+                log::warn!("sesion: {e}");
+            }
+            m.spirc.lock().unwrap().take();
+            if let Some(s) = m.sesion.lock().unwrap().take() {
+                s.shutdown();
+            }
+            {
+                let mut rep = m.reproduccion.lock().unwrap();
+                rep.cortar();
+                rep.guardar(&base.join(ULTIMA));
+            }
+            crate::shared_buffer().set_sonando(false);
+            if conecto {
+                intento = 0;
+            }
+            emitir(m, json!({"t":"reconectando"}));
+            if !matches!(r, Ok(true)) {
+                let _ = tokio::time::timeout(espera(intento), m.red.notified()).await;
+                intento += 1;
+            }
+            if !vigente() {
+                return;
+            }
         }
     });
+}
+
+fn rechazo_de_cuenta(e: &Error) -> bool {
+    matches!(e.kind, ErrorKind::PermissionDenied | ErrorKind::Unauthenticated)
+        && !e.to_string().contains("another access point")
+}
+
+const ULTIMA: &str = "ultima.json";
+
+/// Al abrir la app se ve, en pausa, lo que sonaba la ultima vez.
+fn recuperar_ultima(m: &Motor, dir: &Path) {
+    let mut g = m.reproduccion.lock().unwrap();
+    if g.uri.is_some() {
+        return;
+    }
+    let Some(r) = Reproduccion::leer(&dir.join(ULTIMA)) else { return };
+    let (ficha, contexto, pos) = (r.ficha.clone(), r.contexto.clone(), r.posicion());
+    let (aleatorio, repetir, pista) = (r.aleatorio, r.repetir, r.repetir_pista);
+    *g = r;
+    drop(g);
+    let Some(ficha) = ficha else { return };
+    if let Some(c) = contexto {
+        emitir(m, c);
+    }
+    emitir(m, ficha);
+    emitir(m, json!({"t":"aleatorio","v":aleatorio}));
+    emitir(m, json!({"t":"repetir","contexto":repetir,"pista":pista}));
+    emitir(m, json!({"t":"estado","s":"paused","pos":pos}));
+}
+
+fn guardar_ultima(m: &Motor) {
+    if let Some(d) = m.dir.lock().unwrap().as_ref() {
+        m.reproduccion.lock().unwrap().guardar(&d.join(ULTIMA));
+    }
+}
+
+/// `cambio`: la red ya no es la misma y los sockets abiertos no sirven. Sin
+/// rehacer la sesion, la cancion siguiente tardaria mas de un minuto en fallar.
+pub fn reintentar(cambio: bool) {
+    let Some(m) = motor() else { return };
+    m.red.notify_waiters();
+    if cambio {
+        m.rehacer.notify_waiters();
+    }
 }
 
 async fn ejecutar(
     m: &'static Motor,
     gen: u64,
-    dir: String,
+    dir: &str,
     token: Option<String>,
-    nombre: String,
-) -> Result<(), Error> {
-    let base = PathBuf::from(&dir);
+    nombre: &str,
+    conecto: &mut bool,
+) -> Result<bool, Error> {
+    let base = PathBuf::from(dir);
+    let opciones = Opciones::leer(&base);
     let cache = Cache::new(
         Some(base.join("cred")),
         Some(base.join("vol")),
         Some(base.join("audio")),
-        Some(LIMITE_CACHE_AUDIO),
+        Some(opciones.cache),
     )?;
     let credenciales = match token {
         Some(t) => Credentials::with_access_token(t),
@@ -141,27 +270,34 @@ async fn ejecutar(
     // se fija aqui y lo demas en tool/librespot/android-keymaster.patch.
     let sesion_cfg = SessionConfig {
         client_id: CLIENTE_KEYMASTER.to_string(),
-        device_id: id_dispositivo(&nombre),
+        device_id: id_dispositivo(nombre),
         ..SessionConfig::default()
     };
     let sesion = Session::new(sesion_cfg, Some(cache));
     let mezclador: Arc<dyn Mixer> = Arc::new(SoftMixer::open(MixerConfig::default())?);
     let jugador = Player::new(
-        PlayerConfig::default(),
+        PlayerConfig { bitrate: opciones.bitrate, ..PlayerConfig::default() },
         sesion.clone(),
         mezclador.get_soft_volume(),
         || Box::new(AndroidSink),
     );
 
     let cfg = ConnectConfig {
-        name: nombre,
+        name: nombre.to_string(),
         device_type: DeviceType::Smartphone,
         // El volumen lo llevan los botones del movil; librespot empezaria al 50 %.
         initial_volume: u16::MAX,
         ..ConnectConfig::default()
     };
-    let (spirc, tarea) =
-        Spirc::new(cfg, sesion.clone(), credenciales, jugador.clone(), mezclador).await?;
+    let entrada = Spirc::new(cfg, sesion.clone(), credenciales, jugador.clone(), mezclador);
+    let (spirc, tarea) = tokio::time::timeout(LIMITE_CONEXION, entrada)
+        .await
+        .map_err(|_| Error::deadline_exceeded("Spotify no responde"))??;
+    if *m.generacion.lock().unwrap() != gen {
+        let _ = spirc.shutdown();
+        return Ok(false);
+    }
+    *conecto = true;
     let spirc = Arc::new(spirc);
     *m.spirc.lock().unwrap() = Some(spirc.clone());
     *m.sesion.lock().unwrap() = Some(sesion.clone());
@@ -176,22 +312,119 @@ async fn ejecutar(
             if *m.generacion.lock().unwrap() != gen {
                 break;
             }
-            if let Some(v) = evento(e) {
+            let guardar = matches!(
+                e,
+                PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } | PlayerEvent::Stopped { .. }
+            );
+            let v = {
+                let mut r = m.reproduccion.lock().unwrap();
+                anotar(&mut r, &e);
+                let v = evento(e, &r);
+                if let Some(v) = v.as_ref().filter(|v| v["t"] == "pista") {
+                    r.ficha = Some(v.clone());
+                }
+                v
+            };
+            if guardar {
+                guardar_ultima(m);
+            }
+            if let Some(v) = v {
                 emitir(m, v);
             }
         }
     });
 
-    tarea.await;
+    if m.reproduccion.lock().unwrap().seguir_solo() {
+        if let Err(e) = restaurar(m, &spirc) {
+            emitir(m, json!({"t":"error","etapa":"sesion","m":e.to_string()}));
+        }
+    }
+
+    // El tipo de cuenta llega poco despues de entrar.
+    let producto = {
+        let sesion = sesion.clone();
+        m.rt.spawn(async move {
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Some(tipo) = sesion.get_user_attribute("type") {
+                    emitir(m, json!({"t":"cuenta","tipo":tipo}));
+                    return;
+                }
+            }
+        })
+    };
+
+    let rehacer = tokio::select! {
+        _ = tarea => false,
+        _ = m.rehacer.notified() => true,
+    };
+    producto.abort();
     reenvio.abort();
-    Ok(())
+    Ok(rehacer)
 }
 
-fn evento(e: PlayerEvent) -> Option<Value> {
+fn anotar(r: &mut Reproduccion, e: &PlayerEvent) {
+    match e {
+        PlayerEvent::Playing { position_ms, .. } => r.estado(true, *position_ms),
+        PlayerEvent::Paused { position_ms, .. } => r.estado(false, *position_ms),
+        PlayerEvent::Stopped { .. } => r.detenida(),
+        PlayerEvent::EndOfTrack { .. } => r.terminada(),
+        PlayerEvent::PositionCorrection { position_ms, .. }
+        | PlayerEvent::Seeked { position_ms, .. } => r.mover(*position_ms),
+        PlayerEvent::TrackChanged { audio_item } => r.pista(audio_item.uri.clone()),
+        PlayerEvent::ShuffleChanged { shuffle } => r.aleatorio = *shuffle,
+        PlayerEvent::RepeatChanged { context, track } => {
+            r.repetir = *context;
+            r.repetir_pista = *track;
+        }
+        _ => {}
+    }
+}
+
+/// Vuelve a cargar lo que sonaba en la misma pista y posicion.
+fn restaurar(m: &Motor, spirc: &Spirc) -> Result<(), Error> {
+    let r = {
+        let mut g = m.reproduccion.lock().unwrap();
+        let copia = g.clone();
+        g.restaurada();
+        copia
+    };
+    let Some(uri) = r.uri.clone() else { return Ok(()) };
+    let opciones = LoadRequestOptions {
+        start_playing: true,
+        seek_to: r.posicion(),
+        context_options: Some(LoadContextOptions::Options(Options {
+            shuffle: r.aleatorio,
+            repeat: r.repetir,
+            repeat_track: r.repetir_pista,
+        })),
+        playing_track: Some(PlayingTrack::Uri(uri.clone())),
+    };
+    let peticion = match r.orden {
+        Some((cmd, arg)) if cmd.starts_with("cargarPistas") => {
+            let uris = arg.split_once('|').map(|(_, u)| u).unwrap_or(&arg);
+            LoadRequest::from_tracks(uris.split(',').map(str::to_string).collect(), opciones)
+        }
+        Some((_, arg)) => {
+            let contexto = arg.split_once('#').map(|(c, _)| c).unwrap_or(&arg);
+            LoadRequest::from_context_uri(contexto.to_string(), opciones)
+        }
+        None => LoadRequest::from_tracks(vec![uri], opciones),
+    };
+    spirc.activate().and_then(|_| spirc.load(peticion))
+}
+
+fn evento(e: PlayerEvent, r: &Reproduccion) -> Option<Value> {
     Some(match e {
         PlayerEvent::Playing { position_ms, .. } => json!({"t":"estado","s":"playing","pos":position_ms}),
         PlayerEvent::Paused { position_ms, .. } => json!({"t":"estado","s":"paused","pos":position_ms}),
+        // Se queda en pausa donde iba: al pulsar reproducir sigue desde ahi.
+        PlayerEvent::Stopped { .. } if r.uri.is_some() => {
+            json!({"t":"estado","s":"paused","pos":r.posicion()})
+        }
         PlayerEvent::Stopped { .. } => json!({"t":"estado","s":"stopped","pos":0}),
+        PlayerEvent::SessionConnected { .. } => json!({"t":"aqui","v":true}),
+        PlayerEvent::SessionDisconnected { .. } => json!({"t":"aqui","v":false}),
         PlayerEvent::Loading { .. } => json!({"t":"estado","s":"loading","pos":0}),
         PlayerEvent::EndOfTrack { .. } => json!({"t":"estado","s":"loading","pos":0}),
         PlayerEvent::Unavailable { .. } => json!({"t":"error","etapa":"catalogo","m":"pista no disponible"}),
@@ -235,13 +468,46 @@ fn desconectar_sin_evento(m: &Motor) {
 pub fn desconectar() {
     let Some(m) = motor() else { return };
     *m.generacion.lock().unwrap() += 1;
+    *m.dir.lock().unwrap() = None;
+    *m.reproduccion.lock().unwrap() = Reproduccion::default();
     desconectar_sin_evento(m);
+    m.red.notify_waiters();
 }
 
 /// Ordenes de la interfaz. Nunca se envian a otro dispositivo.
 pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
     let m = motor().ok_or("motor sin iniciar")?;
-    let spirc = m.spirc.lock().unwrap().clone().ok_or("sin sesion")?;
+    match cmd {
+        // Que lista suena, para recordarlo la proxima vez.
+        "contexto" => {
+            m.reproduccion.lock().unwrap().contexto = serde_json::from_str(arg).ok();
+            return Ok(());
+        }
+        // Cambio la calidad o la cache: se aplica rehaciendo la sesion.
+        "rehacer" => {
+            m.rehacer.notify_waiters();
+            return Ok(());
+        }
+        _ => {}
+    }
+    let Some(spirc) = m.spirc.lock().unwrap().clone() else {
+        let mut r = m.reproduccion.lock().unwrap();
+        if matches!(cmd, "play" | "alternar") && r.pendiente() {
+            r.seguir_al_conectar();
+            m.red.notify_waiters();
+            return Ok(());
+        }
+        return Err("Sin conexión con Spotify".into());
+    };
+    // Tras un corte largo la musica espera a que se pulse reproducir.
+    if matches!(cmd, "play" | "alternar" | "siguiente" | "anterior" | "saltar")
+        && m.reproduccion.lock().unwrap().pendiente()
+    {
+        restaurar(m, &spirc).map_err(|e| e.to_string())?;
+        if matches!(cmd, "play" | "alternar") {
+            return Ok(());
+        }
+    }
     let r = match cmd {
         "activar" => spirc.activate(),
         "play" => spirc.play(),
@@ -249,6 +515,11 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
         "alternar" => spirc.play_pause(),
         "siguiente" => spirc.next(),
         "anterior" => spirc.prev(),
+        // Avanza en la cola hasta la posicion tocada, sin perder lo demas.
+        "saltar" => {
+            let n = arg.parse::<usize>().map_err(|e| e.to_string())?.clamp(1, 20);
+            (0..n).try_for_each(|_| spirc.next())
+        }
         "aleatorio" => spirc.shuffle(arg == "1"),
         "repetir" => spirc.repeat(arg == "1"),
         "repetirPista" => spirc.repeat_track(arg == "1"),
@@ -256,7 +527,8 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
         "posicion" => spirc.set_position_ms(arg.parse::<u32>().map_err(|e| e.to_string())?),
         "cargar" | "cargarPistas" | "cargarAleatorio" | "cargarPistasAleatorio" => {
             // Con contexto: `contexto` o `contexto#pista` para empezar en esa pista.
-            // Con pistas: `posicion|uri,uri,...`.
+            // Con pistas: `posicion|uri,uri,...` o `posicion@ms|uri,...`.
+            m.reproduccion.lock().unwrap().cargar(cmd, arg);
             let mut opciones = LoadRequestOptions { start_playing: true, ..Default::default() };
             if cmd.ends_with("Aleatorio") {
                 opciones.context_options =
@@ -264,6 +536,8 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
             }
             let peticion = if cmd.starts_with("cargarPistas") {
                 let (desde, uris) = arg.split_once('|').unwrap_or(("0", arg));
+                let (desde, ms) = desde.split_once('@').unwrap_or((desde, "0"));
+                opciones.seek_to = ms.parse().unwrap_or(0);
                 let desde = desde.parse::<u32>().unwrap_or(0);
                 if desde > 0 {
                     opciones.playing_track = Some(PlayingTrack::Index(desde));
@@ -291,4 +565,24 @@ pub fn token() -> Result<String, String> {
     m.rt.block_on(async { sesion.login5().auth_token().await })
         .map(|t| t.access_token)
         .map_err(|e| e.to_string())
+}
+
+/// Quien compuso, produjo e interpreta una cancion.
+pub fn creditos(id: &str) -> Result<String, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("id no valido".into());
+    }
+    let m = motor().ok_or("motor sin iniciar")?;
+    let sesion = m.sesion.lock().unwrap().clone().ok_or("sin sesion")?;
+    let ruta = format!("/track-credits-view/v0/experimental/{id}/credits");
+    let r = m
+        .rt
+        .block_on(async {
+            let sp = sesion.spclient();
+            let peticion = sp.request_as_json(&Method::GET, &ruta, None, None);
+            tokio::time::timeout(Duration::from_secs(12), peticion).await
+        })
+        .map_err(|_| "Spotify no responde")?
+        .map_err(|e| e.to_string())?;
+    String::from_utf8(r.to_vec()).map_err(|e| e.to_string())
 }

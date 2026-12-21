@@ -41,6 +41,26 @@ class Paginador extends ChangeNotifier {
     }
   }
 
+  /// Todas las paginas, para ordenar o filtrar la lista entera.
+  Future<void> todo() async {
+    final gen = _generacion;
+    while (hayMas && error == null && _vivo && gen == _generacion) {
+      if (cargando) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      } else {
+        await mas();
+      }
+    }
+  }
+
+  void quitar(Item item) {
+    if (!items.remove(item)) return;
+    // La posicion de lo que queda por pedir retrocede con la fila quitada.
+    if (_desde > 0) _desde--;
+    if (total != null) total = total! - 1;
+    _avisar();
+  }
+
   Future<void> reintentar() {
     error = null;
     return mas();

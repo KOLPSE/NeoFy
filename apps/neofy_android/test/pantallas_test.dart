@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:neofy_core/lrclib.dart';
 import 'package:neofy_android/core/almacen.dart';
 import 'package:neofy_android/core/auth.dart';
 import 'package:neofy_android/core/canal.dart';
@@ -15,6 +16,7 @@ import 'package:neofy_android/core/updater.dart';
 import 'package:neofy_android/core/web_api.dart';
 import 'package:neofy_android/ui/app.dart';
 import 'package:neofy_android/ui/reproductor.dart';
+import 'package:neofy_android/ui/tema.dart';
 import 'package:neofy_android/ui/widgets.dart';
 
 /// Dibuja las pantallas con datos ficticios y las fuentes reales. Con
@@ -62,19 +64,39 @@ Map<String, dynamic> _pista(int n) => {
 Map<String, dynamic> _lista(int n) => {
   'uri': 'spotify:playlist:p$n', 'id': 'p$n', 'type': 'playlist',
   'name': const ['Para conducir', 'Cocina', 'Entrenar', 'Lluvia', 'Viernes', 'Clásicos'][n % 6],
-  'owner': {'display_name': 'Ana'}, 'images': _img(n + 14),
+  'owner': {'id': n.isEven ? 'ana' : 'otra', 'display_name': 'Ana'}, 'images': _img(n + 14),
 };
+
+Map<String, dynamic> _programa(int n) => {
+  'uri': 'spotify:show:s$n', 'id': 's$n', 'type': 'show', 'name': const ['La hora azul', 'Ruido de fondo', 'Tres acordes'][n % 3],
+  'publisher': 'Radio Costa', 'images': _img(n + 2),
+};
+Map<String, dynamic> _episodio(int n) => {
+  'uri': 'spotify:episode:e$n', 'id': 'e$n', 'type': 'episode', 'name': 'Episodio número $n',
+  'duration_ms': 2700000, 'release_date': '2026-11-0${n % 9 + 1}', 'images': _img(n + 2),
+};
+Object? _cuerpo;
+bool _pcActivo = false;
 
 class _ApiFalsa extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest r) async {
     _peticiones.add('${r.method} ${r.url.path}');
+    if (r is http.Request && r.body.isNotEmpty) _cuerpo = jsonDecode(r.body);
     final desde = int.parse(r.url.queryParameters['offset'] ?? '0');
     Map<String, dynamic> pag(List<Object?> l, {int? total, bool mas = false}) =>
         {'items': l, 'total': total ?? l.length, 'next': mas ? 'x' : null};
     List<T> n<T>(int c, T Function(int) f) => List.generate(c, f);
     final ruta = r.url.path.replaceFirst('/v1', '');
     final Object cuerpo = switch (ruta) {
+      '/me/playlists' when r.method == 'POST' => {..._lista(0), 'id': 'nueva', 'uri': 'spotify:playlist:nueva', 'name': 'Verano'},
+      '/me/shows' => pag(n(3, (i) => {'show': _programa(i)})),
+      '/me/player/devices' => {
+        'devices': [
+          {'id': 'Móvil', 'name': 'Móvil', 'type': 'Smartphone', 'is_active': false},
+          {'id': 'pc', 'name': 'NeoFy en el PC', 'type': 'Computer', 'is_active': _pcActivo},
+        ],
+      },
       '/me/playlists' => pag(n(6, _lista)),
       '/me/albums' => pag(n(5, (i) => {'album': _album(i)})),
       '/me/following' => {'artists': pag(n(4, _artista))},
@@ -83,7 +105,13 @@ class _ApiFalsa extends http.BaseClient {
       '/me/top/tracks' => pag(n(8, _pista)),
       '/browse/new-releases' => {'albums': pag(n(6, _album))},
       '/me/library/contains' => [true],
+      '/me/player/queue' => {'queue': n(6, (i) => _pista(i + 1))},
       // Una lista de 1000, con una entrada nula por pagina como hace Spotify.
+      _ when ruta.startsWith('/shows/') && ruta.endsWith('/episodes') => pag(n(12, _episodio)),
+      _ when ruta.startsWith('/shows/') => {..._programa(0), 'description': 'Entrevistas y discos nuevos, cada semana.'},
+      _ when ruta.startsWith('/tracks/') => _pista(1),
+      _ when ruta.startsWith('/artists/') && ruta.split('/').length == 3 => _artista(1),
+      _ when ruta.endsWith('/related-artists') => {'artists': n(4, _artista)},
       _ when ruta.startsWith('/playlists/') || ruta == '/me/tracks' => pag(
         [null, ...n(49, (i) => {'item': _pista(desde + i)})],
         total: 1000,
@@ -94,6 +122,7 @@ class _ApiFalsa extends http.BaseClient {
       '/search' => {
         'tracks': pag(n(6, _pista)), 'artists': pag(n(4, _artista)),
         'albums': pag(n(5, _album)), 'playlists': pag([null, ...n(5, _lista)]),
+        'shows': pag(n(3, _programa)), 'episodes': pag(n(3, _episodio)),
       },
       _ => <String, dynamic>{},
     };
@@ -101,7 +130,23 @@ class _ApiFalsa extends http.BaseClient {
   }
 }
 
+class _LrclibFalso extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest r) async {
+    final letra = {
+      'id': 1, 'trackName': 'Marea baja', 'artistName': 'Las Orillas', 'albumName': 'x', 'duration': 201,
+      'syncedLyrics': '[00:10.00] La orilla se ha quedado sin nosotros\n[01:12.00] Baja la marea y no decimos nada\n'
+          '[01:20.00] Queda un barco en la arena\n[01:31.00]\n[01:40.00] Y la casa con las luces encendidas\n[02:00.00] Baja la marea',
+    };
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(jsonEncode(r.url.path.endsWith('search') ? [letra] : letra))), 200);
+  }
+}
+
+late String _dir;
+
 Future<Servicios> _servicios(String dir) async {
+  _dir = dir;
   final motor = Motor();
   return Servicios(
     motor: motor,
@@ -110,6 +155,7 @@ Future<Servicios> _servicios(String dir) async {
     carpetas: await CarpetasStore.abrir(dir),
     ajustes: await Ajustes.abrir(dir, CanalActualizacion.preview),
     updater: Updater(motor: motor, cliente: _ApiFalsa()),
+    letras: Lrclib(cliente: _LrclibFalso(), agente: 'prueba'),
   );
 }
 
@@ -151,19 +197,69 @@ Future<Servicios> _montar(WidgetTester t, {Size tam = const Size(393, 852), doub
   addTearDown(t.platformDispatcher.clearAllTestValues);
   _ordenes.clear();
   _peticiones.clear();
+  _cuerpo = null;
+  _pcActivo = false;
   debugDisableShadows = false; // las capturas llevan sombras reales
   t.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('neofy/engine'), (m) async {
+    if (m.method == 'temporizador') _ordenes.add(('temporizador', '${m.arguments['minutos']}'));
+    if (m.method == 'compartir') _ordenes.add(('compartir', m.arguments['texto'] as String));
     if (m.method == 'comando') _ordenes.add((m.arguments['cmd'] as String, m.arguments['arg'] as String));
-    return switch (m.method) { 'token' => 'tk', 'version' => 'librespot 0.8.0', _ => null };
+    return switch (m.method) {
+      'creditos' => jsonEncode({
+        'roleCredits': [
+          {'roleTitle': 'Written by', 'artists': [{'name': 'Nora Vidal'}, {'name': 'Leo Sanz'}]},
+        ],
+      }),
+      'dirDatos' => _dir,
+      'token' => 'tk', 'version' => 'librespot 0.8.0', _ => null };
   });
   late Servicios s;
   await t.runAsync(() async {
     s = await _servicios(Directory.systemTemp.createTempSync('neofy').path);
+    await s.ajustes.fijarIdioma('es');
   });
   if (conectar) _conectar(s);
   await t.pumpWidget(RepaintBoundary(key: _raiz, child: ServiciosScope(servicios: s, child: const RaizNeoFy())));
   await _asentar(t);
   return s;
+}
+
+/// Contraste entre el color declarado de cada texto y el fondo que tiene
+/// debajo de verdad. La guia de Flutter compara los pixeles mas repetidos y con
+/// letra fina de 12 px mide el suavizado del borde, no el color.
+Future<void> _comprobarContraste(WidgetTester t, String pantalla) async {
+  final caja = _raiz.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final (ancho, alto, px) = (await t.runAsync(() async {
+    final img = await caja.toImage();
+    final datos = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
+    return (img.width, img.height, datos);
+  }))!;
+  var mirados = 0;
+  for (final e in find.byType(RichText).hitTestable().evaluate()) {
+    final r = e.renderObject! as RenderParagraph;
+    final texto = r.text.toPlainText();
+    final color = r.text.style?.color;
+    // Los iconos son una letra de una fuente privada.
+    if (color == null || texto.trim().isEmpty || texto.runes.first >= 0xe000) continue;
+    final zona = (r.localToGlobal(Offset.zero) & r.size).intersect(Offset.zero & Size(ancho * 1.0, alto * 1.0));
+    if (zona.isEmpty) continue;
+    final cuenta = <int, int>{};
+    for (var y = zona.top.floor(); y < zona.bottom.floor(); y++) {
+      for (var x = zona.left.floor(); x < zona.right.floor(); x++) {
+        final i = (y * ancho + x) * 4;
+        final v = px[i] << 16 | px[i + 1] << 8 | px[i + 2];
+        // Un titulo grueso puede tener mas letra que fondo.
+        if (v != color.toARGB32() & 0xFFFFFF) cuenta[v] = (cuenta[v] ?? 0) + 1;
+      }
+    }
+    expect(cuenta, isNotEmpty, reason: '$pantalla: «$texto» no se ve');
+    final fondo = Color(0xFF000000 | cuenta.entries.reduce((a, b) => a.value >= b.value ? a : b).key);
+    final c = contraste(Color.alphaBlend(color, fondo), fondo);
+    final grande = (r.text.style?.fontSize ?? 14) >= 18;
+    expect(c, greaterThanOrEqualTo(grande ? 3 : 4.5), reason: '$pantalla: «$texto» $color sobre $fondo');
+    mirados++;
+  }
+  expect(mirados, greaterThan(3), reason: pantalla);
 }
 
 Future<void> _desmontar(WidgetTester t) async {
@@ -238,6 +334,303 @@ void main() {
     expect(t.takeException(), isNull);
     await _desmontar(t);
   });
+
+  testWidgets('cola y letra', (t) async {
+    final s = await _montar(t);
+    _sonar(s);
+    await _asentar(t);
+    await t.tap(find.byType(MiniReproductor));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Letra'));
+    await _foto(t, '15-letra');
+    Color color(String l) => t.widget<AnimatedDefaultTextStyle>(
+      find.ancestor(of: find.text(l), matching: find.byType(AnimatedDefaultTextStyle)).first).style.color!;
+    expect(color('Baja la marea y no decimos nada'), Colors.white);
+    // Tocar una linea lleva la cancion a ese momento.
+    await t.tap(find.text('Queda un barco en la arena'));
+    expect(_ordenes.last, ('posicion', '80000'));
+    s.motor.procesar({'t': 'posicion', 'pos': 80000});
+    await t.pump(const Duration(milliseconds: 500));
+    expect(color('Queda un barco en la arena'), Colors.white);
+    await t.tap(find.byTooltip('Cerrar letra'));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Cola'));
+    await _foto(t, '16-cola');
+    await t.tap(find.text('Norte').last);
+    expect(_ordenes.last, ('saltar', '3'));
+    expect(t.takeException(), isNull);
+    await _desmontar(t);
+  });
+
+  testWidgets('un corte de red conserva la pantalla y se recupera solo', (t) async {
+    final s = await _montar(t);
+    _sonar(s);
+    s.motor.procesar({'t': 'reconectando'});
+    await _foto(t, '17-sin-conexion');
+    expect(find.textContaining('Sin conexión con Spotify'), findsOneWidget);
+    expect(find.text('Iniciar sesión con Spotify'), findsNothing);
+    expect(find.byType(MiniReproductor), findsOneWidget);
+    expect(s.motor.pista, isNotNull);
+    _conectar(s);
+    await _asentar(t);
+    expect(find.textContaining('Sin conexión con Spotify'), findsNothing);
+    await _desmontar(t);
+  });
+
+  testWidgets('añadir a la cola va a este movil', (t) async {
+    final s = await _montar(t);
+    _sonar(s);
+    await _asentar(t);
+    await t.longPress(find.text('Azoteas').first);
+    await _asentar(t);
+    await t.tap(find.text('Añadir a la cola'));
+    await _asentar(t);
+    expect(_peticiones, contains('POST /v1/me/player/queue'));
+    expect(find.text('Añadida a la cola'), findsOneWidget);
+    await _desmontar(t);
+  });
+
+  testWidgets('playlists: crear, añadir, quitar y ordenar', (t) async {
+    final s = await _montar(t);
+    await t.tap(find.text('Biblioteca'));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Crear'));
+    await _foto(t, '30-crear');
+    await t.tap(find.text('Nueva playlist'));
+    await _asentar(t);
+    await t.enterText(find.byType(TextField), 'Verano');
+    await t.tap(find.text('Guardar'));
+    await _asentar(t);
+    expect(_peticiones, contains('POST /v1/me/playlists'));
+    expect(_cuerpo, {'name': 'Verano', 'public': false});
+    expect(find.text('Verano'), findsWidgets);
+
+    // La nueva es propia: el menu de una cancion permite quitarla.
+    await t.longPress(find.text('Azoteas').first);
+    await _foto(t, '31-menu-cancion');
+    await t.tap(find.text('Quitar de esta playlist'));
+    await _asentar(t);
+    expect(_peticiones, contains('DELETE /v1/playlists/nueva/items'));
+    expect(_cuerpo, {'tracks': [{'uri': 'spotify:track:t1'}]});
+    expect(find.text('Azoteas'), findsNothing);
+
+    await t.longPress(find.text('Norte').first);
+    await _asentar(t);
+    await t.tap(find.text('Añadir a una playlist'));
+    await _foto(t, '32-anadir-a');
+    // Solo salen las que se pueden editar.
+    expect(find.text('Cocina'), findsNothing);
+    await t.tap(find.text('Entrenar').last);
+    await _asentar(t);
+    expect(_peticiones, contains('POST /v1/playlists/p2/items'));
+    expect(_cuerpo, {'uris': ['spotify:track:t3']});
+
+    await t.tap(find.byTooltip('Buscar en la lista'));
+    await t.pump();
+    await t.enterText(find.byType(TextField), 'kilometro');
+    for (var i = 0; i < 12; i++) {
+      await _asentar(t);
+    }
+    await _foto(t, '33-filtro');
+    expect(find.text('Kilómetro cero'), findsOneWidget);
+    expect(find.text('Norte'), findsNothing);
+    await t.tap(find.text('Kilómetro cero'));
+    expect(_ordenes.last.$1, 'cargarPistas');
+    expect(_ordenes.last.$2, startsWith('0|spotify:track:t5'));
+    expect(s.motor.contextoUri, 'spotify:playlist:nueva');
+    expect(t.takeException(), isNull);
+    await _desmontar(t);
+  });
+
+  testWidgets('pódcasts: biblioteca, episodios y mandos', (t) async {
+    final s = await _montar(t);
+    await t.tap(find.text('Biblioteca'));
+    await _asentar(t);
+    await t.tap(find.text('Pódcasts'));
+    await _asentar(t);
+    await t.tap(find.text('La hora azul'));
+    await _foto(t, '34-podcast');
+    expect(find.text('Entrevistas y discos nuevos, cada semana.'), findsOneWidget);
+    expect(find.textContaining('45 min'), findsWidgets);
+    await t.tap(find.text('Episodio número 1'));
+    expect(_ordenes.last, ('cargar', 'spotify:show:s0#spotify:episode:e1'));
+    s.motor.procesar({'t': 'pista', 'uri': 'spotify:episode:e1', 'nombre': 'Episodio número 1', 'artistas': 'La hora azul', 'album': '', 'dur': 5400000});
+    s.motor.procesar({'t': 'estado', 's': 'paused', 'pos': 60000});
+    await _asentar(t);
+    await t.tap(find.byType(MiniReproductor));
+    await _foto(t, '35-episodio');
+    expect(find.text('1:30:00'), findsOneWidget);
+    await t.tap(find.byTooltip('Avanzar 30 segundos'));
+    expect(_ordenes.last, ('posicion', '90000'));
+    expect(find.byTooltip('Letra'), findsNothing);
+    await _desmontar(t);
+  });
+
+  testWidgets('pasar la musica entre dispositivos', (t) async {
+    final s = await _montar(t);
+    _sonar(s);
+    await _asentar(t);
+    await t.tap(find.byType(MiniReproductor));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Dispositivos'));
+    await _foto(t, '36-dispositivos');
+    await t.tap(find.text('NeoFy en el PC'));
+    await _asentar(t);
+    expect(_peticiones, contains('PUT /v1/me/player'));
+    expect(_cuerpo, {'device_ids': ['pc'], 'play': true});
+    _pcActivo = true;
+    s.motor.procesar({'t': 'estado', 's': 'paused', 'pos': 80000});
+    s.motor.procesar({'t': 'aqui', 'v': false});
+    await _asentar(t);
+    await t.tap(find.byTooltip('Cerrar reproductor'));
+    await _foto(t, '37-suena-en-otro');
+    expect(find.text('Suena en NeoFy en el PC'), findsOneWidget);
+    await t.tap(find.text('Escuchar aquí'));
+    await _asentar(t);
+    expect(_cuerpo, {'device_ids': ['Móvil'], 'play': true});
+    s.motor.procesar({'t': 'estado', 's': 'playing', 'pos': 80000});
+    await _asentar(t);
+    expect(find.textContaining('Suena en'), findsNothing);
+    await _desmontar(t);
+  });
+
+  testWidgets('temporizador, creditos, artista desde el reproductor y aleatorio inteligente', (t) async {
+    final s = await _montar(t);
+    _sonar(s);
+    await _asentar(t);
+    await t.tap(find.byType(MiniReproductor));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Temporizador de apagado'));
+    await _foto(t, '38-temporizador');
+    await t.tap(find.text('30 minutos'));
+    await _asentar(t);
+    expect(_ordenes.last, ('temporizador', '30'));
+
+    s.motor.procesar({'t': 'aleatorio', 'v': true});
+    await t.pump();
+    await t.tap(find.byTooltip('Aleatorio'));
+    for (var i = 0; i < 5; i++) {
+      await _asentar(t);
+    }
+    expect(s.motor.inteligente, isTrue);
+    expect(_ordenes.last.$1, 'cargarPistas');
+    // Sigue la que suena, por donde iba, y detras la mezcla.
+    expect(_ordenes.last.$2, matches(RegExp(r'^0@7\d{4}\|spotify:track:t0,')));
+    expect(find.byTooltip('Aleatorio inteligente'), findsOneWidget);
+
+    await t.tap(find.byTooltip('Más opciones'));
+    await _asentar(t);
+    await t.tap(find.text('Créditos'));
+    await _foto(t, '39-creditos');
+    expect(find.text('Nora Vidal, Leo Sanz'), findsOneWidget);
+    expect(find.text('Composición'), findsOneWidget);
+    await t.tapAt(const Offset(20, 20));
+    await _asentar(t);
+    await t.tap(find.byTooltip('Más opciones'));
+    await _asentar(t);
+    await t.tap(find.text('Compartir'));
+    await _asentar(t);
+    expect(_ordenes.last, ('compartir', 'https://open.spotify.com/track/t0'));
+    await t.tap(find.byTooltip('Más opciones'));
+    await _asentar(t);
+    await t.tap(find.text('Ir al artista'));
+    await _foto(t, '40-artista');
+    expect(find.byType(Reproductor), findsNothing);
+    expect(find.text('Populares'), findsOneWidget);
+    await _desmontar(t);
+  });
+
+  testWidgets('ajustes: idioma, calidad, transiciones y aspecto', (t) async {
+    final s = await _montar(t);
+    await t.tap(find.byTooltip('Ajustes'));
+    await _asentar(t);
+    Future<void> elegir(String fila, String opcion) async {
+      await t.scrollUntilVisible(find.text(fila), 120, scrollable: find.byType(Scrollable).last);
+      await t.tap(find.text(fila));
+      await _asentar(t);
+      await t.tap(find.text(opcion).last);
+      // Escribe varios archivos de verdad, uno detras de otro.
+      for (var i = 0; i < 3; i++) {
+        await _asentar(t);
+      }
+    }
+
+    await elegir('Calidad del audio', 'Alta · 320 kbit/s');
+    expect(_ordenes.last, ('rehacer', ''));
+    expect(jsonDecode(File('$_dir/motor.json').readAsStringSync()), {'bitrate': 320, 'cacheMb': 256});
+    await elegir('Transiciones', 'Crossfade');
+    expect(File('$_dir/transiciones').readAsStringSync(), 'crossfade 5\n');
+    expect(find.byType(Slider), findsOneWidget);
+    await _foto(t, '41-ajustes-audio');
+    await t.runAsync(() => s.ajustes.fijarAspecto(clasico: true, acento: '#3D91F4'));
+    await t.drag(find.byType(ListView).last, const Offset(0, 900));
+    await _asentar(t);
+    await elegir('Idioma', 'English');
+    // Cambia al momento y sin salir de Ajustes.
+    expect(find.text('Audio quality'), findsOneWidget);
+    await t.drag(find.byType(ListView).last, const Offset(0, 900));
+    await _foto(t, '42-ajustes-ingles');
+    expect(find.text('Settings'), findsOneWidget);
+    final otra = (await t.runAsync(() => Ajustes.abrir(_dir, CanalActualizacion.preview)))!;
+    expect((otra.calidad, otra.transicion, otra.idiomaElegido), (320, 'crossfade', 'en'));
+    aspecto.value = (clasico: false, acento: '');
+    await _desmontar(t);
+  });
+
+  testWidgets('busquedas recientes y biblioteca fijada', (t) async {
+    final s = await _montar(t);
+    await t.tap(find.text('Buscar'));
+    await _asentar(t);
+    await t.enterText(find.byType(TextField), 'marea');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await _asentar(t);
+    await _foto(t, '43-buscar-todo');
+    await t.tap(find.byTooltip('Borrar'));
+    await _foto(t, '44-recientes');
+    expect(find.text('Búsquedas recientes'), findsOneWidget);
+    await t.tap(find.byTooltip('Quitar'));
+    await _asentar(t);
+    expect(find.text('Búsquedas recientes'), findsNothing);
+    await t.runAsync(() => s.ajustes.alternarFijado('spotify:playlist:p4'));
+    await t.tap(find.text('Biblioteca'));
+    await _foto(t, '45-fijada');
+    expect(t.getTopLeft(find.text('Viernes')).dy, lessThan(t.getTopLeft(find.text('Para conducir')).dy));
+    await _desmontar(t);
+  });
+
+  testWidgets('una cuenta sin Premium lo dice', (t) async {
+    final s = await _montar(t);
+    s.motor.procesar({'t': 'cuenta', 'tipo': 'free'});
+    await _foto(t, '46-free');
+    expect(find.textContaining('no es Premium'), findsOneWidget);
+    await _desmontar(t);
+  });
+
+  for (final brillo in [ThemeMode.dark, ThemeMode.light]) {
+    testWidgets('accesibilidad: ${brillo.name}', (t) async {
+      final manejador = t.ensureSemantics();
+      final s = await _montar(t);
+      modoRendimiento.value = true; // colores fijos: el contraste no depende de la portada
+      await t.runAsync(() => s.ajustes.fijarBrillo(brillo));
+      _sonar(s);
+      Future<void> revisar(String pantalla) async {
+        await _asentar(t);
+        await expectLater(t, meetsGuideline(labeledTapTargetGuideline), reason: pantalla);
+        await expectLater(t, meetsGuideline(androidTapTargetGuideline), reason: pantalla);
+        await _comprobarContraste(t, pantalla);
+      }
+
+      await revisar('inicio');
+      await t.tap(find.text('Biblioteca'));
+      await revisar('biblioteca');
+      await t.tap(find.text('Canciones que te gustan').last);
+      await revisar('lista');
+      await t.tap(find.byType(MiniReproductor));
+      await revisar('reproductor');
+      await _desmontar(t);
+      manejador.dispose();
+    });
+  }
 
   testWidgets('menu, ajustes, acceso y tema claro', (t) async {
     final s = await _montar(t);

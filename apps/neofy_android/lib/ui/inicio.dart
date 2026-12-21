@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/idioma.dart';
 import '../core/web_api.dart';
 import 'ajustes.dart';
 import 'app.dart';
@@ -17,6 +18,7 @@ class PestanaInicio extends StatefulWidget {
 
 class _PestanaInicioState extends State<PestanaInicio> {
   final _y = ValueNotifier(0.0);
+  final _conexion = ValueNotifier(false);
 
   @override
   void initState() {
@@ -30,6 +32,7 @@ class _PestanaInicioState extends State<PestanaInicio> {
   void _cargarAlConectar() {
     if (!mounted) return;
     final s = ServiciosScope.de(context);
+    _conexion.value = s.motor.reconectando;
     if (s.motor.conectado && s.inicio.error == null) s.inicio.cargar();
   }
 
@@ -42,6 +45,7 @@ class _PestanaInicioState extends State<PestanaInicio> {
   @override
   void dispose() {
     _y.dispose();
+    _conexion.dispose();
     super.dispose();
   }
 
@@ -61,7 +65,7 @@ class _PestanaInicioState extends State<PestanaInicio> {
             RefreshIndicator(
               onRefresh: () => s.inicio.cargar(forzar: true),
               child: ListenableBuilder(
-                listenable: s.inicio,
+                listenable: Listenable.merge([s.inicio, _conexion]),
                 builder: (context, _) {
                   final i = s.inicio;
                   final accesos = i.accesosRapidos();
@@ -82,10 +86,10 @@ class _PestanaInicioState extends State<PestanaInicio> {
                             child: Row(
                               children: [
                                 Expanded(
-                                  child: Text('Inicio', style: Theme.of(context).textTheme.headlineSmall),
+                                  child: Text(tr('Inicio'), style: Theme.of(context).textTheme.headlineSmall),
                                 ),
                                 IconButton(
-                                  tooltip: 'Ajustes',
+                                  tooltip: tr('Ajustes'),
                                   icon: Icon(Icons.settings_outlined, color: c.onSurface),
                                   onPressed: () => abrirPagina(context, const PaginaAjustes()),
                                 ),
@@ -98,8 +102,14 @@ class _PestanaInicioState extends State<PestanaInicio> {
                         SliverToBoxAdapter(
                           child: Aviso(
                             i.error!,
-                            accion: 'Reintentar',
+                            accion: tr('Reintentar'),
                             alPulsar: () => i.cargar(forzar: true),
+                          ),
+                        )
+                      else if (i.vacio && s.motor.reconectando)
+                        SliverToBoxAdapter(
+                          child: Aviso(
+                            tr('Inicio se cargará cuando vuelva la conexión. Tus carpetas están en Biblioteca.'),
                           ),
                         )
                       else if (i.vacio && (i.cargando || !s.motor.conectado))
@@ -127,7 +137,7 @@ class _PestanaInicioState extends State<PestanaInicio> {
   }
 
   Widget _seccion(String titulo, List<Item> items) => SliverToBoxAdapter(
-    child: items.isEmpty ? null : Estanteria(titulo: titulo, items: items),
+    child: items.isEmpty ? null : Estanteria(titulo: tr(titulo), items: items),
   );
 }
 
@@ -179,7 +189,7 @@ class _Accesos extends StatelessWidget {
   Widget build(BuildContext context) {
     final tarjetas = [
       _Acceso(
-        titulo: 'Canciones que te gustan',
+        titulo: nombreDe(kMeGustan),
         portada: const PortadaMeGusta(tam: 56, radio: 0),
         uri: kMeGustan.uri,
         onTap: () => abrirItem(context, kMeGustan),

@@ -12,6 +12,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  neofy_core:
+    path: ../../packages/neofy_core
   http: ^1.2.0
   crypto: ^3.0.3
   path: ^1.9.0
@@ -25,6 +27,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/neofy.png
+    - assets/licencias/
   fonts:
     - family: Figtree
       fonts:

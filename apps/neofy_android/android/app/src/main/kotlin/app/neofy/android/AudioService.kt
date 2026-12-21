@@ -23,6 +23,8 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.net.wifi.WifiManager
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -37,9 +39,16 @@ class AudioService : Service() {
     @Volatile private var activo = false
     private var hilo: Thread? = null
     private var foco: AudioFocusRequest? = null
+    private var tieneFoco = false
+    private var reanudar = false // tras una llamada o un aviso
     private var sesion: MediaSession? = null
     private val principal = Handler(Looper.getMainLooper())
     private val ocioso = Runnable { detener() }
+    private val apagado = Runnable { apagarPorTiempo() }
+    private var pistaDeApagado: String? = null // apagar al acabar esta cancion
+    private var uri = ""
+    private var cpu: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
 
     private var titulo = "NeoFy"
     private var artista = ""
@@ -68,6 +77,7 @@ class AudioService : Service() {
             ACCION_ALTERNAR -> NativeEngine.nativeCommand("alternar", "")
             ACCION_SIGUIENTE -> NativeEngine.nativeCommand("siguiente", "")
             ACCION_ANTERIOR -> NativeEngine.nativeCommand("anterior", "")
+            ACCION_TEMPORIZADOR -> programarApagado(intent.getIntExtra("minutos", 0))
             else -> iniciar()
         }
         return START_NOT_STICKY
@@ -77,7 +87,6 @@ class AudioService : Service() {
         if (activo) { programarOcio(); return } // una sola instancia
         crearCanal()
         startForeground(ID_NOTIF, notificacion(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val atributos = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -86,12 +95,17 @@ class AudioService : Service() {
             .setAudioAttributes(atributos)
             .setOnAudioFocusChangeListener { cambio ->
                 when (cambio) {
-                    AudioManager.AUDIOFOCUS_LOSS,
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> NativeEngine.nativeCommand("pausa", "")
+                    AudioManager.AUDIOFOCUS_LOSS -> perderFoco(volvera = false)
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> perderFoco(volvera = true)
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        tieneFoco = true
+                        if (reanudar) NativeEngine.nativeCommand("play", "")
+                        reanudar = false
+                    }
                 }
             }
             .build()
-        audio.requestAudioFocus(foco!!)
+        pedirFoco()
         registerReceiver(ruidoso, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
         sesion = MediaSession(this, "NeoFy").apply {
@@ -107,10 +121,68 @@ class AudioService : Service() {
         NativeEngine.nativeStart()
         NativeEngine.suscribir(oyente)
         activo = true
+        enMarcha = true
+        cpu = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "neofy:audio").apply { setReferenceCounted(false) }
+        @Suppress("DEPRECATION")
+        wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "neofy:audio").apply { setReferenceCounted(false) }
         hilo = Thread({ bucle(atributos) }, "neofy-audio").also { it.start() }
         // Estado ya conocido (p. ej. la pista que acaba de cargar la orden).
         NativeEngine.instantanea().forEach { alEvento(JSONObject(it)) }
         programarOcio()
+    }
+
+    /**
+     * Con la pantalla apagada el movil se duerme entre dos canciones, justo
+     * cuando hay que pedir la siguiente. Solo mientras suena o carga.
+     */
+    private fun mantenerDespierto() {
+        val hace = estado == PlaybackState.STATE_PLAYING || estado == PlaybackState.STATE_BUFFERING
+        if (hace) {
+            // Tope por si se pierde la red cargando: se renueva con cada cambio.
+            cpu?.acquire(if (estado == PlaybackState.STATE_PLAYING) duracion + 60_000L else 60_000L)
+            wifi?.acquire()
+        } else {
+            cpu?.release()
+            wifi?.release()
+        }
+    }
+
+    private fun programarApagado(minutos: Int) {
+        principal.removeCallbacks(apagado)
+        pistaDeApagado = null
+        if (!activo) { stopSelf(); return }
+        val e = JSONObject().put("t", "temporizador")
+        when {
+            minutos > 0 -> {
+                principal.postDelayed(apagado, minutos * 60_000L)
+                e.put("hasta", System.currentTimeMillis() + minutos * 60_000L)
+            }
+            minutos < 0 -> { pistaDeApagado = uri; e.put("fin", true) }
+        }
+        NativeEngine.publicar(e.toString())
+    }
+
+    private fun apagarPorTiempo() {
+        NativeEngine.nativeCommand("pausa", "")
+        programarApagado(0)
+    }
+
+    /** Otra app pudo quedarse el foco: se pide al empezar a sonar, no solo al abrir. */
+    private fun pedirFoco() {
+        val f = foco ?: return
+        if (tieneFoco) return
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        tieneFoco = audio.requestAudioFocus(f) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        // Durante una llamada el sistema lo niega: no sonar encima.
+        if (!tieneFoco && estado == PlaybackState.STATE_PLAYING) NativeEngine.nativeCommand("pausa", "")
+    }
+
+    private fun perderFoco(volvera: Boolean) {
+        tieneFoco = false
+        reanudar = volvera && estado == PlaybackState.STATE_PLAYING
+        NativeEngine.nativeCommand("pausa", "")
     }
 
     private fun bucle(atributos: AudioAttributes) {
@@ -152,6 +224,8 @@ class AudioService : Service() {
     private fun alEvento(e: JSONObject) {
         when (e.optString("t")) {
             "pista" -> {
+                uri = e.optString("uri")
+                pistaDeApagado?.let { if (it != uri) apagarPorTiempo() }
                 titulo = e.optString("nombre", "NeoFy")
                 artista = e.optString("artistas")
                 album = e.optString("album")
@@ -166,14 +240,22 @@ class AudioService : Service() {
                     "loading" -> PlaybackState.STATE_BUFFERING
                     else -> PlaybackState.STATE_STOPPED
                 }
-                if (estado == PlaybackState.STATE_PLAYING) principal.removeCallbacks(ocioso)
-                else programarOcio()
+                if (estado == PlaybackState.STATE_PLAYING) {
+                    principal.removeCallbacks(ocioso)
+                    pedirFoco()
+                } else programarOcio()
             }
             "posicion" -> posicion = e.optLong("pos")
+            "reconectando" -> {
+                // El servicio sigue vivo para continuar cuando vuelva la red.
+                if (estado == PlaybackState.STATE_PLAYING) estado = PlaybackState.STATE_BUFFERING
+                programarOcio()
+            }
             "desconectado" -> { detener(); return }
             else -> return
         }
         synchronized(lock) { lock.notifyAll() }
+        mantenerDespierto()
         publicarMetadatos()
         sesion?.setPlaybackState(
             PlaybackState.Builder()
@@ -231,7 +313,13 @@ class AudioService : Service() {
     private fun detener() {
         if (!activo) { stopSelf(); return }
         activo = false
+        enMarcha = false
         principal.removeCallbacks(ocioso)
+        principal.removeCallbacks(apagado)
+        if (pistaDeApagado != null || NativeEngine.hay("temporizador")) NativeEngine.publicar("{\"t\":\"temporizador\"}")
+        pistaDeApagado = null
+        cpu?.release()
+        wifi?.release()
         NativeEngine.quitar(oyente)
         NativeEngine.nativeCommand("pausa", "")
         NativeEngine.nativeTone(false)
@@ -242,10 +330,18 @@ class AudioService : Service() {
         runCatching { unregisterReceiver(ruidoso) }
         foco?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(it) }
         foco = null
+        tieneFoco = false
+        reanudar = false
         sesion?.release()
         sesion = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        NativeEngine.soltarSiSobra()
         stopSelf()
+    }
+
+    /** App cerrada desde recientes: la musica sigue; en pausa no queda nada. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (estado != PlaybackState.STATE_PLAYING && estado != PlaybackState.STATE_BUFFERING) detener()
     }
 
     override fun onDestroy() {
@@ -255,7 +351,7 @@ class AudioService : Service() {
 
     private fun crearCanal() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CANAL, "Reproduccion", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CANAL, getString(R.string.canal), NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -283,15 +379,15 @@ class AudioService : Service() {
             .setContentIntent(abrir)
             .setOnlyAlertOnce(true)
             .setOngoing(jugando)
-            .addAction(accion("Anterior", android.R.drawable.ic_media_previous, ACCION_ANTERIOR))
+            .addAction(accion(getString(R.string.anterior), android.R.drawable.ic_media_previous, ACCION_ANTERIOR))
             .addAction(
                 accion(
-                    if (jugando) "Pausa" else "Reproducir",
+                    getString(if (jugando) R.string.pausa else R.string.reproducir),
                     if (jugando) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                     ACCION_ALTERNAR
                 )
             )
-            .addAction(accion("Siguiente", android.R.drawable.ic_media_next, ACCION_SIGUIENTE))
+            .addAction(accion(getString(R.string.siguiente), android.R.drawable.ic_media_next, ACCION_SIGUIENTE))
         sesion?.let {
             b.setStyle(
                 Notification.MediaStyle().setMediaSession(it.sessionToken).setShowActionsInCompactView(0, 1, 2)
@@ -301,10 +397,13 @@ class AudioService : Service() {
     }
 
     companion object {
+        @Volatile var enMarcha = false
+            private set
         const val ACCION_PARAR = "app.neofy.android.PARAR"
         const val ACCION_ALTERNAR = "app.neofy.android.ALTERNAR"
         const val ACCION_SIGUIENTE = "app.neofy.android.SIGUIENTE"
         const val ACCION_ANTERIOR = "app.neofy.android.ANTERIOR"
+        const val ACCION_TEMPORIZADOR = "app.neofy.android.TEMPORIZADOR"
         private const val CANAL = "reproduccion"
         private const val ID_NOTIF = 1
     }

@@ -23,14 +23,21 @@ ln -sfn "$android" "$motor/librespot-src"
 # Versiones de dependencias: las del Cargo.lock de librespot (reproducible).
 [ -f "$motor/Cargo.lock" ] || cp "$motor/librespot-src/Cargo.lock" "$motor/Cargo.lock"
 
+# ABI del movil; `x86_64` solo sirve para probar en el emulador (probar_emulador.sh).
+abi="${1:-arm64-v8a}"
+case "$abi" in
+  arm64-v8a) destino_rust=aarch64-linux-android ;;
+  x86_64) destino_rust=x86_64-linux-android ;;
+  *) echo "ABI no admitida: $abi" >&2; exit 1 ;;
+esac
 bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
-export AR_aarch64_linux_android="$bin/llvm-ar"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+minuscula="${destino_rust//-/_}"
+export "CC_$minuscula=$bin/${destino_rust}26-clang" "AR_$minuscula=$bin/llvm-ar"
+export "CARGO_TARGET_${minuscula^^}_LINKER=$bin/${destino_rust}26-clang"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$T/neofy-android-target}"
 
-cargo build --release --manifest-path "$motor/Cargo.toml" --target aarch64-linux-android
-destino="$raiz/apps/neofy_android/android/app/src/main/jniLibs/arm64-v8a"
+cargo build --release --manifest-path "$motor/Cargo.toml" --target "$destino_rust"
+destino="${NEOFY_JNILIBS:-$raiz/apps/neofy_android/android/app/src/main/jniLibs}/$abi"
 mkdir -p "$destino"
-cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libneofy_engine.so" "$destino/"
+cp "$CARGO_TARGET_DIR/$destino_rust/release/libneofy_engine.so" "$destino/"
 ls -l "$destino/libneofy_engine.so"

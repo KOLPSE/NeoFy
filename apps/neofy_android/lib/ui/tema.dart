@@ -44,6 +44,66 @@ class Paleta {
     borde: Color(0xFFD2D2D2),
     error: Color(0xFFC62828),
   );
+
+  /// Diseño clasico de escritorio: NeoFy Nocturno y NeoFy Claro.
+  static const clasicaOscura = Paleta(
+    primario: Color(0xFF55DF79),
+    sobrePrimario: Color(0xFF0C1910),
+    fondo: Color(0xFF090909),
+    superficie: Color(0xFF252525),
+    panel: Color(0xFF161616),
+    texto: Color(0xFFF7F7F7),
+    textoTenue: Color(0xFFB8B8B8),
+    borde: Color(0xFF595959),
+    error: Color(0xFFFFA0AA),
+  );
+
+  static const clasicaClara = Paleta(
+    primario: Color(0xFF15803D),
+    sobrePrimario: Color(0xFFFFFFFF),
+    fondo: Color(0xFFEEF0EE),
+    superficie: Color(0xFFE4E7E4),
+    panel: Color(0xFFFFFFFF),
+    texto: Color(0xFF111312),
+    textoTenue: Color(0xFF555956),
+    borde: Color(0xFFA2A8A4),
+    error: Color(0xFFC62828),
+  );
+
+  /// La del diseño y el acento elegidos en Ajustes.
+  static Paleta actual(Brightness brillo) {
+    final oscuro = brillo == Brightness.dark;
+    final a = aspecto.value;
+    final base = a.clasico ? (oscuro ? clasicaOscura : clasicaClara) : (oscuro ? oscura : clara);
+    if (a.acento.isEmpty) return base;
+    final acento = _legible(Color(int.parse('FF${a.acento.substring(1)}', radix: 16)), base, oscuro);
+    return Paleta(
+      primario: acento,
+      sobrePrimario: contraste(acento, Colors.black) > contraste(acento, Colors.white) ? Colors.black : Colors.white,
+      fondo: base.fondo,
+      superficie: base.superficie,
+      panel: base.panel,
+      texto: base.texto,
+      textoTenue: base.textoTenue,
+      borde: base.borde,
+      error: base.error,
+    );
+  }
+
+  /// Aclara u oscurece el acento hasta que se lee sobre fondo y panel, con la
+  /// misma regla que escritorio.
+  static Color _legible(Color c, Paleta p, bool oscuro) {
+    for (var i = 0; i < 34 && [p.fondo, p.panel].any((f) => contraste(c, f) < 4.5); i++) {
+      final h = HSLColor.fromColor(c);
+      c = h.withLightness((h.lightness + (oscuro ? 0.03 : -0.03)).clamp(0.0, 1.0)).toColor();
+    }
+    return c;
+  }
+}
+
+double contraste(Color a, Color b) {
+  final x = a.computeLuminance() + 0.05, y = b.computeLuminance() + 0.05;
+  return x > y ? x / y : y / x;
 }
 
 /// Medidas y movimiento compartidos con escritorio (temas.dart y movimiento.dart).
@@ -73,7 +133,7 @@ Duration duracionNeoFy(BuildContext context, Duration base) =>
 
 ThemeData construirTema(Brightness brillo) {
   final oscuro = brillo == Brightness.dark;
-  final p = oscuro ? Paleta.oscura : Paleta.clara;
+  final p = Paleta.actual(brillo);
   Color mezcla(Color a, Color b, double t) => Color.lerp(a, b, t)!;
   final esquema = ColorScheme(
     brightness: brillo,

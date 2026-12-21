@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'canal.dart';
+import 'idioma.dart';
 import 'motor.dart';
 import 'version.dart';
 
@@ -28,6 +29,7 @@ class Updater extends ChangeNotifier {
     http.Client? cliente,
     CanalActualizacion? canalInicial,
     String? versionActual,
+    this.compilacionActual = kCompilacion,
   }) : _http = cliente ?? http.Client(),
        versionActual = versionActual ?? kVersion,
        _canal = canalInicial ?? canalDeVersion(versionActual ?? kVersion);
@@ -35,6 +37,7 @@ class Updater extends ChangeNotifier {
   final Motor motor;
   final http.Client _http;
   final String versionActual;
+  final String compilacionActual;
   CanalActualizacion _canal;
   int _generacion = 0;
   bool _disposed = false;
@@ -87,10 +90,10 @@ class Updater extends ChangeNotifier {
       if (_disposed || generacion != _generacion) return;
       if (res.statusCode == 404) return _cambiar(EstadoActualizacion.alDia);
       if (res.statusCode != 200) {
-        throw 'El servidor de actualizaciones respondió ${res.statusCode}';
+        throw tr('El servidor de actualizaciones respondió {n}', {'n': res.statusCode});
       }
       final decoded = jsonDecode(res.body);
-      if (decoded is! List) throw 'Respuesta inesperada del servidor';
+      if (decoded is! List) throw tr('Respuesta inesperada del servidor');
       final release = seleccionarRelease(decoded, canalConsulta);
       if (release == null) return _cambiar(EstadoActualizacion.alDia);
 
@@ -98,16 +101,24 @@ class Updater extends ChangeNotifier {
         RegExp('^v'),
         '',
       );
-      if (version.isEmpty) throw 'La release no tiene versión';
+      if (version.isEmpty) throw tr('Respuesta inesperada del servidor');
       // Pasar de Preview a Estable permite cualquier version distinta; Android
       // solo instala encima si el versionCode sube, asi que aqui exigimos mas nueva.
-      if (!esMasNueva(version, versionActual)) {
+      final url = urlApk(release);
+      final compilacion = url == null ? null : compilacionDe(url);
+      // Una Preview se puede volver a publicar con el mismo numero: entonces
+      // manda la fecha de compilacion que lleva el nombre del APK.
+      final mismaMasReciente =
+          version == versionActual &&
+          compilacion != null &&
+          compilacionActual != 'local' &&
+          compilacion.compareTo(compilacionActual) > 0;
+      if (!esMasNueva(version, versionActual) && !mismaMasReciente) {
         return _cambiar(EstadoActualizacion.alDia);
       }
-      final url = urlApk(release);
-      if (url == null) throw 'La release $version no trae APK para Android';
+      if (url == null) throw tr('La versión {v} no trae APK para Android', {'v': version});
 
-      versionDisponible = version;
+      versionDisponible = mismaMasReciente ? '$version · $compilacion' : version;
       notas = release['description'] as String?;
       _urlDescarga = url;
       _cambiar(EstadoActualizacion.disponible);
@@ -127,14 +138,14 @@ class Updater extends ChangeNotifier {
       final res = await _http
           .send(http.Request('GET', Uri.parse(url)))
           .timeout(const Duration(seconds: 30));
-      if (res.statusCode != 200) throw 'La descarga falló (${res.statusCode})';
+      if (res.statusCode != 200) throw tr('La descarga falló ({n})', {'n': res.statusCode});
       final tipo = (res.headers['content-type'] ?? '').toLowerCase();
       if (tipo.startsWith('text/html')) {
-        throw 'La descarga devolvió una página HTML en lugar del APK';
+        throw tr('La descarga no es un APK');
       }
       final total = res.contentLength ?? 0;
       final cache = await motor.dirCache();
-      final destino = File(p.join(cache, 'NeoFy-$versionDisponible.apk'));
+      final destino = File(p.join(cache, 'NeoFy-actualizacion.apk'));
       final temporal = File('${destino.path}.part');
       final sink = temporal.openWrite();
       var recibidos = 0;
@@ -176,7 +187,7 @@ class Updater extends ChangeNotifier {
     try {
       if (!await motor.puedeInstalar()) {
         await motor.permitirInstalar();
-        error = 'Permite instalar desde NeoFy y vuelve a pulsar Instalar.';
+        error = tr('Permite instalar desde NeoFy y vuelve a pulsar Instalar.');
         _cambiar(EstadoActualizacion.listaParaInstalar);
         return false;
       }
@@ -209,6 +220,11 @@ class Updater extends ChangeNotifier {
     }
     return mejor;
   }
+
+  /// Fecha de compilacion (`AAAAMMDD-HHMM`) del nombre del APK.
+  @visibleForTesting
+  static String? compilacionDe(String url) =>
+      RegExp(r'-(\d{8}-\d{4})\.apk$').firstMatch(url)?.group(1);
 
   /// Enlace `.apk` de la release, solo si es https y del host de confianza.
   @visibleForTesting

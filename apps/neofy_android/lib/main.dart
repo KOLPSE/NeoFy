@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,6 +10,14 @@ void main() {
   modoRendimiento.addListener(_ajustarCache);
   _ajustarCache();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  LicenseRegistry.addLicense(() async* {
+    for (final paquete in ['librespot', 'Figtree']) {
+      yield LicenseEntryWithLineBreaks(
+        [paquete],
+        await rootBundle.loadString('assets/licencias/$paquete.txt'),
+      );
+    }
+  });
   runApp(const NeofyAndroid());
 }
 

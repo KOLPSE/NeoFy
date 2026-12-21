@@ -11,6 +11,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Lógica común con apps/neofy_android (Dart puro).
+  neofy_core:
+    path: packages/neofy_core
   http: ^1.2.0
   yaml: ^3.1.4
   crypto: ^3.0.3

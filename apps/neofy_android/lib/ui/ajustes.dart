@@ -5,9 +5,12 @@ import 'package:path/path.dart' as p;
 
 import '../core/almacen.dart';
 import '../core/canal.dart';
+import '../core/idioma.dart';
 import '../core/updater.dart';
 import '../core/version.dart';
 import 'app.dart';
+import 'hoja.dart';
+import 'menu.dart' show confirmar;
 import 'tema.dart';
 
 class PaginaAjustes extends StatefulWidget {
@@ -31,6 +34,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
 
   Future<void> _cerrarSesion() async {
     final s = ServiciosScope.de(context);
+    if (!await confirmar(context, tr('¿Cerrar la sesión de Spotify en este móvil?'), tr('Cerrar sesión'))) return;
     await s.motor.desconectar();
     // Olvida la sesion guardada en el movil: la proxima vez se pide autorizar.
     final dir = await s.motor.dirDatos();
@@ -38,6 +42,9 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
       final d = Directory(p.join(dir, sub));
       if (await d.exists()) await d.delete(recursive: true);
     }
+    final ultima = File(p.join(dir, 'ultima.json'));
+    if (await ultima.exists()) await ultima.delete();
+    await s.ajustes.olvidarBusqueda();
     s.olvidarCuenta();
     s.motor.sesionCerrada();
   }
@@ -47,7 +54,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     final s = ServiciosScope.de(context);
     final c = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Ajustes')),
+      appBar: AppBar(title: Text(tr('Ajustes'))),
       body: ListenableBuilder(
         listenable: Listenable.merge([s.motor, s.ajustes, s.updater]),
         builder: (context, _) => ListView(
@@ -55,45 +62,118 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
           children: [
             _Bloque('Cuenta', [
               ListTile(
-                title: Text(s.motor.usuario ?? 'Sin sesión'),
-                subtitle: Text(s.motor.conectado ? 'Conectado' : 'Conectando…'),
-                trailing: TextButton(onPressed: _cerrarSesion, child: const Text('Cerrar sesión')),
+                title: Text(s.motor.usuario ?? tr('Sin sesión')),
+                subtitle: Text(
+                  [
+                    tr(
+                      s.motor.conectado
+                          ? 'Conectado'
+                          : s.motor.reconectando
+                          ? 'Sin conexión, reintentando'
+                          : 'Conectando…',
+                    ),
+                    if (s.motor.cuenta case final c?) c == 'premium' ? 'Premium' : 'Free',
+                  ].join(' • '),
+                ),
+                trailing: TextButton(onPressed: _cerrarSesion, child: Text(tr('Cerrar sesión'))),
               ),
             ]),
             _Bloque('Aspecto', [
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Segmentado<ThemeMode>(
-                  opciones: const {
-                    ThemeMode.dark: 'Oscuro',
-                    ThemeMode.light: 'Claro',
-                    ThemeMode.system: 'Sistema',
+                  opciones: {
+                    ThemeMode.dark: tr('Oscuro'),
+                    ThemeMode.light: tr('Claro'),
+                    ThemeMode.system: tr('Sistema'),
                   },
                   valor: s.ajustes.brillo,
                   onCambio: s.ajustes.fijarBrillo,
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                child: Segmentado<bool>(
+                  opciones: {false: 'NeoFy', true: tr('Clásico')},
+                  valor: aspecto.value.clasico,
+                  onCambio: (v) => s.ajustes.fijarAspecto(clasico: v),
+                ),
+              ),
+              const _Acentos(),
               SwitchListTile(
-                title: const Text('Modo rendimiento'),
-                subtitle: const Text('Sin colores de portada ni animaciones y con menos memoria'),
+                title: Text(tr('Modo rendimiento')),
+                subtitle: Text(tr('Sin colores de portada ni animaciones y con menos memoria')),
                 value: modoRendimiento.value,
                 onChanged: s.ajustes.fijarRendimiento,
               ),
+              _Eleccion(
+                titulo: 'Idioma',
+                valor: s.ajustes.idiomaElegido,
+                opciones: {'': tr('Idioma del sistema'), ...kIdiomas},
+                onCambio: s.ajustes.fijarIdioma,
+              ),
+            ]),
+            _Bloque('Reproducción', [
+              _Eleccion(
+                titulo: 'Calidad del audio',
+                valor: s.ajustes.calidad,
+                opciones: {
+                  for (final MapEntry(:key, :value) in kCalidades.entries) key: '${tr(value)} · $key kbit/s',
+                },
+                onCambio: (v) async {
+                  await s.ajustes.fijarAudio(calidad: v);
+                  await s.motor.rehacer();
+                },
+              ),
+              _Eleccion(
+                titulo: 'Transiciones',
+                valor: s.ajustes.transicion,
+                opciones: {
+                  'desactivado': tr('Desactivado'),
+                  'crossfade': tr('Crossfade'),
+                  'automix': 'AutoMix',
+                },
+                onCambio: (v) => s.ajustes.fijarTransicion(v, s.ajustes.segundosTransicion),
+              ),
+              if (s.ajustes.transicion == 'crossfade') const _Segundos(),
+            ]),
+            _Bloque('Almacenamiento', [
+              _Eleccion(
+                titulo: 'Música guardada en el móvil',
+                detalle: 'Lo que ya ha sonado no se vuelve a descargar',
+                valor: s.ajustes.cacheMb,
+                opciones: {for (final mb in kTamanosCacheMb) mb: mb < 1024 ? '$mb MB' : '${mb ~/ 1024} GB'},
+                onCambio: (v) async {
+                  await s.ajustes.fijarAudio(cacheMb: v);
+                  await s.motor.rehacer();
+                },
+              ),
+              const _Ocupado(),
             ]),
             _Bloque('Actualizaciones', _actualizaciones(context, s)),
             _Bloque('Diagnóstico', [
               SwitchListTile(
-                title: const Text('Señal de prueba (440 Hz)'),
-                subtitle: const Text('Comprueba la salida de audio sin Spotify'),
+                title: Text(tr('Señal de prueba (440 Hz)')),
+                subtitle: Text(tr('Comprueba la salida de audio sin Spotify')),
                 value: _tono,
                 onChanged: (v) {
                   setState(() => _tono = v);
                   s.motor.tono(v);
                 },
               ),
+              const _Consumo(),
               ListTile(
-                title: const Text('Versión'),
+                title: Text(tr('Versión')),
                 subtitle: Text('$kVersion · $kCompilacion\n$_motor'),
+              ),
+              ListTile(
+                title: Text(tr('Licencias')),
+                onTap: () => showLicensePage(
+                  context: context,
+                  useRootNavigator: true,
+                  applicationName: 'NeoFy',
+                  applicationVersion: kVersion,
+                ),
               ),
               if (s.motor.registro.isNotEmpty)
                 Padding(
@@ -114,25 +194,25 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     final u = s.updater;
     final c = Theme.of(context).colorScheme;
     final texto = switch (u.estado) {
-      EstadoActualizacion.reposo => 'Sin comprobar',
-      EstadoActualizacion.buscando => 'Buscando…',
-      EstadoActualizacion.alDia => 'Estás al día',
-      EstadoActualizacion.disponible => 'Disponible ${u.versionDisponible}',
-      EstadoActualizacion.descargando => 'Descargando ${(u.progreso * 100).round()} %',
-      EstadoActualizacion.listaParaInstalar => 'Lista para instalar ${u.versionDisponible}',
-      EstadoActualizacion.fallo => 'Error: ${u.error}',
+      EstadoActualizacion.reposo => tr('Sin comprobar'),
+      EstadoActualizacion.buscando => tr('Buscando…'),
+      EstadoActualizacion.alDia => tr('Estás al día'),
+      EstadoActualizacion.disponible => tr('Disponible {v}', {'v': u.versionDisponible}),
+      EstadoActualizacion.descargando => tr('Descargando {n} %', {'n': (u.progreso * 100).round()}),
+      EstadoActualizacion.listaParaInstalar => tr('Lista para instalar {v}', {'v': u.versionDisponible}),
+      EstadoActualizacion.fallo => '${u.error}',
     };
     return [
       ListTile(
         title: Text(texto),
         trailing: switch (u.estado) {
-          EstadoActualizacion.disponible => FilledButton(onPressed: u.descargar, child: const Text('Descargar')),
-          EstadoActualizacion.listaParaInstalar => FilledButton(onPressed: u.instalar, child: const Text('Instalar')),
+          EstadoActualizacion.disponible => FilledButton(onPressed: u.descargar, child: Text(tr('Descargar'))),
+          EstadoActualizacion.listaParaInstalar => FilledButton(onPressed: u.instalar, child: Text(tr('Instalar'))),
           EstadoActualizacion.buscando || EstadoActualizacion.descargando => const SizedBox.square(
             dimension: 22,
             child: CircularProgressIndicator(strokeWidth: 2.5),
           ),
-          _ => TextButton(onPressed: u.buscar, child: const Text('Buscar')),
+          _ => TextButton(onPressed: u.buscar, child: Text(tr('Buscar'))),
         },
       ),
       if (u.estado == EstadoActualizacion.descargando) LinearProgressIndicator(value: u.progreso),
@@ -151,8 +231,8 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
       Padding(
         padding: const EdgeInsets.all(12),
         child: Segmentado<CanalActualizacion>(
-          opciones: const {
-            CanalActualizacion.estable: 'Estable',
+          opciones: {
+            CanalActualizacion.estable: tr('Estable'),
             CanalActualizacion.preview: 'Preview',
           },
           valor: s.ajustes.canal,
@@ -163,6 +243,236 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
         ),
       ),
     ];
+  }
+}
+
+/// Consumo de NeoFy desde la lectura anterior. Sirve para medir media hora con
+/// la pantalla apagada sin conectar el movil a un PC.
+class _Consumo extends StatefulWidget {
+  const _Consumo();
+
+  @override
+  State<_Consumo> createState() => _ConsumoState();
+}
+
+typedef _Lectura = ({DateTime hora, int cpuMs, int cargaUah});
+
+class _ConsumoState extends State<_Consumo> {
+  static _Lectura? _anterior;
+  static String? _texto;
+
+  Future<void> _medir() async {
+    final m = await ServiciosScope.de(context).motor.consumo();
+    int n(String k) => (m[k] as num?)?.toInt() ?? 0;
+    final ahora = (hora: DateTime.now(), cpuMs: n('cpuMs'), cargaUah: n('cargaUah'));
+    final antes = _anterior;
+    _anterior = ahora;
+    final partes = [tr('Memoria {n} MiB', {'n': (n('pssKb') / 1024).round()})];
+    if (antes == null) {
+      partes.add(tr('Vuelve a tocar más tarde para ver el gasto desde ahora'));
+    } else {
+      final min = ahora.hora.difference(antes.hora).inSeconds / 60;
+      final cpu = (ahora.cpuMs - antes.cpuMs) / 1000;
+      partes.add(tr('En {m} min: CPU {s} s', {'m': min.toStringAsFixed(1), 's': cpu.toStringAsFixed(1)}));
+      final gasto = (antes.cargaUah - ahora.cargaUah) / 1000;
+      // La cifra de bateria es de todo el movil, no solo de NeoFy.
+      if (m['enchufado'] != true && gasto > 0) partes.add(tr('batería del móvil {n} mAh', {'n': gasto.toStringAsFixed(1)}));
+    }
+    _texto = partes.join(' · ');
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: Text(tr('Consumo')),
+    subtitle: Text(_texto ?? tr('Toca para medir memoria, CPU y batería')),
+    onTap: _medir,
+  );
+}
+
+/// Fila que muestra lo elegido y abre las opciones al tocarla.
+class _Eleccion<V> extends StatelessWidget {
+  const _Eleccion({
+    required this.titulo,
+    required this.valor,
+    required this.opciones,
+    required this.onCambio,
+    this.detalle,
+  });
+  final String titulo;
+  final String? detalle;
+  final V valor;
+  final Map<V, String> opciones;
+  final ValueChanged<V> onCambio;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    return ListTile(
+      title: Text(tr(titulo)),
+      subtitle: Text(
+        [opciones[valor] ?? '', if (detalle != null) tr(detalle!)].join('\n'),
+        style: TextStyle(color: c.onSurfaceVariant),
+      ),
+      trailing: Icon(Icons.chevron_right_rounded, color: c.onSurfaceVariant),
+      onTap: () async {
+        final v = await mostrarHoja<V>(
+          context,
+          titulo: tr(titulo),
+          opciones: (hoja) => [
+            for (final MapEntry(key: v, value: texto) in opciones.entries)
+              OpcionHoja(texto: texto, elegida: v == valor, onTap: () => Navigator.pop(hoja, v)),
+          ],
+        );
+        if (v != null && v != valor) onCambio(v);
+      },
+    );
+  }
+}
+
+class _Acentos extends StatelessWidget {
+  const _Acentos();
+
+  @override
+  Widget build(BuildContext context) {
+    final ajustes = ServiciosScope.de(context).ajustes;
+    final c = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+      child: Wrap(
+        children: [
+          for (final MapEntry(key: hex, value: nombre) in kAcentos.entries)
+            Semantics(
+              button: true,
+              selected: aspecto.value.acento == hex,
+              label: tr(nombre),
+              child: InkResponse(
+                radius: 24,
+                onTap: () => ajustes.fijarAspecto(acento: hex),
+                child: SizedBox.square(
+                  dimension: 48,
+                  child: Center(
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          width: 2,
+                          color: aspecto.value.acento == hex ? c.onSurface : Colors.transparent,
+                        ),
+                      ),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: hex.isEmpty
+                              ? Paleta.oscura.primario
+                              : Color(int.parse('FF${hex.substring(1)}', radix: 16)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Duracion del crossfade: se guarda al soltar.
+class _Segundos extends StatefulWidget {
+  const _Segundos();
+  @override
+  State<_Segundos> createState() => _SegundosState();
+}
+
+class _SegundosState extends State<_Segundos> {
+  late double _v = ServiciosScope.de(context).ajustes.segundosTransicion.toDouble();
+
+  @override
+  Widget build(BuildContext context) {
+    final ajustes = ServiciosScope.de(context).ajustes;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, kMargen, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Slider(
+              min: 1,
+              max: 12,
+              divisions: 11,
+              value: _v,
+              semanticFormatterCallback: (v) => '${v.round()} s',
+              onChanged: (v) => setState(() => _v = v),
+              onChangeEnd: (v) => ajustes.fijarTransicion(ajustes.transicion, v.round()),
+            ),
+          ),
+          SizedBox(width: 36, child: Text('${_v.round()} s', textAlign: TextAlign.end)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lo que ocupa la musica guardada y el boton para vaciarla.
+class _Ocupado extends StatefulWidget {
+  const _Ocupado();
+  @override
+  State<_Ocupado> createState() => _OcupadoState();
+}
+
+class _OcupadoState extends State<_Ocupado> {
+  int? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _medir();
+  }
+
+  Future<Directory> _carpeta() async =>
+      Directory(p.join(await ServiciosScope.de(context).motor.dirDatos(), 'audio'));
+
+  Future<void> _medir() async {
+    var total = 0;
+    try {
+      final d = await _carpeta();
+      if (await d.exists()) {
+        await for (final f in d.list(recursive: true)) {
+          if (f is File) total += await f.length();
+        }
+      }
+    } on FileSystemException {
+      // El motor puede borrar un archivo mientras se cuenta.
+    }
+    if (mounted) setState(() => _bytes = total);
+  }
+
+  Future<void> _vaciar() async {
+    try {
+      final d = await _carpeta();
+      if (await d.exists()) {
+        await for (final f in d.list()) {
+          await f.delete(recursive: true);
+        }
+      }
+    } on FileSystemException {
+      // Lo que este en uso se borrara la proxima vez.
+    }
+    await _medir();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = _bytes;
+    return ListTile(
+      title: Text(tr('Espacio ocupado')),
+      subtitle: Text(b == null ? '…' : '${(b / 1048576).round()} MB'),
+      trailing: TextButton(onPressed: b == null || b == 0 ? null : _vaciar, child: Text(tr('Vaciar'))),
+    );
   }
 }
 
@@ -179,7 +489,7 @@ class _Bloque extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: Text(titulo, style: Theme.of(context).textTheme.titleMedium),
+          child: Text(tr(titulo), style: Theme.of(context).textTheme.titleMedium),
         ),
         Material(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,

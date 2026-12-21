@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:neofy_core/lrclib.dart';
+
 import '../core/almacen.dart';
 import '../core/auth.dart';
 import '../core/canal.dart';
 import '../core/gustos.dart';
+import '../core/idioma.dart';
 import '../core/inicio_store.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
@@ -24,11 +27,58 @@ class Servicios {
     required this.carpetas,
     required this.ajustes,
     required this.updater,
-  }) : inicio = InicioStore(api),
+    Lrclib? letras,
+  }) : letras = letras ?? Lrclib(agente: 'NeoFy (android music player)'),
+       inicio = InicioStore(api),
        gustos = GustosStore(api),
        playlists = Paginador(api.misPlaylists),
        albumes = Paginador(api.misAlbumes),
-       artistas = Paginador(api.misArtistas);
+       artistas = Paginador(api.misArtistas),
+       programas = Paginador(api.misProgramas) {
+    motor.addListener(_alConectar);
+    motor.addListener(_alMoverse);
+  }
+
+  /// Navegador de dentro del armazon: el reproductor abre ahi sus paginas.
+  final navegador = GlobalKey<NavigatorState>();
+
+  /// Nombre del dispositivo que tiene la musica, si no es este.
+  final otroDispositivo = ValueNotifier<String?>(null);
+  bool _aqui = true;
+
+  void _alMoverse() {
+    if (motor.estado == EstadoReproduccion.sonando) otroDispositivo.value = null;
+    if (motor.aqui == _aqui) return;
+    _aqui = motor.aqui;
+    if (!_aqui) mirarOtros();
+  }
+
+  /// Una sola consulta: al conectar, al volver a la app y al irse la musica.
+  Future<void> mirarOtros() async {
+    if (!motor.conectado || motor.estado == EstadoReproduccion.sonando) return;
+    try {
+      final activo = (await api.dispositivos()).where((d) => d.activo && d.id != motor.dispositivo).firstOrNull;
+      if (motor.estado != EstadoReproduccion.sonando) otroDispositivo.value = activo?.nombre;
+    } catch (_) {
+      // Es informativo: sin respuesta no se muestra nada.
+    }
+  }
+
+  /// Letras de LRCLIB, con la misma seleccion que escritorio.
+  final Lrclib letras;
+  bool _conectado = false;
+
+  /// Lo que fallo sin red se vuelve a pedir solo al recuperar la sesion.
+  void _alConectar() {
+    if (motor.conectado == _conectado) return;
+    _conectado = motor.conectado;
+    if (!_conectado) return;
+    mirarOtros();
+    if (inicio.error != null) inicio.cargar(forzar: true);
+    for (final p in [playlists, albumes, artistas, programas]) {
+      if (p.error != null) p.reintentar();
+    }
+  }
 
   final Motor motor;
   final WebApi api;
@@ -41,6 +91,7 @@ class Servicios {
   final Paginador playlists;
   final Paginador albumes;
   final Paginador artistas;
+  final Paginador programas;
 
   static Future<Servicios> crear() async {
     final motor = Motor()..escuchar();
@@ -61,7 +112,8 @@ class Servicios {
     api.olvidarToken();
     inicio.limpiar();
     gustos.limpiar();
-    for (final p in [playlists, albumes, artistas]) {
+    otroDispositivo.value = null;
+    for (final p in [playlists, albumes, artistas, programas]) {
       p.limpiar();
     }
   }
@@ -107,7 +159,7 @@ class _NeofyAndroidState extends State<NeofyAndroid> {
         debugShowCheckedModeBanner: false,
         theme: construirTema(Brightness.dark),
         home: Scaffold(
-          body: snap.hasError ? Center(child: Text('No se pudo iniciar: ${snap.error}')) : null,
+          body: snap.hasError ? Center(child: Text('${tr('No se pudo iniciar')}: ${snap.error}')) : null,
         ),
       );
     },
@@ -116,8 +168,39 @@ class _NeofyAndroidState extends State<NeofyAndroid> {
 
 /// La aplicacion ya con servicios. Las paginas los encuentran por encima del
 /// Navigator, asi que ninguna ruta tiene que volver a envolverlos.
-class RaizNeoFy extends StatelessWidget {
+class RaizNeoFy extends StatefulWidget {
   const RaizNeoFy({super.key});
+
+  @override
+  State<RaizNeoFy> createState() => _RaizNeoFyState();
+}
+
+class _RaizNeoFyState extends State<RaizNeoFy> {
+  @override
+  void initState() {
+    super.initState();
+    idioma.addListener(_repintar);
+    aspecto.addListener(_repintar);
+  }
+
+  @override
+  void dispose() {
+    idioma.removeListener(_repintar);
+    aspecto.removeListener(_repintar);
+    super.dispose();
+  }
+
+  /// Los textos no dependen de ningun InheritedWidget: al cambiar de idioma se
+  /// reconstruye todo sin perder donde se estaba.
+  void _repintar() {
+    void marcar(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(marcar);
+    }
+
+    (context as Element).visitChildren(marcar);
+    setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -144,7 +227,7 @@ class RaizNeoFy extends StatelessWidget {
         home: ListenableBuilder(
           listenable: s.motor,
           builder: (_, _) =>
-              s.motor.conectado || s.motor.conectando ? const Home() : const Login(),
+              s.motor.conCuenta ? const Home() : const Login(),
         ),
       ),
     );

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/auth.dart';
+import '../core/idioma.dart';
 import '../core/version.dart';
 import 'app.dart';
 import 'tema.dart';
@@ -28,7 +29,7 @@ class _LoginState extends State<Login> {
     } on AuthException catch (e) {
       if (mounted) setState(() => _error = e.mensaje);
     } catch (e) {
-      if (mounted) setState(() => _error = 'No se pudo autorizar: $e');
+      if (mounted) setState(() => _error = '${tr('No se pudo autorizar')}: $e');
     } finally {
       if (mounted) setState(() => _esperando = false);
     }
@@ -68,7 +69,7 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 20),
                   Text(
-                    'Tu música de Spotify en este móvil, sin la app oficial. Necesitas una cuenta Premium.',
+                    tr('Tu música de Spotify en este móvil, sin la app oficial. Necesitas una cuenta Premium.'),
                     style: TextStyle(fontSize: 16, height: 1.4, color: c.onSurfaceVariant),
                   ),
                   const SizedBox(height: 36),
@@ -79,13 +80,13 @@ class _LoginState extends State<Login> {
                       shape: const StadiumBorder(),
                     ),
                     child: Text(
-                      _esperando ? 'Esperando al navegador…' : 'Iniciar sesión con Spotify',
+                      tr(_esperando ? 'Esperando al navegador…' : 'Iniciar sesión con Spotify'),
                       style: const TextStyle(fontSize: 16),
                     ),
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Se abre el navegador para autorizar la cuenta. Al terminar, vuelve a NeoFy.',
+                    tr('Se abre el navegador para autorizar la cuenta. Al terminar, vuelve a NeoFy.'),
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13, height: 1.4, color: c.onSurfaceVariant),
                   ),

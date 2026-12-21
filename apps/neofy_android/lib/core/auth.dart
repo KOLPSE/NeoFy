@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
+import 'idioma.dart';
 import 'motor.dart';
 
 class AuthException implements Exception {
@@ -90,7 +91,9 @@ class SpotifyAuth {
     try {
       servidor = await HttpServer.bind(InternetAddress.loopbackIPv4, puerto);
     } on SocketException {
-      throw AuthException('El puerto $puerto está ocupado. Cierra otra autorización e inténtalo de nuevo.');
+      throw AuthException(
+        tr('El puerto {n} está ocupado. Cierra otra autorización e inténtalo de nuevo.', {'n': puerto}),
+      );
     }
     final codigo = Completer<String>();
     final sub = servidor.listen((req) async {
@@ -101,8 +104,8 @@ class SpotifyAuth {
         ..write(
           ok && q.containsKey('code')
               ? '<meta charset=utf-8><body style="font-family:sans-serif;background:#121212;color:#fff;text-align:center;padding:3em">'
-                    '<h2>NeoFy autorizado</h2><p>Ya puedes volver a NeoFy.</p>'
-              : '<meta charset=utf-8><p>Autorización cancelada.</p>',
+                    '<h2>${tr('NeoFy autorizado')}</h2><p>${tr('Ya puedes volver a NeoFy.')}</p>'
+              : '<meta charset=utf-8><p>${tr('Autorización cancelada.')}</p>',
         );
       await req.response.close();
       if (codigo.isCompleted) return;
@@ -110,7 +113,7 @@ class SpotifyAuth {
         codigo.complete(q['code']!);
       } else if (req.uri.path == '/login') {
         codigo.completeError(
-          AuthException('Autorización rechazada (${q['error'] ?? 'sin código'}).'),
+          AuthException('${tr('Autorización rechazada')} (${q['error'] ?? '?'}).'),
         );
       }
     });
@@ -118,7 +121,7 @@ class SpotifyAuth {
       await motor.abrirUrl(urlAutorizacion(desafio(verificador), estado).toString());
       final c = await codigo.future.timeout(
         const Duration(minutes: 3),
-        onTimeout: () => throw AuthException('Se agotó el tiempo de autorización.'),
+        onTimeout: () => throw AuthException(tr('Se agotó el tiempo de autorización.')),
       );
       // El navegador esta delante y Android puede cortar la red a una app en
       // segundo plano: se canjea el codigo al volver a NeoFy.
@@ -142,7 +145,7 @@ class SpotifyAuth {
     try {
       await listo.future.timeout(const Duration(minutes: 3));
     } on TimeoutException {
-      throw AuthException('Vuelve a NeoFy para terminar la autorización.');
+      throw AuthException(tr('Vuelve a NeoFy para terminar la autorización.'));
     } finally {
       oyente.dispose();
     }
@@ -169,8 +172,10 @@ class SpotifyAuth {
       } catch (e) {
         if (i >= esperas.length) {
           throw AuthException(
-            'Sin conexión con accounts.spotify.com ($e). Comprueba la red del móvil '
-            'y que NeoFy tenga permitidos los datos en segundo plano.',
+            tr(
+              'Sin conexión con accounts.spotify.com ({error}). Comprueba la red del móvil y que NeoFy tenga permitidos los datos en segundo plano.',
+              {'error': e},
+            ),
           );
         }
         await Future<void>.delayed(esperas[i]);
@@ -197,7 +202,7 @@ class SpotifyAuth {
     }
     final token = (jsonDecode(res.body) as Map<String, dynamic>)['access_token'];
     if (token is! String || token.isEmpty) {
-      throw AuthException('Respuesta de autorización sin token.');
+      throw AuthException(tr('Respuesta de autorización sin token.'));
     }
     return token;
   }

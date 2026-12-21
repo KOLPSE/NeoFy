@@ -72,6 +72,33 @@ void main() {
     });
   });
 
+  group('misma version, otra compilacion', () {
+    Future<Updater> buscar(String url, String instalada) async {
+      final u = Updater(
+        motor: Motor(),
+        cliente: _ClienteFalso([
+          jsonEncode([release('v1.7.3.119', enlaces: [url])]),
+        ]),
+        versionActual: '1.7.3.119',
+        compilacionActual: instalada,
+      );
+      await u.buscar();
+      return u;
+    }
+
+    const base = 'https://git.neogex.xyz/x/NeoFy-1.7.3.119-android-arm64';
+    test('avisa solo si la publicada es posterior', () async {
+      final nueva = await buscar('$base-20261222-0900.apk', '20261221-2210');
+      expect(nueva.estado, EstadoActualizacion.disponible);
+      expect(nueva.versionDisponible, '1.7.3.119 · 20261222-0900');
+      for (final instalada in ['20261222-0900', '20261223-0000', 'local']) {
+        final u = await buscar('$base-20261222-0900.apk', instalada);
+        expect(u.estado, EstadoActualizacion.alDia, reason: instalada);
+      }
+      expect((await buscar('$base.apk', '20261221-2210')).estado, EstadoActualizacion.alDia);
+    });
+  });
+
   group('autorizacion', () {
     test('PKCE S256 con el vector del RFC 7636', () {
       expect(
@@ -111,6 +138,23 @@ void main() {
       m.sesionCerrada();
       expect(m.conectado, isFalse);
       expect(m.estado, EstadoReproduccion.parado);
+    });
+
+    test('un corte conserva pista y posicion; cerrar sesion no', () {
+      final m = Motor();
+      m.procesar({'t': 'conectado', 'usuario': 'u'});
+      m.procesar({'t': 'contexto', 'uri': 'spotify:album:1', 'nombre': 'Disco'});
+      m.procesar({'t': 'pista', 'uri': 'spotify:track:1', 'dur': 100000});
+      m.procesar({'t': 'estado', 's': 'playing', 'pos': 5000});
+      m.procesar({'t': 'reconectando'});
+      expect(m.conCuenta, isTrue);
+      expect(m.conectado, isFalse);
+      expect(m.pista!.uri, 'spotify:track:1');
+      expect(m.contextoNombre, 'Disco');
+      expect(m.posicionMs, inInclusiveRange(5000, 6000));
+      m.sesionCerrada();
+      expect(m.conCuenta, isFalse);
+      expect(m.pista, isNull);
     });
   });
 

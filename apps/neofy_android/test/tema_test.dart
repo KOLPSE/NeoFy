@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:neofy_android/core/almacen.dart';
 import 'package:neofy_android/ui/tema.dart';
 
 /// Las dos apps comparten diseño: si cambia un color en escritorio, esto avisa.
@@ -36,4 +37,26 @@ void main() {
 
   comparar('temaNeoFyExperimental', Paleta.oscura);
   comparar('temaNeoFyExperimentalClaro', Paleta.clara);
+  comparar('temaNeoFyNocturno', Paleta.clasicaOscura);
+  comparar('temaNeoFyClaro', Paleta.clasicaClara);
+
+  test('los textos se leen con cualquier diseño, brillo y acento', () {
+    for (final clasico in [false, true]) {
+      for (final acento in kAcentos.keys) {
+        aspecto.value = (clasico: clasico, acento: acento);
+        for (final brillo in Brightness.values) {
+          final p = Paleta.actual(brillo);
+          final c = construirTema(brillo).colorScheme;
+          final caso = '$clasico $acento ${brillo.name}';
+          for (final fondo in [p.fondo, p.panel, p.superficie, c.surfaceContainerHighest]) {
+            expect(contraste(p.texto, fondo), greaterThan(4.5), reason: caso);
+            expect(contraste(p.textoTenue, fondo), greaterThan(4.5), reason: caso);
+          }
+          expect(contraste(p.primario, p.panel), greaterThan(4.5), reason: caso);
+          expect(contraste(p.sobrePrimario, p.primario), greaterThan(4.5), reason: caso);
+        }
+      }
+    }
+    aspecto.value = (clasico: false, acento: '');
+  });
 }

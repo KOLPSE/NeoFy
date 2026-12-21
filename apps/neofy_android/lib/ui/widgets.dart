@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../core/almacen.dart';
+import '../core/idioma.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
 import '../core/web_api.dart';
@@ -15,18 +16,24 @@ IconData iconoDe(String tipo) => switch (tipo) {
   'album' => Icons.album_rounded,
   'artist' => Icons.person_rounded,
   'playlist' => Icons.queue_music_rounded,
+  'show' || 'episode' => Icons.podcasts_rounded,
   _ => Icons.music_note_rounded,
 };
 
-String nombreTipo(String tipo) => switch (tipo) {
+String nombreTipo(String tipo) => tr(switch (tipo) {
   'album' => 'Álbum',
   'artist' => 'Artista',
   'playlist' => 'Playlist',
+  'show' => 'Pódcast',
+  'episode' => 'Episodio',
   _ => 'Canción',
-};
+});
 
 String formatoTiempo(int ms) {
   final s = ms ~/ 1000;
+  if (s >= 3600) {
+    return '${s ~/ 3600}:${(s % 3600 ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
   return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 }
 
@@ -298,7 +305,7 @@ class BotonPlay extends StatelessWidget {
     final c = Theme.of(context).colorScheme;
     return Semantics(
       button: true,
-      label: sonando ? 'Pausar' : 'Reproducir',
+      label: tr(sonando ? 'Pausar' : 'Reproducir'),
       excludeSemantics: true,
       onTap: onPressed,
       child: Pulsable(
@@ -342,7 +349,7 @@ class BotonConmutador extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     // Sobre los fondos oscuros del reproductor, el verde es siempre el vivo.
-    final verde = sobreOscuro ? Paleta.oscura.primario : c.primary;
+    final verde = sobreOscuro ? Paleta.actual(Brightness.dark).primario : c.primary;
     return Semantics(
       toggled: activo,
       child: IconButton(
@@ -557,7 +564,7 @@ class _BotonMeGustaState extends State<BotonMeGusta> with SingleTickerProviderSt
     try {
       await ServiciosScope.de(context).gustos.alternar(widget.uri);
     } catch (e) {
-      mensajero.showSnackBar(SnackBar(content: Text('No se pudo guardar: $e')));
+      mensajero.showSnackBar(SnackBar(content: Text('${tr('No se pudo guardar')}: $e')));
     }
   }
 
@@ -569,7 +576,11 @@ class _BotonMeGustaState extends State<BotonMeGusta> with SingleTickerProviderSt
       builder: (context, _) {
         final si = gustos.guardado(widget.uri) ?? false;
         return IconButton(
-          tooltip: si ? 'Quitar de Me gusta' : 'Me gusta',
+          tooltip: tr(
+            widget.uri.contains(':track:')
+                ? (si ? 'Quitar de Me gusta' : 'Me gusta')
+                : (si ? 'Quitar de tu biblioteca' : 'Guardar en tu biblioteca'),
+          ),
           onPressed: _pulsar,
           icon: RotationTransition(
             turns: _giro,
@@ -680,8 +691,9 @@ class FilaItem extends StatelessWidget {
     this.sangria = 0,
     bool conTipo = true,
     String? numero,
-  }) : titulo = item.nombre,
-       subtitulo = [
+    String? detalle,
+  }) : titulo = item.uri == 'spotify:collection:tracks' ? tr(item.nombre) : item.nombre,
+       subtitulo = detalle ?? [
          if (conTipo) nombreTipo(item.tipo),
          if (item.subtitulo.isNotEmpty) item.subtitulo,
        ].join(' • '),
@@ -786,6 +798,44 @@ class _Numero extends StatelessWidget {
   );
 }
 
+String sinAcentos(String s) {
+  const de = 'áàäâãéèëêíìïîóòöôõúùüûñç', a = 'aaaaaeeeeiiiiooooouuuunc';
+  return s.toLowerCase().split('').map((c) {
+    final i = de.indexOf(c);
+    return i < 0 ? c : a[i];
+  }).join();
+}
+
+/// Campo de una linea para filtrar lo que hay debajo.
+class CampoFiltro extends StatelessWidget {
+  const CampoFiltro({super.key, required this.controlador, required this.pista, required this.alCambiar});
+  final TextEditingController controlador;
+  final String pista;
+  final ValueChanged<String> alCambiar;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    return TextField(
+      controller: controlador,
+      autofocus: true,
+      onChanged: alCambiar,
+      style: const TextStyle(fontSize: 15),
+      decoration: InputDecoration(
+        hintText: pista,
+        hintStyle: TextStyle(color: c.onSurfaceVariant),
+        filled: true,
+        fillColor: c.surfaceContainerHigh,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(kRadio),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+}
+
 /// Aviso centrado para listas vacias o con error.
 class Aviso extends StatelessWidget {
   const Aviso(this.texto, {super.key, this.accion, this.alPulsar});
@@ -815,10 +865,13 @@ class Aviso extends StatelessWidget {
 /// Filas de un [Paginador] dentro de un CustomScrollView: se construyen bajo
 /// demanda y piden la pagina siguiente al acercarse al final.
 class SliverPaginado extends StatefulWidget {
-  const SliverPaginado({super.key, required this.lista, required this.fila, this.vacio = 'Aquí no hay nada todavía.'});
+  const SliverPaginado({super.key, required this.lista, required this.fila, required this.vacio, this.vista});
   final Paginador lista;
-  final Widget Function(BuildContext, int) fila;
+  final Widget Function(BuildContext, Item, int) fila;
   final String vacio;
+
+  /// Filtro u orden sobre lo ya cargado.
+  final List<Item> Function(List<Item>)? vista;
 
   @override
   State<SliverPaginado> createState() => _SliverPaginadoState();
@@ -849,16 +902,17 @@ class _SliverPaginadoState extends State<SliverPaginado> {
     listenable: widget.lista,
     builder: (context, _) {
       final l = widget.lista;
-      if (l.items.isEmpty && !l.cargando && !l.hayMas && l.error == null) {
+      final items = widget.vista?.call(l.items) ?? l.items;
+      if (items.isEmpty && !l.cargando && !l.hayMas && l.error == null) {
         return SliverToBoxAdapter(child: Aviso(widget.vacio));
       }
       final pie = l.hayMas || l.error != null;
       return SliverList.builder(
-        itemCount: l.items.length + (pie ? 1 : 0),
+        itemCount: items.length + (pie ? 1 : 0),
         itemBuilder: (context, i) {
-          if (i >= l.items.length) {
+          if (i >= items.length) {
             if (l.error != null) {
-              return Aviso('${l.error}', accion: 'Reintentar', alPulsar: l.reintentar);
+              return Aviso('${l.error}', accion: tr('Reintentar'), alPulsar: l.reintentar);
             }
             _mas();
             return const Padding(
@@ -866,8 +920,8 @@ class _SliverPaginadoState extends State<SliverPaginado> {
               child: Center(child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2.5))),
             );
           }
-          if (i >= l.items.length - 10 && l.hayMas && !l.cargando) _mas();
-          return widget.fila(context, i);
+          if (i >= items.length - 10 && l.hayMas && !l.cargando) _mas();
+          return widget.fila(context, items[i], i);
         },
       );
     },

@@ -6,6 +6,7 @@
 //! Kotlin como JSON, sin sondeos.
 
 mod buffer;
+mod reproduccion;
 mod session;
 mod sink;
 
@@ -103,6 +104,16 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeDisconnect(
     session::desconectar();
 }
 
+/// Ha vuelto la red: no esperar al siguiente intento de reconexion.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeRetry(
+    _env: JNIEnv,
+    _this: JObject,
+    cambio: jboolean,
+) {
+    session::reintentar(cambio != 0);
+}
+
 /// Devuelve "" si salio bien o el motivo del fallo.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeCommand(
@@ -125,6 +136,17 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
     _this: JObject,
 ) -> jstring {
     let r = session::token().unwrap_or_else(|e| format!("ERROR:{e}"));
+    a_jstring(&mut env, &r)
+}
+
+/// Creditos de una cancion (JSON de Spotify) o cadena vacia.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeCredits(
+    mut env: JNIEnv,
+    _this: JObject,
+    id: JString,
+) -> jstring {
+    let r = texto(&mut env, &id).and_then(|id| session::creditos(&id).ok()).unwrap_or_default();
     a_jstring(&mut env, &r)
 }
 

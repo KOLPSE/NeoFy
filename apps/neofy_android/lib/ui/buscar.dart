@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/idioma.dart';
 import '../core/web_api.dart';
 import 'app.dart';
 import 'coleccion.dart';
@@ -28,7 +29,7 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
   bool _buscando = false;
   String? _error;
 
-  static const _secciones = ['Canciones', 'Artistas', 'Álbumes', 'Listas'];
+  static const _secciones = ['Canciones', 'Artistas', 'Álbumes', 'Playlists', 'Pódcasts', 'Episodios'];
 
   @override
   void dispose() {
@@ -89,18 +90,21 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
                 onChanged: _cambio,
                 onSubmitted: (_) {
                   _espera?.cancel();
-                  if (_texto.trim().isNotEmpty) _buscar();
+                  if (_texto.trim().isNotEmpty) {
+                    _recordar();
+                    _buscar();
+                  }
                 },
                 textInputAction: TextInputAction.search,
                 style: const TextStyle(fontSize: 16),
                 decoration: InputDecoration(
-                  hintText: '¿Qué quieres escuchar?',
+                  hintText: tr('¿Qué quieres escuchar?'),
                   hintStyle: TextStyle(color: c.onSurfaceVariant),
                   prefixIcon: Icon(Icons.search_rounded, color: c.onSurface),
                   suffixIcon: _texto.isEmpty
                       ? null
                       : IconButton(
-                          tooltip: 'Borrar',
+                          tooltip: tr('Borrar'),
                           icon: const Icon(Icons.close_rounded),
                           onPressed: () {
                             _campo.clear();
@@ -125,7 +129,7 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilaDeChips(
-                  etiquetas: const ['Todo', ..._secciones],
+                  etiquetas: [tr('Todo'), for (final s in _secciones) tr(s)],
                   elegido: _filtro,
                   onCambio: (i) => setState(() => _filtro = i),
                 ),
@@ -134,10 +138,12 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
             Expanded(
               child: _error != null
                   ? SingleChildScrollView(
-                      child: Aviso(_error!, accion: 'Reintentar', alPulsar: _buscar),
+                      child: Aviso(_error!, accion: tr('Reintentar'), alPulsar: _buscar),
                     )
                   : _texto.trim().isNotEmpty && visibles.isEmpty && !_buscando && _espera?.isActive != true
-                  ? Aviso('Sin resultados para «${_texto.trim()}».')
+                  ? Aviso(tr('Sin resultados para «{texto}».', {'texto': _texto.trim()}))
+                  : _texto.trim().isEmpty
+                  ? _recientes(context)
                   : CustomScrollView(
                       key: PageStorageKey('buscar-$_filtro'),
                       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -147,7 +153,7 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
                             SliverToBoxAdapter(
                               child: Padding(
                                 padding: const EdgeInsets.fromLTRB(kMargen, 16, kMargen, 4),
-                                child: Text(s, style: Theme.of(context).textTheme.titleLarge),
+                                child: Text(tr(s), style: Theme.of(context).textTheme.titleLarge),
                               ),
                             ),
                           SliverList.builder(
@@ -167,11 +173,73 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
     );
   }
 
-  Widget _fila(BuildContext context, List<Item> lista, int i) => lista[i].tipo == 'track'
-      ? FilaPista(pista: lista[i], onTap: () => reproducirDesde(context, lista, i))
+  void _recordar() => ServiciosScope.de(context).ajustes.recordarBusqueda(_texto);
+
+  void _repetir(String texto) {
+    _campo.text = texto;
+    _cambio(texto);
+    _espera?.cancel();
+    _recordar();
+    _buscar();
+  }
+
+  Widget _recientes(BuildContext context) {
+    final ajustes = ServiciosScope.de(context).ajustes;
+    final c = Theme.of(context).colorScheme;
+    return ListenableBuilder(
+      listenable: ajustes,
+      builder: (context, _) => ajustes.busquedas.isEmpty
+          ? const SizedBox.shrink()
+          : ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(kMargen, 8, 4, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(tr('Búsquedas recientes'), style: Theme.of(context).textTheme.titleMedium),
+                      ),
+                      TextButton(onPressed: ajustes.olvidarBusqueda, child: Text(tr('Borrar todo'))),
+                    ],
+                  ),
+                ),
+                for (final b in ajustes.busquedas)
+                  ListTile(
+                    contentPadding: const EdgeInsets.only(left: kMargen, right: 4),
+                    leading: Icon(Icons.history_rounded, color: c.onSurfaceVariant),
+                    title: Text(b, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onTap: () => _repetir(b),
+                    trailing: IconButton(
+                      tooltip: tr('Quitar'),
+                      icon: Icon(Icons.close_rounded, color: c.onSurfaceVariant),
+                      onPressed: () => ajustes.olvidarBusqueda(b),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+
+  // Tocar un resultado es lo que da por buena la busqueda.
+  Widget _fila(BuildContext context, List<Item> lista, int i) => lista[i].suena
+      ? FilaPista(
+          pista: lista[i],
+          onTap: () {
+            _recordar();
+            if (lista[i].tipo == 'episode') {
+              ServiciosScope.de(context).motor.reproducirPistas([lista[i].uri]);
+            } else {
+              reproducirDesde(context, lista, i);
+            }
+          },
+        )
       : FilaItem.deItem(
           lista[i],
-          onTap: () => abrirItem(context, lista[i]),
+          onTap: () {
+            _recordar();
+            abrirItem(context, lista[i]);
+          },
           onLongPress: () => mostrarMenu(context, lista[i]),
         );
 }

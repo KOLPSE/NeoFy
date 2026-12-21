@@ -37,6 +37,9 @@ class Motor extends ChangeNotifier {
 
   bool conectado = false;
   bool conectando = false;
+
+  /// Se corto la red: el motor reintenta solo y conserva lo que sonaba.
+  bool reconectando = false;
   String? usuario;
   String? dispositivo;
   String? error;
@@ -45,6 +48,19 @@ class Motor extends ChangeNotifier {
   bool aleatorio = false;
   bool repetirContexto = false;
   bool repetirPista = false;
+
+  /// Aleatorio que mezcla lo guardado con musica nueva de tus artistas.
+  bool inteligente = false;
+
+  /// La musica suena aqui. En falso, otro dispositivo de la cuenta la tiene.
+  bool aqui = true;
+
+  /// `premium`, `free` u `open`; nulo hasta que Spotify lo dice.
+  String? cuenta;
+
+  /// Apagado programado: a una hora o al acabar la cancion.
+  DateTime? apagadoA;
+  bool apagadoAlFinal = false;
 
   /// Lista, album o artista que suena, si se puso desde este movil.
   String? contextoUri;
@@ -74,12 +90,36 @@ class Motor extends ChangeNotifier {
       case 'conectado':
         conectado = true;
         conectando = false;
+        reconectando = false;
         usuario = e['usuario'] as String?;
         dispositivo = e['dispositivo'] as String?;
         error = null;
-      case 'desconectado':
+      case 'reconectando':
         conectado = false;
         conectando = false;
+        reconectando = true;
+        if (estado == EstadoReproduccion.sonando) {
+          _fijarPosicion(posicionMs);
+          estado = EstadoReproduccion.cargando;
+        }
+      case 'contexto':
+        contextoUri = e['uri'] as String?;
+        contextoNombre = e['nombre'] as String?;
+      case 'aqui':
+        aqui = e['v'] == true;
+      case 'cuenta':
+        cuenta = e['tipo'] as String?;
+      case 'temporizador':
+        final hasta = (e['hasta'] as num?)?.toInt();
+        apagadoA = hasta == null ? null : DateTime.fromMillisecondsSinceEpoch(hasta);
+        apagadoAlFinal = e['fin'] == true;
+      case 'desconectado':
+        aqui = true;
+        cuenta = null;
+        inteligente = false;
+        conectado = false;
+        conectando = false;
+        reconectando = false;
         estado = EstadoReproduccion.parado;
         pista = null;
         contextoUri = null;
@@ -101,6 +141,7 @@ class Motor extends ChangeNotifier {
           'loading' => EstadoReproduccion.cargando,
           _ => EstadoReproduccion.parado,
         };
+        if (estado == EstadoReproduccion.sonando) aqui = true;
         _fijarPosicion((e['pos'] as num?)?.toInt() ?? 0);
       case 'aleatorio':
         aleatorio = e['v'] == true;
@@ -118,6 +159,9 @@ class Motor extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Hay cuenta en este movil, aunque ahora mismo no haya red.
+  bool get conCuenta => conectado || conectando || reconectando;
 
   /// La sesion se cerro desde la interfaz (borrado de credenciales).
   void sesionCerrada() => procesar({'t': 'desconectado'});
@@ -147,6 +191,8 @@ class Motor extends ChangeNotifier {
 
   /// `token` nulo = usar las credenciales guardadas en el movil.
   Future<void> conectar({String? token}) async {
+    // La interfaz se puede recrear con la musica sonando: nada que hacer.
+    if (token == null && (conectado || reconectando)) return;
     conectando = true;
     error = null;
     notifyListeners();
@@ -159,8 +205,13 @@ class Motor extends ChangeNotifier {
   Future<void> abrirUrl(String url) =>
       _m.invokeMethod<void>('abrirUrl', {'url': url});
 
-  Future<String?> comando(String cmd, [String arg = '']) async {
-    final r = await _m.invokeMethod<String>('comando', {'cmd': cmd, 'arg': arg});
+  Future<String?> comando(String cmd, [String arg = '', Map<String, Object?>? contexto]) async {
+    final r = await _m.invokeMethod<String>('comando', {
+      'cmd': cmd,
+      'arg': arg,
+      // Lo guarda el lado nativo para una interfaz recreada.
+      if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
+    });
     if (r != null && r.isNotEmpty) {
       error = '$cmd: $r';
       _anotar(error!);
@@ -182,9 +233,14 @@ class Motor extends ChangeNotifier {
       _m.invokeMethod<void>('instalarApk', {'ruta': ruta});
 
   Future<void> reproducirContexto(String uri, {String? pista, String? nombre, bool aleatorio = false}) {
+    inteligente = false;
     contextoUri = uri;
     contextoNombre = nombre;
-    return comando(aleatorio ? 'cargarAleatorio' : 'cargar', pista == null ? uri : '$uri#$pista');
+    return comando(
+      aleatorio ? 'cargarAleatorio' : 'cargar',
+      pista == null ? uri : '$uri#$pista',
+      {'uri': uri, 'nombre': nombre},
+    );
   }
 
   /// Una lista suelta de canciones, empezando por la de la posicion `desde`.
@@ -192,19 +248,53 @@ class Motor extends ChangeNotifier {
   Future<void> reproducirPistas(
     List<String> uris, {
     int desde = 0,
+    int posicionMs = 0,
     String? contexto,
     String? nombre,
     bool aleatorio = false,
   }) {
+    inteligente = false;
     contextoUri = contexto;
     contextoNombre = nombre;
     return comando(
       aleatorio ? 'cargarPistasAleatorio' : 'cargarPistas',
-      '$desde|${uris.join(',')}',
+      '${posicionMs > 0 ? '$desde@$posicionMs' : desde}|${uris.join(',')}',
+      {'uri': contexto, 'nombre': nombre},
     );
   }
 
-  Future<void> alternarAleatorio() => comando('aleatorio', aleatorio ? '0' : '1');
+  /// Apagado, aleatorio, inteligente. [mezcla] prepara la lista del ultimo.
+  Future<void> ciclarAleatorio(Future<List<String>> Function() mezcla) async {
+    if (inteligente) {
+      inteligente = false;
+      notifyListeners();
+    } else if (!aleatorio) {
+      await comando('aleatorio', '1');
+    } else {
+      inteligente = true;
+      notifyListeners();
+      await comando('aleatorio', '0');
+      final uris = await mezcla();
+      if (!inteligente) return; // se cambio de idea mientras se preparaba
+      if (uris.length < 2) {
+        inteligente = false;
+        notifyListeners();
+        return;
+      }
+      final sigue = uris.first == pista?.uri;
+      await reproducirPistas(uris, posicionMs: sigue ? posicionMs : 0);
+      inteligente = true;
+      notifyListeners();
+    }
+  }
+
+  /// Minutos, -1 = al acabar la cancion, 0 = quitarlo.
+  Future<void> programarApagado(int minutos) => _m.invokeMethod<void>('temporizador', {'minutos': minutos});
+
+  Future<void> compartir(String texto) => _m.invokeMethod<void>('compartir', {'texto': texto});
+
+  /// Aplica la calidad o la cache nuevas; la musica sigue por donde iba.
+  Future<void> rehacer() => comando('rehacer');
 
   /// Apagado, toda la lista, una cancion.
   Future<void> ciclarRepetir() async {
@@ -217,6 +307,21 @@ class Motor extends ChangeNotifier {
       await comando('repetir', '1');
     }
   }
+
+  /// Avanza `n` canciones en la cola.
+  Future<void> saltar(int n) => comando('saltar', '$n');
+
+  /// Memoria, CPU y carga de la bateria de este proceso, para medir consumo.
+  Future<Map<String, Object?>> consumo() async =>
+      await _m.invokeMapMethod<String, Object?>('consumo') ?? const {};
+
+  /// Sigue aqui aunque la musica este en otro dispositivo.
+  Future<void> reproducir() => comando('play');
+
+  /// Creditos en bruto de Spotify; vacio si no los da.
+  Future<String> creditos(String id) async =>
+      await _m.invokeMethod<String>('creditos', {'id': id}) ?? '';
+
   Future<void> alternar() => comando('alternar');
   Future<void> siguiente() => comando('siguiente');
   Future<void> anterior() => comando('anterior');

@@ -1,10 +1,18 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../core/aleatorio.dart';
 import '../core/almacen.dart';
+import '../core/idioma.dart';
 import '../core/motor.dart';
+import '../core/web_api.dart';
 import 'app.dart';
+import 'cola.dart';
+import 'dispositivos.dart';
+import 'letra.dart';
+import 'menu.dart';
 import 'tema.dart';
 import 'widgets.dart';
 
@@ -24,7 +32,7 @@ class MiniReproductor extends StatelessWidget {
           url: p.portada,
           semilla: p.uri,
           builder: (context, color) => Semantics(
-            label: 'Abrir reproductor',
+            label: tr('Abrir reproductor'),
             child: GestureDetector(
               onTap: () => abrirReproductor(context),
               onVerticalDragEnd: (d) {
@@ -72,7 +80,7 @@ class MiniReproductor extends StatelessWidget {
                           ),
                           BotonMeGusta(uri: p.uri, sobreOscuro: true),
                           IconButton(
-                            tooltip: motor.estado == EstadoReproduccion.sonando ? 'Pausar' : 'Reproducir',
+                            tooltip: tr(motor.estado == EstadoReproduccion.sonando ? 'Pausar' : 'Reproducir'),
                             iconSize: 32,
                             color: Colors.white,
                             icon: Icon(
@@ -109,12 +117,28 @@ class MiniReproductor extends StatelessWidget {
   }
 }
 
-void abrirReproductor(BuildContext context) =>
+/// La cancion que suena, para el menu.
+Item itemDe(Pista p) {
+  final partes = p.uri.split(':');
+  return Item(
+    uri: p.uri,
+    id: partes.last,
+    tipo: partes.length == 3 ? partes[1] : 'track',
+    nombre: p.nombre,
+    subtitulo: p.artistas,
+    imagen: p.portada,
+    duracionMs: p.duracionMs,
+  );
+}
+
+void abrirReproductor(BuildContext context) => _abrir(context, const Reproductor());
+
+void _abrir(BuildContext context, Widget pagina) =>
     Navigator.of(context, rootNavigator: true).push(
       PageRouteBuilder<void>(
         transitionDuration: duracionNeoFy(context, const Duration(milliseconds: 280)),
         reverseTransitionDuration: duracionNeoFy(context, kDuracionVista),
-        pageBuilder: (_, _, _) => const Reproductor(),
+        pageBuilder: (_, _, _) => pagina,
         transitionsBuilder: (_, a, _, hijo) => SlideTransition(
           position: Tween(
             begin: const Offset(0, 1),
@@ -124,6 +148,88 @@ void abrirReproductor(BuildContext context) =>
         ),
       ),
     );
+
+/// Fondo comun del reproductor, la letra y la cola: el color de la portada.
+/// Deslizar hacia abajo cierra.
+class FondoReproductor extends StatelessWidget {
+  const FondoReproductor({super.key, required this.pista, required this.child});
+  final Pista? pista;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ColorAmbiental(
+    url: pista?.portada,
+    semilla: pista?.uri,
+    builder: (context, color) => GestureDetector(
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) > 400) Navigator.of(context).maybePop();
+      },
+      child: AnimatedContainer(
+        duration: duracionNeoFy(context, const Duration(milliseconds: 650)),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: const [0, 0.48, 1],
+            colors: [
+              Color.lerp(const Color(0xFF12151C), color, modoRendimiento.value ? 0 : 0.6)!,
+              Color.lerp(const Color(0xFF101318), color, modoRendimiento.value ? 0 : 0.28)!,
+              const Color(0xFF0A0B0D),
+            ],
+          ),
+        ),
+        child: AnnotatedRegion<SystemUiOverlayStyle>(
+          // El fondo es oscuro tambien con el tema claro.
+          value: SystemUiOverlayStyle.light.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: Colors.transparent,
+          ),
+          child: Theme(
+            data: construirTema(Brightness.dark),
+            child: Scaffold(backgroundColor: Colors.transparent, body: SafeArea(child: child)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class CabeceraReproductor extends StatelessWidget {
+  const CabeceraReproductor({super.key, required this.titulo, required this.cerrar, this.accion});
+
+  /// Boton de la derecha, del mismo ancho que el de cerrar.
+  final Widget? accion;
+  final String titulo;
+  final String cerrar;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+    child: Row(
+      children: [
+        IconButton(
+          tooltip: cerrar,
+          iconSize: 32,
+          color: Colors.white,
+          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        Expanded(
+          child: Text(
+            titulo,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+          ),
+        ),
+        // Mismo ancho que el boton de cerrar: el titulo queda centrado.
+        accion ?? const SizedBox(width: 48),
+      ],
+    ),
+  );
+}
 
 /// Vista ampliada, con los colores de la pantalla completa de escritorio.
 class Reproductor extends StatefulWidget {
@@ -143,38 +249,11 @@ class _ReproductorState extends State<Reproductor> {
       listenable: motor,
       builder: (context, _) {
         final p = motor.pista;
-        return ColorAmbiental(
-          url: p?.portada,
-          semilla: p?.uri,
-          builder: (context, color) => GestureDetector(
-            onVerticalDragEnd: (d) {
-              if ((d.primaryVelocity ?? 0) > 400) Navigator.of(context).maybePop();
-            },
-            child: AnimatedContainer(
-              duration: duracionNeoFy(context, const Duration(milliseconds: 650)),
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: const [0, 0.48, 1],
-                  colors: [
-                    Color.lerp(const Color(0xFF12151C), color, modoRendimiento.value ? 0 : 0.6)!,
-                    Color.lerp(const Color(0xFF101318), color, modoRendimiento.value ? 0 : 0.28)!,
-                    const Color(0xFF0A0B0D),
-                  ],
-                ),
-              ),
-              child: Scaffold(
-                backgroundColor: Colors.transparent,
-                body: SafeArea(
-                  child: p == null
-                      ? const Center(child: Text('Nada sonando', style: TextStyle(color: Colors.white70)))
-                      : _contenido(context, motor, p),
-                ),
-              ),
-            ),
-          ),
+        return FondoReproductor(
+          pista: p,
+          child: p == null
+              ? Center(child: Text(tr('Nada sonando'), style: const TextStyle(color: Colors.white70)))
+              : _contenido(context, motor, p),
         );
       },
     );
@@ -200,7 +279,7 @@ class _ReproductorState extends State<Reproductor> {
       final mandos = _mandos(context, motor, p);
       return Column(
         children: [
-          _superior(context, motor),
+          _superior(context, motor, p),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -218,7 +297,7 @@ class _ReproductorState extends State<Reproductor> {
                       children: [
                         Expanded(child: Center(child: portada)),
                         mandos,
-                        const SizedBox(height: 28),
+                        const SizedBox(height: 12),
                       ],
                     ),
             ),
@@ -228,34 +307,38 @@ class _ReproductorState extends State<Reproductor> {
     },
   );
 
-  Widget _superior(BuildContext context, Motor motor) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-    child: Row(
-      children: [
-        IconButton(
-          tooltip: 'Cerrar reproductor',
-          iconSize: 32,
-          color: Colors.white,
-          icon: const Icon(Icons.keyboard_arrow_down_rounded),
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        Expanded(
-          child: Text(
-            motor.contextoNombre ?? 'Reproduciendo',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
-          ),
-        ),
-        // Mismo ancho que el boton de cerrar: el titulo queda centrado.
-        const SizedBox(width: 48),
-      ],
+  Widget _superior(BuildContext context, Motor motor, Pista p) => CabeceraReproductor(
+    titulo: motor.contextoNombre ?? tr('Reproduciendo'),
+    cerrar: tr('Cerrar reproductor'),
+    accion: IconButton(
+      tooltip: tr('Más opciones'),
+      color: Colors.white,
+      icon: const Icon(Icons.more_vert_rounded),
+      onPressed: () => mostrarMenu(context, itemDe(p)),
     ),
   );
 
+  Future<void> _aleatorio(BuildContext context, Motor motor) async {
+    final api = ServiciosScope.de(context).api;
+    final mensajero = ScaffoldMessenger.of(context);
+    // Hasta tener la mezcla pasan unos segundos: se dice que se esta haciendo.
+    if (motor.aleatorio && !motor.inteligente) {
+      mensajero.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 3),
+          content: Text(tr('Preparando una mezcla de lo tuyo y música nueva…')),
+        ),
+      );
+    }
+    await motor.ciclarAleatorio(() => mezclaInteligente(api, actual: motor.pista?.uri));
+  }
+
   Widget _mandos(BuildContext context, Motor motor, Pista p) {
+    final vivo = Paleta.actual(Brightness.dark).primario;
     final suena = motor.estado == EstadoReproduccion.sonando;
+    final episodio = p.uri.contains(':episode:');
+    final fuera = ServiciosScope.de(context).otroDispositivo.value != null;
+    final apagado = motor.apagadoA != null || motor.apagadoAlFinal;
     final estrecho = MediaQuery.sizeOf(context).width < 350;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -291,15 +374,23 @@ class _ReproductorState extends State<Reproductor> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            BotonConmutador(
-              icono: Icons.shuffle_rounded,
-              etiqueta: 'Aleatorio',
-              activo: motor.aleatorio,
-              sobreOscuro: true,
-              onPressed: motor.alternarAleatorio,
-            ),
+            if (episodio)
+              IconButton(
+                tooltip: tr('Retroceder 10 segundos'),
+                color: Colors.white,
+                icon: const Icon(Icons.replay_10_rounded),
+                onPressed: () => motor.buscarPosicion(math.max(0, motor.posicionMs - 10000)),
+              )
+            else
+              BotonConmutador(
+                icono: motor.inteligente ? Icons.auto_awesome_rounded : Icons.shuffle_rounded,
+                etiqueta: tr(motor.inteligente ? 'Aleatorio inteligente' : 'Aleatorio'),
+                activo: motor.aleatorio || motor.inteligente,
+                sobreOscuro: true,
+                onPressed: () => _aleatorio(context, motor),
+              ),
             IconButton(
-              tooltip: 'Anterior',
+              tooltip: tr('Anterior'),
               iconSize: estrecho ? 36 : 42,
               color: Colors.white,
               icon: const Icon(Icons.skip_previous_rounded),
@@ -307,18 +398,57 @@ class _ReproductorState extends State<Reproductor> {
             ),
             BotonPlay(sonando: suena, claro: true, tam: estrecho ? 60 : 68, onPressed: motor.alternar),
             IconButton(
-              tooltip: 'Siguiente',
+              tooltip: tr('Siguiente'),
               iconSize: estrecho ? 36 : 42,
               color: Colors.white,
               icon: const Icon(Icons.skip_next_rounded),
               onPressed: motor.siguiente,
             ),
-            BotonConmutador(
-              icono: motor.repetirPista ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-              etiqueta: 'Repetir',
-              activo: motor.repetirContexto || motor.repetirPista,
-              sobreOscuro: true,
-              onPressed: motor.ciclarRepetir,
+            if (episodio)
+              IconButton(
+                tooltip: tr('Avanzar 30 segundos'),
+                color: Colors.white,
+                icon: const Icon(Icons.forward_30_rounded),
+                onPressed: () => motor.buscarPosicion(math.min(p.duracionMs, motor.posicionMs + 30000)),
+              )
+            else
+              BotonConmutador(
+                icono: motor.repetirPista ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+                etiqueta: tr(motor.repetirPista ? 'Repetir una canción' : 'Repetir'),
+                activo: motor.repetirContexto || motor.repetirPista,
+                sobreOscuro: true,
+                onPressed: motor.ciclarRepetir,
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            IconButton(
+              tooltip: tr('Dispositivos'),
+              color: fuera ? vivo : Colors.white70,
+              icon: const Icon(Icons.devices_rounded),
+              onPressed: () => mostrarDispositivos(context),
+            ),
+            IconButton(
+              tooltip: tr('Temporizador de apagado'),
+              color: apagado ? vivo : Colors.white70,
+              icon: Icon(apagado ? Icons.timer_rounded : Icons.timer_outlined),
+              onPressed: () => mostrarTemporizador(context),
+            ),
+            if (!episodio)
+              IconButton(
+                tooltip: tr('Letra'),
+                color: Colors.white70,
+                icon: const Icon(Icons.lyrics_outlined),
+                onPressed: () => _abrir(context, const PaginaLetra()),
+              ),
+            IconButton(
+              tooltip: tr('Cola'),
+              color: Colors.white70,
+              icon: const Icon(Icons.queue_music_rounded),
+              onPressed: () => _abrir(context, const PaginaCola()),
             ),
           ],
         ),
@@ -340,7 +470,7 @@ class _ReproductorState extends State<Reproductor> {
           data: SliderThemeData(
             trackHeight: 4,
             // Linea blanca que se vuelve verde al arrastrar, como en escritorio.
-            activeTrackColor: _arrastre != null ? Paleta.oscura.primario : Colors.white,
+            activeTrackColor: _arrastre != null ? Paleta.actual(Brightness.dark).primario : Colors.white,
             inactiveTrackColor: Colors.white24,
             thumbColor: Colors.white,
             thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6, elevation: 0, pressedElevation: 0),

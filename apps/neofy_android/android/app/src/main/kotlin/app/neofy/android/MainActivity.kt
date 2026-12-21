@@ -4,26 +4,44 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Debug
+import android.os.Process
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
     private var oyente: ((String) -> Unit)? = null
+    private val ordenes = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         NativeEngine.iniciar()
+        NativeEngine.vigilarRed(this)
         val mensajero = flutterEngine.dartExecutor.binaryMessenger
 
         EventChannel(mensajero, "neofy/eventos").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(args: Any?, sink: EventChannel.EventSink) {
-                val f: (String) -> Unit = { json -> runOnUiThread { sink.success(json) } }
+                val f: (String) -> Unit = { json ->
+                    runOnUiThread {
+                        // Reproduccion pedida desde otro dispositivo Connect: tambien
+                        // necesita la salida de audio, que solo abre el servicio.
+                        if (NativeEngine.reproduciendo && !AudioService.enMarcha) {
+                            // En segundo plano Android puede negarlo: mejor en pausa
+                            // que avanzando en silencio.
+                            runCatching { arrancarServicio() }
+                                .onFailure { ordenes.execute { NativeEngine.nativeCommand("pausa", "") } }
+                        }
+                        sink.success(json)
+                    }
+                }
                 oyente = f
                 NativeEngine.suscribir(f)
                 // Una interfaz nueva recupera el estado sin preguntar al motor.
@@ -47,20 +65,55 @@ class MainActivity : FlutterActivity() {
                 "nombreDispositivo" -> r.success("NeoFy (${Build.MODEL})")
                 "hayCredenciales" -> r.success(NativeEngine.nativeHasCredentials(filesDir.absolutePath))
                 "conectar" -> {
-                    NativeEngine.nativeConnect(filesDir.absolutePath, arg("token"), arg("nombre") ?: "NeoFy")
+                    NativeEngine.conectar(filesDir.absolutePath, arg("token"), arg("nombre") ?: "NeoFy")
                     r.success(null)
                 }
                 "desconectar" -> {
                     startService(Intent(this, AudioService::class.java).setAction(AudioService.ACCION_PARAR))
-                    NativeEngine.nativeDisconnect()
+                    NativeEngine.desconectar()
                     r.success(null)
                 }
                 "comando" -> {
                     val cmd = arg("cmd") ?: ""
-                    if (cmd in setOf("cargar", "cargarPistas", "play", "alternar")) arrancarServicio()
-                    thread { r.successEnUi(NativeEngine.nativeCommand(cmd, arg("arg") ?: "")) }
+                    if (cmd.startsWith("cargar") || cmd in setOf("play", "alternar", "siguiente", "anterior", "saltar")) {
+                        arrancarServicio()
+                    }
+                    val contexto = arg("contexto")
+                    // En orden y fuera del hilo de la interfaz.
+                    ordenes.execute {
+                        contexto?.let { NativeEngine.recordarContexto(it) }
+                        r.successEnUi(NativeEngine.nativeCommand(cmd, arg("arg") ?: ""))
+                    }
                 }
                 "token" -> thread { r.successEnUi(NativeEngine.nativeToken()) }
+                "creditos" -> thread { r.successEnUi(NativeEngine.nativeCredits(arg("id") ?: "")) }
+                "consumo" -> thread {
+                    // Para la tabla de mediciones: sin PC ni adb.
+                    val bateria = getSystemService(BatteryManager::class.java)
+                    r.successEnUi(
+                        mapOf(
+                            "pssKb" to Debug.getPss(),
+                            "cpuMs" to Process.getElapsedCpuTime(),
+                            "cargaUah" to bateria.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER),
+                            "enchufado" to bateria.isCharging,
+                        )
+                    )
+                }
+                "temporizador" -> {
+                    // Minutos; -1 = al acabar la cancion; 0 = quitarlo.
+                    val minutos = llamada.argument<Int>("minutos") ?: 0
+                    startService(
+                        Intent(this, AudioService::class.java)
+                            .setAction(AudioService.ACCION_TEMPORIZADOR).putExtra("minutos", minutos)
+                    )
+                    r.success(null)
+                }
+                "compartir" -> {
+                    val envio = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, arg("texto"))
+                    startActivity(Intent.createChooser(envio, null))
+                    r.success(null)
+                }
                 "tono" -> {
                     val on = llamada.argument<Boolean>("activo") == true
                     if (on) arrancarServicio()
@@ -107,6 +160,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         oyente?.let { NativeEngine.quitar(it) }
+        ordenes.shutdown()
         super.onDestroy()
     }
 }

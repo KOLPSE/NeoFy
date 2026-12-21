@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="canal">Reproducción</string>
+    <string name="anterior">Anterior</string>
+    <string name="pausa">Pausa</string>
+    <string name="reproducir">Reproducir</string>
+    <string name="siguiente">Siguiente</string>
+</resources>
