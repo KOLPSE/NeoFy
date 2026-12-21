@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:neofy_android/core/almacen.dart';
 import 'package:neofy_android/core/auth.dart';
 import 'package:neofy_android/core/canal.dart';
@@ -20,6 +21,7 @@ Map<String, dynamic> release(String tag, {List<String> enlaces = const []}) => {
 };
 
 void main() {
+  mainReintentos();
   group('versiones (mismas reglas que Desktop)', () {
     test('esMasNueva compara tramo a tramo', () {
       expect(esMasNueva('1.7.3.120', '1.7.3.119'), isTrue);
@@ -152,6 +154,46 @@ void main() {
       await File('${dir.path}/carpetas.json').writeAsString('{no es json');
       final s = await CarpetasStore.abrir(dir.path);
       expect(s.carpetas, isEmpty);
+    });
+  });
+}
+
+class _ClienteFalso extends http.BaseClient {
+  _ClienteFalso(this.respuestas);
+  final List<Object> respuestas; // excepcion o cuerpo
+  int llamadas = 0;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final r = respuestas[llamadas++];
+    if (r is Exception) throw r;
+    return http.StreamedResponse(Stream.value(utf8.encode(r as String)), 200);
+  }
+}
+
+void mainReintentos() {
+  group('canje del codigo', () {
+    test('reintenta cuando falla la red y acaba obteniendo el token', () async {
+      final c = _ClienteFalso([
+        const SocketException('Failed host lookup: accounts.spotify.com'),
+        const SocketException('Failed host lookup: accounts.spotify.com'),
+        '{"access_token":"tok"}',
+      ]);
+      final auth = SpotifyAuth(Motor(), cliente: c);
+      final t = await auth.canjear('c', 'v', esperas: const [Duration.zero, Duration.zero, Duration.zero]);
+      expect(t, 'tok');
+      expect(c.llamadas, 3);
+    });
+
+    test('si la red no vuelve, explica el motivo', () async {
+      final c = _ClienteFalso([
+        for (var i = 0; i < 3; i++) const SocketException('sin dns'),
+      ]);
+      final auth = SpotifyAuth(Motor(), cliente: c);
+      expect(
+        auth.canjear('c', 'v', esperas: const [Duration.zero, Duration.zero]),
+        throwsA(isA<AuthException>().having((e) => e.mensaje, 'mensaje', contains('accounts.spotify.com'))),
+      );
     });
   });
 }

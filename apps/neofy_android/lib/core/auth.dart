@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
 import 'motor.dart';
@@ -119,14 +120,65 @@ class SpotifyAuth {
         const Duration(minutes: 3),
         onTimeout: () => throw AuthException('Se agotó el tiempo de autorización.'),
       );
-      return await _canjear(c, verificador);
+      // El navegador esta delante y Android puede cortar la red a una app en
+      // segundo plano: se canjea el codigo al volver a NeoFy.
+      await esperarPrimerPlano();
+      return await canjear(c, verificador);
     } finally {
       await sub.cancel();
       await servidor.close(force: true);
     }
   }
 
-  Future<String> _canjear(String codigo, String verificador) async {
+  /// Espera a que la app este en primer plano (o devuelve ya si lo esta).
+  @visibleForTesting
+  static Future<void> esperarPrimerPlano() async {
+    final estado = WidgetsBinding.instance.lifecycleState;
+    if (estado == null || estado == AppLifecycleState.resumed) return;
+    final listo = Completer<void>();
+    final oyente = AppLifecycleListener(onResume: () {
+      if (!listo.isCompleted) listo.complete();
+    });
+    try {
+      await listo.future.timeout(const Duration(minutes: 3));
+    } on TimeoutException {
+      throw AuthException('Vuelve a NeoFy para terminar la autorización.');
+    } finally {
+      oyente.dispose();
+    }
+  }
+
+  /// Canjea el codigo por un token. Reintenta los fallos de red (DNS, red
+  /// recien recuperada) con espera creciente; un rechazo de Spotify no se reintenta.
+  @visibleForTesting
+  Future<String> canjear(
+    String codigo,
+    String verificador, {
+    List<Duration> esperas = const [
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+    ],
+  }) async {
+    for (var i = 0;; i++) {
+      try {
+        return await _canjearUnaVez(codigo, verificador);
+      } on AuthException {
+        rethrow;
+      } catch (e) {
+        if (i >= esperas.length) {
+          throw AuthException(
+            'Sin conexión con accounts.spotify.com ($e). Comprueba la red del móvil '
+            'y que NeoFy tenga permitidos los datos en segundo plano.',
+          );
+        }
+        await Future<void>.delayed(esperas[i]);
+      }
+    }
+  }
+
+  Future<String> _canjearUnaVez(String codigo, String verificador) async {
     final res = await _http
         .post(
           Uri.https('accounts.spotify.com', '/api/token'),
