@@ -9,7 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'app_config.dart';
+import 'idiomas_spotify.dart';
 import 'spotify_pathfinder.dart';
+import 'traducciones_ui.dart';
 
 /// Credenciales temporales capturadas desde la sesion web de Spotify para
 /// cuentas Free sin `Client ID` propio (o sesiones web vinculadas).
@@ -49,6 +51,16 @@ typedef WebviewFactory = Future<Webview> Function(CreateConfiguration config);
 /// La ventana se destruye en cuanto captura la sesion para mantener 0 MB de RAM
 /// de navegador en reposo.
 class SpotifyWebAuth {
+  SpotifyWebAuth({this.idiomaPreferido = kIdiomaSistema});
+
+  final String idiomaPreferido;
+
+  String _texto(String original) =>
+      buscarTraduccionUiFijada(
+        codigoIdiomaDeLocale(localeSpotifyEfectivo(idiomaPreferido)),
+        original,
+      ) ?? original;
+
   static const String _loginUrl =
       'https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F';
 
@@ -102,7 +114,7 @@ class SpotifyWebAuth {
     final config = CreateConfiguration(
       windowWidth: 960,
       windowHeight: 720,
-      title: 'Iniciar sesión en Spotify · NeoFy',
+      title: _texto('Iniciar sesión en Spotify · NeoFy'),
       userDataFolderWindows: webDataDir.path,
     );
     final webview = webviewFactory != null
@@ -132,7 +144,7 @@ class SpotifyWebAuth {
         if (!completer.isCompleted) {
           completer.completeError(
             SpotifyWebAuthException(
-              'Se cerró la ventana antes de completar el inicio de sesión.',
+              _texto('Se cerró la ventana antes de completar el inicio de sesión.'),
             ),
           );
         }
@@ -142,7 +154,7 @@ class SpotifyWebAuth {
     watchdog = Timer(timeout, () {
       if (!completer.isCompleted) {
         completer.completeError(
-          SpotifyWebAuthException('Se agotó el tiempo esperando el login web.'),
+          SpotifyWebAuthException(_texto('Se agotó el tiempo esperando el login web.')),
         );
       }
       cerrarVentana();

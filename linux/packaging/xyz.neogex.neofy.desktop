@@ -1,8 +1,18 @@
 [Desktop Entry]
 Type=Application
 Name=NeoFy
-GenericName=Reproductor de musica
-Comment=Cliente ligero de Spotify
+GenericName=Music player
+GenericName[es]=Reproductor de música
+GenericName[fr]=Lecteur de musique
+GenericName[de]=Musikplayer
+GenericName[it]=Lettore musicale
+GenericName[pt]=Leitor de música
+Comment=Lightweight Spotify client
+Comment[es]=Cliente ligero de Spotify
+Comment[fr]=Client léger pour Spotify
+Comment[de]=Schlanker Spotify-Client
+Comment[it]=Client leggero per Spotify
+Comment[pt]=Cliente leve do Spotify
 Exec=/usr/bin/neofy
 Icon=neofy
 Terminal=false

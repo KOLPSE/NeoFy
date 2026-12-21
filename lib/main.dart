@@ -427,7 +427,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (mounted) setState(() => _booting = false);
   }
 
-  Future<void> _startSession() async {
+  Future<void> _startSession({bool interactivo = false}) async {
     if (_sessionStarted) return;
     _sessionStarted = true;
     final generacion = ++_generacionSesion;
@@ -435,8 +435,14 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       _auth.isWebSession ? const {'product': 'free'} : const {},
     );
 
+    // Preparar Free antes de mostrar la biblioteca. Si el perfil tarda,
+    // inicializar el motor después podría interrumpir la primera canción.
+    if (_auth.isWebSession) {
+      await _player.activarModoFallback(autoPlay: false);
+      if (!mounted || generacion != _generacionSesion) return;
+    }
     unawaited(_favoritos.cargar());
-    unawaited(_iniciarReproduccionSpotify(generacion));
+    unawaited(_iniciarReproduccionSpotify(generacion, interactivo));
   }
 
   void _alEntrarModoFallback() {
@@ -452,7 +458,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (ultima != null) _player.restaurar(ultima);
   }
 
-  Future<void> _iniciarReproduccionSpotify(int generacion) async {
+  Future<void> _iniciarReproduccionSpotify(int generacion, bool interactivo) async {
+    // Una renovación fallida puede borrar el modo de la sesión guardada.
+    final sesionFree = _auth.isWebSession;
     try {
       final perfil = await _api.perfilReproduccion();
       if (!mounted || generacion != _generacionSesion) return;
@@ -461,14 +469,20 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       // Un fallo de perfil no determina la suscripción del usuario.
     }
 
-    if (!mounted || generacion != _generacionSesion) {
+    if (!mounted || generacion != _generacionSesion) return;
+    if (!_auth.isLoggedIn) {
+      setState(() => _sessionStarted = false);
       return;
     }
 
     final ultima = await _memoria.cargar();
     if (!mounted || generacion != _generacionSesion) return;
 
-    if (_auth.isWebSession || !_player.isPremium) {
+    if (sesionFree) {
+      if (ultima != null) _player.restaurar(ultima);
+      return;
+    }
+    if (!_player.isPremium) {
       await _entrarEnFreeLimpio(ultima);
       return;
     }
@@ -491,7 +505,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
     if (ultima != null) _player.restaurar(ultima);
 
-    await _librespot.start();
+    if (!_auth.isLoggedIn) return;
+    await _librespot.start(interactivo: interactivo);
     if (!mounted || generacion != _generacionSesion) return;
     if (!_player.isPremium) {
       unawaited(_librespot.stop());
@@ -528,7 +543,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       }
       return;
     }
-    if (!_player.isPremium) return;
+    if (!_player.isPremium || !_auth.isLoggedIn || _auth.isWebSession) return;
     debugPrint('Reiniciando el audio (motivo: $motivo)');
     final desde = DateTime.now().difference(_ultimoReinicioDeAudio);
     if (!porElUsuario && desde < _pausaEntreReinicios) {
@@ -549,7 +564,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     try {
       final antes = _player.instantanea();
       final viejo = _player.olvidarDispositivo();
-      await _librespot.reiniciar();
+      await _librespot.reiniciar(interactivo: porElUsuario);
 
       for (var i = 0; i < 20; i++) {
         if (!mounted) return;
@@ -647,13 +662,15 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
   Future<void> _onLoggedIn() async {
     _smtc.start();
-    await _startSession();
+    await _startSession(interactivo: true);
     if (mounted) setState(() {});
   }
 
   Future<void> _reauth() async {
     try {
-      await (_auth.isWebSession ? _auth.loginWithWeb() : _auth.login());
+      await (_auth.isWebSession || widget.config.clientId.isEmpty
+          ? _auth.loginWithWeb()
+          : _auth.login());
       unawaited(_favoritos.cargar(forzar: true));
       if (mounted) setState(() {});
     } catch (e) {

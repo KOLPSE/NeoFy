@@ -384,6 +384,7 @@ class _BarraDeProgresoState extends State<BarraDeProgreso>
                 ),
               ),
         child: Slider(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           value: (_pintada.value * widget.maximo).clamp(0.0, widget.maximo),
           max: widget.maximo,
           onChangeStart: widget.onCambio == null
@@ -439,6 +440,7 @@ class _BarraDeProgresoState extends State<BarraDeProgreso>
         return SizedBox(
           height: kAltoDeLaBarra,
           child: MouseRegion(
+            cursor: widget.onCambio != null ? SystemMouseCursors.click : MouseCursor.defer,
             onHover: (e) {
               // Solo crece el pulgar si el cursor está cerca del trazo; el
               // resto de la zona alta sigue sirviendo para hacer seek.

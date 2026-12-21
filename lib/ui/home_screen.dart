@@ -1739,6 +1739,7 @@ class _AccesosRecientes extends StatelessWidget {
                   borderRadius: radio,
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
+                    mouseCursor: WidgetStateMouseCursor.clickable,
                     onTap: () => onPlay(i),
                     borderRadius: radio,
                     child: Row(
@@ -2299,6 +2300,7 @@ class _ChipInicioState extends State<_ChipInicio> {
           shape: const StadiumBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: widget.onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -2350,6 +2352,7 @@ class _ChipInicioState extends State<_ChipInicio> {
           shape: const StadiumBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: widget.onTap,
             hoverColor: Colors.transparent,
             highlightColor: Colors.transparent,
@@ -2527,6 +2530,7 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               onTap: widget.item.onTap,
               borderRadius: BorderRadius.circular(4),
               hoverColor: Colors.transparent,
@@ -2602,6 +2606,7 @@ class _TarjetaAccesoRapidoState extends State<_TarjetaAccesoRapido> {
                             shape: const CircleBorder(),
                             clipBehavior: Clip.antiAlias,
                             child: InkWell(
+                              mouseCursor: WidgetStateMouseCursor.clickable,
                               onTap: widget.item.onPlay,
                               customBorder: const CircleBorder(),
                               child: SizedBox.square(
@@ -2775,6 +2780,7 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               onTap: widget.onTap,
               borderRadius: BorderRadius.circular(6),
               hoverColor: Colors.transparent,
@@ -2792,6 +2798,7 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
       onExit: (_) => setState(() => _hovered = false),
       child: Pulsable(
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: widget.onTap,
           borderRadius: BorderRadius.circular(widget.radio),
           child: cuerpo,
@@ -2838,6 +2845,7 @@ class _TarjetaConPlayFlotanteState extends State<_TarjetaConPlayFlotante> {
           shape: const CircleBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: widget.onPlay,
             customBorder: const CircleBorder(),
             child: SizedBox.square(

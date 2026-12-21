@@ -157,6 +157,7 @@ class _CorazonAnimadoState extends State<CorazonAnimado>
         onEnter: (_) => _alEntrarElRaton(),
         onExit: (_) => _alSalirElRaton(),
         child: InkResponse(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: widget.onTap,
           radius: 18,
           child: SizedBox(

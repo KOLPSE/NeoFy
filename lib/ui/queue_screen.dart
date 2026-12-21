@@ -251,6 +251,7 @@ class _QueueScreenState extends State<QueueScreen> {
           Expanded(
             child: nombreContextoEnlace != null && onAbrirOrigen != null
                 ? InkWell(
+                  mouseCursor: WidgetStateMouseCursor.clickable,
                     key: const ValueKey('enlace-origen-cola'),
                     onTap: onAbrirOrigen,
                     borderRadius: BorderRadius.circular(4),
@@ -534,6 +535,7 @@ class _QueueScreenState extends State<QueueScreen> {
     Widget pestana(String etiqueta, bool esRecientes) {
       final activa = _verRecientes == esRecientes;
       return InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: () {
           if (_verRecientes == esRecientes) return;
           setState(() => _verRecientes = esRecientes);

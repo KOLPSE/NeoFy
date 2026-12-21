@@ -636,6 +636,7 @@ class FilaInterruptorNeoFy extends StatelessWidget {
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: activo ? () => onChanged!(!valor) : null,
           borderRadius: BorderRadius.circular(radio),
           focusColor: esquema.primary.withValues(alpha: 0.12),
@@ -839,6 +840,7 @@ class FilaOpcionNeoFy extends StatelessWidget {
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
           borderRadius: BorderRadius.circular(radio),
           focusColor: esquema.primary.withValues(alpha: 0.14),

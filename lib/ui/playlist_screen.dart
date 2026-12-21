@@ -121,7 +121,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(() {
-      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 300) {
+      if (_error == null && _scroll.position.pixels > _scroll.position.maxScrollExtent - 300) {
         unawaited(_loadMore());
       }
     });
@@ -152,7 +152,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       setState(() {
         _tracks.addAll(page.items);
         _offset += page.rawCount;
-        _hasMore = page.hasMore;
+        _hasMore = page.hasMore && page.rawCount > 0;
         _error = null;
         final total = page.total;
         if (total != null && total != _total) {
@@ -164,27 +164,30 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       });
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(
-        () => _error = e.isForbidden
-            ? 'Spotify no deja ver las canciones de esta playlist.\n\n'
-                  'Es de ${widget.playlist.owner.isEmpty ? "otra persona" : widget.playlist.owner}, '
-                  'y una app en Modo Desarrollo solo puede leer el contenido de tus '
-                  'propias playlists.\n\n'
-                  '${widget.sidecar.error ?? "El lector de metadatos no está disponible"}.\n\n'
-                  'Sí puedes reproducirla entera con el botón de arriba.'
-            : '$e',
-      );
+      setState(() => _error = switch (e.status) {
+        401 => 'Vuelve a conectar tu sesión de Spotify para cargar la playlist.',
+        403 => 'Spotify no permite leer esta playlist con la sesión actual.',
+        404 => 'No se encontró la playlist o no tienes acceso a ella.',
+        _ => '$e',
+      });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        if (_hasMore && _error == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _scroll.hasClients &&
+                (_tracks.isEmpty || _scroll.position.maxScrollExtent == 0)) {
+              unawaited(_loadMore());
+            }
+          });
+        }
+      }
     }
   }
 
   Future<ApiPage<Track>> _cargarFallbackPlaylist(int errorStatus) async {
-    if (errorStatus != 403 && errorStatus != 401) {
-      throw ApiException(errorStatus, 'HTTP $errorStatus');
-    }
     if (widget.sidecar.puedeUsarse && await widget.sidecar.asegurarListo()) {
       final page = await widget.sidecar.playlistItems(
         widget.playlist.id,
@@ -194,8 +197,6 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       if (mounted) setState(() => _viaSidecar = true);
       return page;
     }
-    final embed = await widget.api.playlistItemsEmbed(widget.playlist.id);
-    if (embed != null && embed.items.isNotEmpty) return embed;
     throw ApiException(errorStatus, 'HTTP $errorStatus');
   }
 
@@ -214,7 +215,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         offset: _offset,
       );
     } on ApiException catch (e) {
-      if (!e.isForbidden) rethrow;
+      if (!e.isForbidden && e.status != 401 && e.status != 404) rethrow;
       return _cargarFallbackPlaylist(e.status);
     } on SpotifyPathfinderException catch (e) {
       if (e.status != 403 && e.status != 401) rethrow;
@@ -232,6 +233,23 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       _toast('No se pudo quitar: $e');
     }
   }
+
+  Widget _errorConReintento(ThemeData theme) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(
+        _error!,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      TextButton(
+        onPressed: _loading ? null : _loadMore,
+        child: const T('Reintentar'),
+      ),
+    ],
+  );
 
   void _toast(String message) {
     if (!mounted) return;
@@ -430,13 +448,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   child: Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _error!,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+                      child: _errorConReintento(theme),
                     ),
                   ),
                 )
@@ -458,9 +470,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               else
                 SliverList.builder(
                   addAutomaticKeepAlives: false,
-                  itemCount: visibles.length + (mostrarSpinner ? 1 : 0),
+                  itemCount: visibles.length + (mostrarSpinner || _error != null ? 1 : 0),
                   itemBuilder: (context, i) {
                     if (i >= visibles.length) {
+                      if (_error != null) return _errorConReintento(theme);
                       return const Padding(
                         padding: EdgeInsets.all(16),
                         child: Center(
@@ -554,13 +567,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     constraints: const BoxConstraints(maxWidth: 480),
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _error!,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+                      child: _errorConReintento(theme),
                     ),
                   ),
                 )
@@ -575,9 +582,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     return ListView.builder(
                       addAutomaticKeepAlives: false,
                       controller: _scroll,
-                      itemCount: _tracks.length + (_loading ? 1 : 0),
+                      itemCount: _tracks.length + (_loading || _error != null ? 1 : 0),
                       itemBuilder: (context, i) {
                         if (i >= _tracks.length) {
+                          if (_error != null) return _errorConReintento(theme);
                           return const Padding(
                             padding: EdgeInsets.all(16),
                             child: Center(

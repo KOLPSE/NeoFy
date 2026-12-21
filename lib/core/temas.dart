@@ -967,8 +967,14 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
     hoverColor: esquema.primary.withValues(alpha: 0.06),
     focusColor:
         experimental ? esquema.onSurface.withValues(alpha: 0.12) : null,
+    // Flutter de escritorio puede resolver el cursor adaptativo como flecha.
+    // El cursor explícito sigue respetando los controles deshabilitados.
+    listTileTheme: base.listTileTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
+    ),
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         overlayColor: overlayDeBotonPlano(esquema),
         splashFactory: NoSplash.splashFactory,
         side: experimental ? anilloFocoTeclado() : null,
@@ -994,6 +1000,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
       ),
     ),
     popupMenuTheme: base.popupMenuTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       color: esquema.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
       elevation: 8,
@@ -1032,6 +1039,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
@@ -1043,6 +1051,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
@@ -1056,6 +1065,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
     ),
     textButtonTheme: TextButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
@@ -1068,6 +1078,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
     elevatedButtonTheme: experimental
         ? ElevatedButtonThemeData(
             style: ButtonStyle(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               shape: WidgetStatePropertyAll(
                 RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(radioBoton),
@@ -1078,6 +1089,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
           )
         : null,
     switchTheme: SwitchThemeData(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       thumbColor: WidgetStateProperty.resolveWith((estados) {
         if (estados.contains(WidgetState.selected)) return pulgarEncendido;
         if (estados.contains(WidgetState.disabled)) {
@@ -1116,6 +1128,7 @@ ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
       }),
     ),
     sliderTheme: base.sliderTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       trackHeight: 4,
       activeTrackColor: esquema.primary,
       thumbColor: esquema.primary,

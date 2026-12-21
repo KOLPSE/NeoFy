@@ -1005,6 +1005,7 @@ class _SearchScreenState extends State<SearchScreen> {
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: () => _seleccionarBusquedaReciente(cat.consulta),
         child: Stack(
           children: [
@@ -1337,6 +1338,7 @@ class _TarjetaResultadoPrincipalState extends State<_TarjetaResultadoPrincipal> 
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: widget.onTap,
           borderRadius: BorderRadius.circular(12),
           child: Stack(
@@ -1389,6 +1391,7 @@ class _TarjetaResultadoPrincipalState extends State<_TarjetaResultadoPrincipal> 
                         elevation: modoRendimiento.value ? 0 : 4,
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
+                          mouseCursor: WidgetStateMouseCursor.clickable,
                           onTap: widget.onPlay,
                           customBorder: const CircleBorder(),
                           child: SizedBox.square(

@@ -164,6 +164,7 @@ class _BotonGuardarSpotifyState extends State<BotonGuardarSpotify> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: InkResponse(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: widget.onTap,
           radius: 18,
           child: SizedBox(

@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 import 'app_config.dart';
 import 'procesos.dart';
@@ -98,7 +97,7 @@ class LibrespotManager extends ChangeNotifier {
   StreamSubscription<String>? _subErr;
   Future<void> _escrituraTransiciones = Future.value();
 
-  static final _reOAuthUrl = RegExp(r'https://accounts\.spotify\.com/\S+');
+  int _generacion = 0;
 
   void Function(String linea)? onFalloDeAudio;
   void Function(String linea)? onCuentaSinPremium;
@@ -176,8 +175,27 @@ class LibrespotManager extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> start() async {
-    if (_proc != null) return;
+  // Solo una acción del usuario puede iniciar el OAuth de Connect.
+  // El propio librespot abre el navegador y también imprime la URL.
+  Future<void> start({bool interactivo = false}) async {
+    if (_disposed || _proc != null || _arrancando) return;
+    if (!interactivo && !hasCredentials) {
+      _setStatus(LibrespotStatus.failed,
+          error: 'Para enlazar Spotify Connect, reinicia el audio desde Ajustes.');
+      return;
+    }
+    final generacion = ++_generacion;
+    _arrancando = true;
+    try {
+      await _arrancar(generacion, interactivo);
+    } finally {
+      if (_generacion == generacion) _arrancando = false;
+    }
+  }
+
+  bool _arrancando = false;
+
+  Future<void> _arrancar(int generacion, bool interactivo) async {
     _stopping = false;
     _restartTimer?.cancel();
 
@@ -193,6 +211,7 @@ class LibrespotManager extends ChangeNotifier {
     _setStatus(LibrespotStatus.starting);
 
     await matarHuerfano('librespot', bin);
+    if (generacion != _generacion) return;
 
     final args = <String>[
       '--name', kDeviceName,
@@ -207,11 +226,12 @@ class LibrespotManager extends ChangeNotifier {
       // del proceso (instantáneo). Si Connect también atenuara, se apilarían.
       '--volume-ctrl', 'fixed',
       '--disable-discovery',
-      if (!hasCredentials) ...['--enable-oauth', '--oauth-port', '$kLibrespotOAuthPort'],
+      if (interactivo && !hasCredentials) ...['--enable-oauth', '--oauth-port', '$kLibrespotOAuthPort'],
     ];
 
     try {
       await actualizarTransiciones();
+      if (generacion != _generacion) return;
       final proc = await Process.start(
         bin.path,
         args,
@@ -220,6 +240,10 @@ class LibrespotManager extends ChangeNotifier {
           'NEOFY_TRANSITIONS_FILE': _archivoTransiciones.path,
         },
       );
+      if (generacion != _generacion) {
+        proc.kill();
+        return;
+      }
       _proc = proc;
       _startedAt = DateTime.now();
       anotarPid('librespot', proc.pid);
@@ -240,6 +264,7 @@ class LibrespotManager extends ChangeNotifier {
       unawaited(proc.exitCode.then((code) => _onExit(proc, code)));
       _setStatus(LibrespotStatus.running);
     } catch (e) {
+      if (generacion != _generacion) return;
       _setStatus(LibrespotStatus.failed, error: 'No se pudo lanzar librespot: $e');
     }
   }
@@ -267,19 +292,20 @@ class LibrespotManager extends ChangeNotifier {
     }
   }
 
-  Future<void> reiniciar() async {
+  Future<void> reiniciar({bool interactivo = false}) async {
     if (_reiniciando) return;
     _reiniciando = true;
     try {
       await stop();
       _restartAttempts = 0;
-      await start();
+      await start(interactivo: interactivo);
     } finally {
       _reiniciando = false;
     }
   }
 
   void _onLogLine(String line) {
+    if (line.contains('https://accounts.spotify.com/')) return;
     logTail.add(line);
     if (logTail.length > 200) logTail.removeAt(0);
 
@@ -288,16 +314,10 @@ class LibrespotManager extends ChangeNotifier {
     if (esClaveAudioRechazada(line)) return;
     if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
-
-    final match = _reOAuthUrl.firstMatch(line);
-    if (match != null) {
-      final url = Uri.tryParse(match.group(0)!);
-      if (url != null) unawaited(launchUrl(url, mode: LaunchMode.externalApplication));
-    }
   }
 
   Future<void> _onExit(Process proc, int code) async {
-    if (_proc != null && !identical(_proc, proc)) return;
+    if (!identical(_proc, proc)) return;
     _proc = null;
     if (_stopping) {
       _setStatus(LibrespotStatus.stopped);
@@ -309,7 +329,7 @@ class LibrespotManager extends ChangeNotifier {
         : DateTime.now().difference(_startedAt!);
     if (ranFor > const Duration(minutes: 1)) _restartAttempts = 0;
 
-    if (_restartAttempts >= 5) {
+    if (!hasCredentials || _restartAttempts >= 5) {
       _setStatus(LibrespotStatus.failed,
           error: 'librespot no arranca (código $code). Últimas líneas:\n'
               '${logTail.takeLast(6).join('\n')}');
@@ -324,6 +344,8 @@ class LibrespotManager extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    _generacion++;
+    _arrancando = false;
     _stopping = true;
     _restartTimer?.cancel();
     await _subOut?.cancel();

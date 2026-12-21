@@ -842,6 +842,7 @@ class _RightSidebarState extends State<RightSidebar> {
           if (!esExpandido) _botonComprimir(context),
           Expanded(
             child: InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               borderRadius: BorderRadius.circular(6),
               onTap: widget.onAbrirContexto,
               child: Padding(
@@ -1356,6 +1357,7 @@ class _RightSidebarState extends State<RightSidebar> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
           InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: () => widget.onAbrirArtista(artistaParaSeguir),
             child: SizedBox(
               height: 170,
@@ -1405,6 +1407,7 @@ class _RightSidebarState extends State<RightSidebar> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 InkWell(
+                  mouseCursor: WidgetStateMouseCursor.clickable,
                   onTap: () => widget.onAbrirArtista(artistaParaSeguir),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1459,6 +1462,7 @@ class _RightSidebarState extends State<RightSidebar> {
                 if (textoBio.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   InkWell(
+                    mouseCursor: WidgetStateMouseCursor.clickable,
                     borderRadius: BorderRadius.circular(6),
                     onTap: () => setState(() => _bioExpandida = !_bioExpandida),
                     child: Text(
@@ -1548,6 +1552,7 @@ class _RightSidebarState extends State<RightSidebar> {
       children: [
         Expanded(
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: persona.tienePerfil
                 ? () {
                     if (enDialogo) Navigator.of(context).pop();
@@ -1659,6 +1664,7 @@ class _RightSidebarState extends State<RightSidebar> {
     final colores = tema.colorScheme;
 
     return InkWell(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       borderRadius: BorderRadius.circular(8),
       onTap: c.url.isEmpty
           ? null
@@ -1777,6 +1783,7 @@ class _RightSidebarState extends State<RightSidebar> {
             ),
             const SizedBox(height: 8),
             InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               borderRadius: BorderRadius.circular(8),
               onTap: () => unawaited(widget.player.playTrack(siguiente.uri)),
               child: Row(

@@ -380,6 +380,7 @@ void main() {
 
     var paginasPedidas = 0;
     final liberarPagina2 = Completer<void>();
+    final bloquearPrimera = Completer<void>();
     final mockHttp = MockClient((req) async {
       if (req.url.path.endsWith('/api/token')) {
         return http.Response(
@@ -390,6 +391,7 @@ void main() {
       if (req.url.path.endsWith('/playlists/pl1/items')) {
         paginasPedidas++;
         final off = int.tryParse(req.url.queryParameters['offset'] ?? '0') ?? 0;
+        if (off == 0 && paginasPedidas > 2) await bloquearPrimera.future;
         if (off > 0) {
           await liberarPagina2.future;
         }
@@ -493,6 +495,19 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(paginasPedidas, 2);
     expect(backend.upNextTracks.length, 199);
+
+    // La pista está en pantalla. Incluso con la primera página bloqueada,
+    // debe sonar al pulsarla, sin esperar una nueva lectura de la lista.
+    try {
+      await backend
+          .playContext('spotify:playlist:pl1', offsetUri: 'spotify:track:t_0')
+          .timeout(const Duration(seconds: 2));
+      expect(paginasPedidas, 3);
+      expect(ultimaPista?.id, 't_0');
+      expect(ultimoIsPlaying, isTrue);
+    } finally {
+      bloquearPrimera.complete();
+    }
   });
 
   test('activarModoFallback tras caducar Premium conserva la pista y evita doble disparo', () async {

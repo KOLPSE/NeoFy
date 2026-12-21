@@ -114,6 +114,7 @@ class _BotonPlayExpresivoState extends State<BotonPlayExpresivo>
                       shape: const CircleBorder(),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
+                        mouseCursor: WidgetStateMouseCursor.clickable,
                         onTap: widget.onPressed,
                         customBorder: const CircleBorder(),
                         hoverColor: Colors.transparent,
@@ -145,6 +146,7 @@ class _BotonPlayExpresivoState extends State<BotonPlayExpresivo>
                     borderRadius: BorderRadius.circular(999),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
+                      mouseCursor: WidgetStateMouseCursor.clickable,
                       onTap: widget.onPressed,
                       customBorder: const StadiumBorder(),
                       child: SizedBox(

@@ -197,7 +197,7 @@ class LikedStore extends ChangeNotifier {
         _offsetBiblioteca += page.rawCount;
         totalBiblioteca = page.total ?? totalBiblioteca;
         seedSaved(page.items.map((t) => t.uri));
-        quedan = page.hasMore;
+        quedan = page.hasMore && page.rawCount > 0;
         if (!_disposed) notifyListeners();
       }
       if (!quedan) {

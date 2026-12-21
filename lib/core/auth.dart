@@ -148,6 +148,7 @@ class SpotifyAuth {
       }
       final scopes = map['scope'] as String?;
       _grantedScopes = scopes == null ? const {} : scopes.split(' ').toSet();
+      if (hasWebCatalog) await _webMetadata.cargarCacheDiscoSiExiste();
     } catch (_) {
       _mode = 'pkce';
       _refreshToken = null;
@@ -541,7 +542,7 @@ class SpotifyAuth {
       }
       final sesion = capturarWeb != null
           ? await capturarWeb()
-          : await (webAuth ?? SpotifyWebAuth()).capturarSesion(
+          : await (webAuth ?? SpotifyWebAuth(idiomaPreferido: config.idiomaPreferido)).capturarSesion(
               httpClient: _http,
               metadata: _webMetadata,
             );
@@ -590,7 +591,7 @@ class SpotifyAuth {
   }) async {
     final sesion = capturarWeb != null
         ? await capturarWeb()
-        : await (webAuth ?? SpotifyWebAuth()).capturarSesion(
+        : await (webAuth ?? SpotifyWebAuth(idiomaPreferido: config.idiomaPreferido)).capturarSesion(
             httpClient: _http,
             metadata: _webMetadata,
           );

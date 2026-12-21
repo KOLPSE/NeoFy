@@ -227,6 +227,7 @@ class _DesplegableEnSitioState extends State<DesplegableEnSitio> {
       children: [
         for (final op in widget.opciones)
           InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: () => unawaited(_elegir(op, enSitio: true)),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

@@ -113,22 +113,22 @@ class LocalFallbackBackend implements PlaybackBackend {
     int? offset,
     String? offsetUri,
   }) async {
+    // La fila pulsada ya tiene metadatos. No bloquear su reproducción
+    // mientras se descargan las páginas anteriores de la lista.
+    final elegida = offsetUri == null ? null : _catalog.buscarPorUri(offsetUri);
+    if (elegida != null && !TrackCatalog.esMarcador(elegida)) {
+      return seedAndResume(
+        track: elegida,
+        contextUri: contextUri,
+        autoPlay: true,
+        shuffle: _shuffle,
+        repeat: _repeat,
+      );
+    }
+
     final gen = ++_playGeneration;
     _contextUri = contextUri;
     _userUpNext.clear();
-
-    // Si ya conocemos la pista objetivo en el catálogo local, arrancamos el
-    // sidecar y la resolución de audio en paralelo mientras leemos la primera
-    // página del contexto.
-    final pistaPrevia = (!_shuffle && offsetUri != null && offsetUri.isNotEmpty)
-        ? _catalog.buscarPorUri(offsetUri)
-        : null;
-    Future<({MatchEntry match, ResolvedAudioStream stream})?>? preResolucion;
-    if (pistaPrevia != null && !TrackCatalog.esMarcador(pistaPrevia)) {
-      unawaited(_sidecar.ensureStarted().catchError((_) => false));
-      preResolucion = _resolverPistaYStream(pistaPrevia);
-    }
-
     final carga = await _cargarContextoInicial(
       contextUri,
       offset: offset,
@@ -141,19 +141,6 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     final pistas = carga.pistas;
     if (pistas.isEmpty) {
-      if (pistaPrevia != null && !TrackCatalog.esMarcador(pistaPrevia)) {
-        _originalContext = <Track>[pistaPrevia];
-        _contextTracks = <Track>[pistaPrevia];
-        _contextIndex = 0;
-        _currentTrack = pistaPrevia;
-        await _reproducirPistaActual(
-          startMs: 0,
-          gen: gen,
-          preResuelta: preResolucion,
-          preResueltaTrackId: pistaPrevia.id,
-        );
-        return;
-      }
       _onError('No se encontraron pistas reproducibles en este contexto.');
       return;
     }
@@ -162,7 +149,11 @@ class LocalFallbackBackend implements PlaybackBackend {
     var startIdx = 0;
     if (offsetUri != null && offsetUri.isNotEmpty) {
       final found = pistas.indexWhere((t) => t.uri == offsetUri);
-      if (found >= 0) startIdx = found;
+      if (found < 0) {
+        _onError('No se pudo cargar la canción seleccionada.');
+        return;
+      }
+      startIdx = found;
     } else if (offset != null && offset >= 0 && offset < pistas.length) {
       startIdx = offset;
     } else if (_shuffle) {
@@ -184,12 +175,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       unawaited(_ampliarContextoEnSegundoPlano(gen, continuarPaginando));
     }
 
-    await _reproducirPistaActual(
-      startMs: 0,
-      gen: gen,
-      preResuelta: _currentTrack?.id == pistaPrevia?.id ? preResolucion : null,
-      preResueltaTrackId: pistaPrevia?.id,
-    );
+    await _reproducirPistaActual(startMs: 0, gen: gen);
   }
 
   @override
@@ -535,7 +521,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         final id = contextUri.substring('spotify:playlist:'.length);
         try {
           final res = await _paginarPistas(
-            limitePorPagina: 100,
+            limitePorPagina: _api.auth.isWebSession ? 100 : 50,
             offsetObjetivo: offset,
             uriObjetivo: offsetUri,
             minimoPistas: minimoPistas,
@@ -864,7 +850,13 @@ class LocalFallbackBackend implements PlaybackBackend {
             mimeType: preparada.stream.mimeType,
           );
 
-    if (gen != _playGeneration || !iniciado) return;
+    if (gen != _playGeneration) return;
+    if (!iniciado) {
+      _isPlaying = false;
+      _emitirEstado();
+      _onError('El motor de audio no pudo iniciar «${track.name}».');
+      return;
+    }
     _isPlaying = true;
     onTrackStarted?.call(track);
     _emitirEstado();

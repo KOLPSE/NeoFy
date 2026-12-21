@@ -213,6 +213,7 @@ class _PantallaCompletaNowPlayingState
 
     if (widget.onAbrirContexto != null) {
       origen = InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: widget.onAbrirContexto,
         borderRadius: BorderRadius.circular(18),
         child: Padding(

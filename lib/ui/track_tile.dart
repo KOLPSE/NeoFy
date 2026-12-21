@@ -646,6 +646,7 @@ class _TrackTileState extends State<TrackTile> {
           borderRadius: BorderRadius.circular(4),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: actions.onPlay,
             hoverColor: Colors.transparent,
             highlightColor: Colors.transparent,

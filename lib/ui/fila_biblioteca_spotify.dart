@@ -107,6 +107,7 @@ class _FilaBibliotecaSpotifyState extends State<FilaBibliotecaSpotify> {
             borderRadius: BorderRadius.circular(4),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               onTap: widget.onTap,
               hoverColor: Colors.transparent,
               highlightColor: Colors.transparent,

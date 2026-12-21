@@ -414,6 +414,7 @@ class _BotonPlayCircularState extends State<_BotonPlayCircular> {
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: widget.onPressed,
           customBorder: const CircleBorder(),
           child: SizedBox.square(

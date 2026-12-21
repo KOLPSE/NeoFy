@@ -195,6 +195,7 @@ class _AppShellState extends State<AppShell> {
   final TextEditingController _busquedaBiblioteca = TextEditingController();
 
   int _offset = 0;
+  int _revisionBiblioteca = 0;
   late Listenable _escuchaSidebar;
   bool _estabaReqWebCatalog = false;
   bool _conectandoWeb = false;
@@ -235,12 +236,13 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _cargarAlbumesBiblioteca() async {
     if (_cargandoAlbumes) return;
+    final revision = _revisionBiblioteca;
     _cargandoAlbumes = true;
     _errorAlbumes = null;
     if (mounted) setState(() {});
     try {
       final pagina = await widget.api.myAlbums(limit: 50);
-      if (!mounted) return;
+      if (!mounted || revision != _revisionBiblioteca) return;
       setState(() {
         _albumesBiblioteca
           ..clear()
@@ -249,10 +251,11 @@ class _AppShellState extends State<AppShell> {
       });
     } catch (e) {
       // Se guarda para ofrecer «Conectar sesión web» si fue un 403 (Free).
-      _errorAlbumes = '$e';
+      if (revision == _revisionBiblioteca) _errorAlbumes = '$e';
     } finally {
-      _cargandoAlbumes = false;
-      if (mounted) setState(() {});
+      if (mounted && revision == _revisionBiblioteca) {
+        setState(() => _cargandoAlbumes = false);
+      }
     }
   }
 
@@ -290,6 +293,9 @@ class _AppShellState extends State<AppShell> {
   void _recargarBibliotecaDesdeCero() {
     if (!mounted) return;
     setState(() {
+      _revisionBiblioteca++;
+      _loading = false;
+      _cargandoAlbumes = false;
       _playlists.clear();
       _offset = 0;
       _hasMore = true;
@@ -465,21 +471,23 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _loadMore() async {
     if (_loading || !_hasMore) return;
+    final revision = _revisionBiblioteca;
     setState(() => _loading = true);
     try {
       final page = await widget.api.myPlaylists(limit: 50, offset: _offset);
-      if (!mounted) return;
+      if (!mounted || revision != _revisionBiblioteca) return;
       setState(() {
-        _playlists.addAll(page.items);
+        final ids = _playlists.map((p) => p.id).toSet();
+        _playlists.addAll(page.items.where((p) => p.id.isNotEmpty && ids.add(p.id)));
         _offset += page.rawCount;
-        _hasMore = page.hasMore;
+        _hasMore = page.hasMore && page.rawCount > 0;
         _error = null;
       });
       widget.followed.seedFollowed(page.items.map((p) => p.id));
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && revision == _revisionBiblioteca) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _revisionBiblioteca) setState(() => _loading = false);
     }
   }
 
@@ -3063,6 +3071,7 @@ class _Sidebar extends StatelessWidget {
               child: Pulsable(
                 escalaPulsada: 0.98,
                 child: InkWell(
+                  mouseCursor: WidgetStateMouseCursor.clickable,
                   onTap: onTogglePlegado,
                   borderRadius: BorderRadius.circular(8),
                   child: Padding(
@@ -3203,6 +3212,7 @@ class _Sidebar extends StatelessWidget {
                     Tooltip(
                       message: textoFijoVisible(context, 'Mostrar todo'),
                       child: InkWell(
+                        mouseCursor: WidgetStateMouseCursor.clickable,
                         onTap: onLimpiarFiltroBiblioteca,
                         customBorder: const CircleBorder(),
                         child: DecoratedBox(
@@ -3286,6 +3296,7 @@ class _Sidebar extends StatelessWidget {
                   Tooltip(
                     message: textoFijoVisible(context, 'Mostrar todo'),
                     child: InkWell(
+                      mouseCursor: WidgetStateMouseCursor.clickable,
                       onTap: onLimpiarFiltroBiblioteca,
                       customBorder: const CircleBorder(),
                       child: DecoratedBox(
@@ -3917,6 +3928,7 @@ class _Sidebar extends StatelessWidget {
     final widgetFila = RegionContextual(
       opciones: () => _opcionesEntradaBib(context, entrada),
       child: InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: () => _abrirEntradaBib(entrada),
         child: Container(
           height: 34,
@@ -4017,6 +4029,7 @@ class _Sidebar extends StatelessWidget {
     final widgetTarjeta = RegionContextual(
       opciones: () => _opcionesEntradaBib(context, entrada),
       child: InkWell(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         onTap: () => _abrirEntradaBib(entrada),
         borderRadius: BorderRadius.circular(8),
         child: Padding(
@@ -4327,6 +4340,7 @@ class _Sidebar extends StatelessWidget {
               child: Pulsable(
                 escalaPulsada: 0.96,
                 child: InkWell(
+                  mouseCursor: WidgetStateMouseCursor.clickable,
                   onTap: onTogglePlegado,
                   customBorder: const CircleBorder(),
                   child: SizedBox(
@@ -4473,6 +4487,7 @@ class _Sidebar extends StatelessWidget {
             child: Tooltip(
               message: textoFijoVisible(context, 'Canciones que te gustan'),
               child: InkWell(
+                mouseCursor: WidgetStateMouseCursor.clickable,
                 onTap: () => onSelectView(_View.liked),
                 borderRadius: BorderRadius.circular(6),
                 child: Container(
@@ -4952,6 +4967,7 @@ class _CabeceraSeccion extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return InkWell(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
@@ -5003,6 +5019,7 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     Widget cabecera(Widget disparador) => InkWell(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
@@ -5632,6 +5649,7 @@ class _NavTile extends StatelessWidget {
             shape: const StadiumBorder(),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
+              mouseCursor: WidgetStateMouseCursor.clickable,
               onTap: onTap,
               customBorder: const StadiumBorder(),
               child: Padding(
@@ -5714,6 +5732,7 @@ class _IconoRail extends StatelessWidget {
       child: Pulsable(
         escalaPulsada: 0.96,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
           customBorder: const StadiumBorder(),
           child: Padding(
@@ -5756,6 +5775,7 @@ class _CaratulaRail extends StatelessWidget {
       child: Pulsable(
         escalaPulsada: 0.96,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
           customBorder: const StadiumBorder(),
           child: Padding(
@@ -5907,6 +5927,7 @@ class _ChipFiltroBiblioteca extends StatelessWidget {
           shape: const StadiumBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            mouseCursor: WidgetStateMouseCursor.clickable,
             onTap: onTap,
             hoverColor: activo
                 ? Colors.transparent
@@ -5939,6 +5960,7 @@ class _ChipFiltroBiblioteca extends StatelessWidget {
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -6325,6 +6347,7 @@ class _BotonMenuNeoFy<V> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final boton = InkWell(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       borderRadius: BorderRadius.circular(16),
       onTap: () => unawaited(_abrir(context)),
       child: child,

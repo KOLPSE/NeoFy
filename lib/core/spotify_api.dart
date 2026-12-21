@@ -122,6 +122,7 @@ class SpotifyApi {
     required Future<T> Function() rest,
     required Future<T> Function() pathfinder,
     bool requiereCuentaWebPara403 = true,
+    bool respaldar404 = false,
   }) async {
     if (_usarWebDirecto) {
       try {
@@ -136,7 +137,7 @@ class SpotifyApi {
     try {
       return await rest();
     } on ApiException catch (e) {
-      if (!e.isForbidden) rethrow;
+      if (!e.isForbidden && !(respaldar404 && e.status == 404)) rethrow;
       if (auth.hasWebCatalog || !requiereCuentaWebPara403) {
         try {
           final res = await pathfinder();
@@ -576,7 +577,7 @@ class SpotifyApi {
           final raw = (j['items'] as List<dynamic>?) ?? const [];
           return ApiPage(
             items: raw.whereType<Map<String, dynamic>>().map(Playlist.fromJson).toList(),
-            hasMore: j['next'] != null,
+            hasMore: j['next'] != null && raw.isNotEmpty,
             rawCount: raw.length,
           );
         },
@@ -606,6 +607,7 @@ class SpotifyApi {
   Future<ApiPage<Track>> playlistItems(String id, {int limit = 50, int offset = 0}) =>
       _conRespaldoWeb(
         requiereCuentaWebPara403: false,
+        respaldar404: true,
         rest: () async {
           final j = await _request('GET', '/playlists/$id/items',
               query: {'limit': '$limit', 'offset': '$offset'}) as Map<String, dynamic>;
@@ -623,8 +625,9 @@ class SpotifyApi {
           catalog.registrarTodas(items);
           return ApiPage(
             items: items,
-            hasMore: j['next'] != null,
+            hasMore: j['next'] != null && raw.isNotEmpty,
             rawCount: raw.length,
+            total: (j['total'] as num?)?.toInt(),
           );
         },
         pathfinder: () async {
@@ -662,8 +665,7 @@ class SpotifyApi {
   /// cuentas Free (donde `metadata-sidecar` no arranca). Lee el estado inicial
   /// del widget embebido oficial de Spotify.
   Future<ApiPage<Track>?> playlistItemsEmbed(String id) async {
-    final cleanId =
-        id.startsWith('spotify:playlist:') ? id.substring(17) : id.trim();
+    final cleanId = idDeSpotify(id.trim());
     if (cleanId.isEmpty) return null;
     try {
       final res = await _http

@@ -245,6 +245,7 @@ class _Flecha extends StatelessWidget {
         shape: const CircleBorder(),
         elevation: modoRendimiento.value ? 0 : 3,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           customBorder: const CircleBorder(),
           onTap: onTap,
           child: SizedBox(

@@ -256,6 +256,7 @@ class _PodcastScreenState extends State<PodcastScreen> {
                                         shape: const CircleBorder(),
                                         clipBehavior: Clip.antiAlias,
                                         child: InkWell(
+                                          mouseCursor: WidgetStateMouseCursor.clickable,
                                           onTap: () => puedeReproducirAqui
                                               ? _reproducir(track)
                                               : _abrirEnSpotify(track),
@@ -414,6 +415,7 @@ class _EpisodioPlegableState extends State<_EpisodioPlegable> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: _alternar,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),

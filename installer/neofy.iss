@@ -53,6 +53,10 @@ MinVersion=10.0.17763
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 
 [Messages]
 es.WelcomeLabel1=Instala [name]
@@ -65,6 +69,26 @@ en.WelcomeLabel2=[name/ver] will be installed on your computer.%n%nIf NeoFy is o
 en.FinishedHeadingLabel=[name] is ready
 en.FinishedLabel=[name] has been installed. Open it from the Start menu or its shortcut.
 en.FinishedLabelNoIcons=[name] has been installed. Open it from the Start menu.
+fr.WelcomeLabel1=Installer [name]
+fr.WelcomeLabel2=[name/ver] sera installé sur votre ordinateur.%n%nSi NeoFy est ouvert, il sera fermé. Vos paramètres et votre session seront conservés.
+fr.FinishedHeadingLabel=[name] est prêt
+fr.FinishedLabel=[name] a été installé. Ouvrez-le depuis le menu Démarrer ou son raccourci.
+fr.FinishedLabelNoIcons=[name] a été installé. Ouvrez-le depuis le menu Démarrer.
+de.WelcomeLabel1=[name] installieren
+de.WelcomeLabel2=[name/ver] wird auf Ihrem Computer installiert.%n%nFalls NeoFy geöffnet ist, wird es geschlossen. Ihre Einstellungen und Ihre Anmeldung bleiben erhalten.
+de.FinishedHeadingLabel=[name] ist bereit
+de.FinishedLabel=[name] wurde installiert. Öffnen Sie es über das Startmenü oder die Verknüpfung.
+de.FinishedLabelNoIcons=[name] wurde installiert. Öffnen Sie es über das Startmenü.
+it.WelcomeLabel1=Installa [name]
+it.WelcomeLabel2=[name/ver] verrà installato sul computer.%n%nSe NeoFy è aperto, verrà chiuso. Le impostazioni e la sessione verranno conservate.
+it.FinishedHeadingLabel=[name] è pronto
+it.FinishedLabel=[name] è stato installato. Aprilo dal menu Start o dal collegamento.
+it.FinishedLabelNoIcons=[name] è stato installato. Aprilo dal menu Start.
+pt.WelcomeLabel1=Instalar [name]
+pt.WelcomeLabel2=O [name/ver] será instalado no seu computador.%n%nSe o NeoFy estiver aberto, será fechado. As suas definições e a sua sessão serão mantidas.
+pt.FinishedHeadingLabel=O [name] está pronto
+pt.FinishedLabel=O [name] foi instalado. Abra-o a partir do menu Iniciar ou do atalho.
+pt.FinishedLabelNoIcons=O [name] foi instalado. Abra-o a partir do menu Iniciar.
 
 [CustomMessages]
 es.TareaInicio=Iniciar NeoFy al encender el equipo
@@ -105,6 +129,82 @@ en.EstadoFormato=A Client ID is 32 characters, only digits and letters from A to
 en.EstadoCorrecto=Format is correct. It will be checked with Spotify when you sign in.
 en.ErrorLongitud=The Client ID must be 32 characters. The one you pasted has %1.
 en.ErrorFormato=A Client ID only has digits and letters from A to F. Check that you copied all of it and that it isn't the Client Secret.
+fr.TareaInicio=Lancer NeoFy au démarrage de Windows
+fr.GrupoInicio=Démarrage
+fr.ClientIdTitulo=Votre application Spotify
+fr.ClientIdSubtitulo=Facultatif. Avec Spotify Free, passez cette étape et connectez-vous dans NeoFy.
+fr.Paso1=1. Créez une application dans le tableau de bord Spotify
+fr.Paso1Detalle=Cliquez sur « Create app » et cochez « Web API ». Choisissez un nom et une description.
+fr.AbrirPanel=Ouvrir le tableau de bord
+fr.Paso2=2. Ajoutez cet URI de redirection
+fr.Paso2Detalle=Collez-le tel quel avec 127.0.0.1. Spotify n’accepte plus « localhost ».
+fr.Paso3=3. Copiez le Client ID
+fr.Paso3Detalle=En haut de « Settings ». Ne copiez pas le Client Secret.
+fr.Copiar=Copier
+fr.Copiado=Copié
+fr.EstadoVacio=Laissez ce champ vide si vous utilisez uniquement Spotify Free.
+fr.EstadoLongitud=%1/32 caractères
+fr.EstadoFormato=Le Client ID contient 32 caractères, uniquement des chiffres et des lettres de A à F.
+fr.EstadoCorrecto=Format correct. Spotify vérifiera cet identifiant à la connexion.
+fr.ErrorLongitud=Le Client ID doit contenir 32 caractères. Vous en avez collé %1.
+fr.ErrorFormato=Le Client ID ne contient que des chiffres et des lettres de A à F. Vérifiez que vous avez tout copié et qu’il ne s’agit pas du Client Secret.
+de.TareaInicio=NeoFy beim Start von Windows öffnen
+de.GrupoInicio=Autostart
+de.ClientIdTitulo=Ihre Spotify-App
+de.ClientIdSubtitulo=Optional. Mit Spotify Free können Sie diesen Schritt überspringen und sich in NeoFy anmelden.
+de.Paso1=1. Erstellen Sie eine App im Spotify-Dashboard
+de.Paso1Detalle=Klicken Sie auf „Create app“ und wählen Sie „Web API“. Name und Beschreibung sind frei wählbar.
+de.AbrirPanel=Dashboard öffnen
+de.Paso2=2. Fügen Sie diese Redirect URI hinzu
+de.Paso2Detalle=Kopieren Sie sie exakt mit 127.0.0.1. Spotify akzeptiert „localhost“ nicht mehr.
+de.Paso3=3. Kopieren Sie die Client ID
+de.Paso3Detalle=Oben unter „Settings“. Kopieren Sie nicht das Client Secret.
+de.Copiar=Kopieren
+de.Copiado=Kopiert
+de.EstadoVacio=Lassen Sie das Feld leer, wenn Sie nur Spotify Free nutzen.
+de.EstadoLongitud=%1/32 Zeichen
+de.EstadoFormato=Eine Client ID besteht aus 32 Zeichen, nur Ziffern und Buchstaben von A bis F.
+de.EstadoCorrecto=Das Format stimmt. Spotify prüft die ID bei der Anmeldung.
+de.ErrorLongitud=Die Client ID muss 32 Zeichen haben. Sie haben %1 eingefügt.
+de.ErrorFormato=Eine Client ID enthält nur Ziffern und Buchstaben von A bis F. Prüfen Sie, ob Sie die ganze ID und nicht das Client Secret kopiert haben.
+it.TareaInicio=Avvia NeoFy all’avvio di Windows
+it.GrupoInicio=Avvio
+it.ClientIdTitulo=La tua app Spotify
+it.ClientIdSubtitulo=Facoltativo. Con Spotify Free puoi saltare questo passaggio e accedere da NeoFy.
+it.Paso1=1. Crea un’app nella dashboard di Spotify
+it.Paso1Detalle=Premi «Create app» e seleziona «Web API». Scegli liberamente il nome e la descrizione.
+it.AbrirPanel=Apri la dashboard
+it.Paso2=2. Aggiungi questo Redirect URI
+it.Paso2Detalle=Incollalo così com’è, con 127.0.0.1. Spotify non accetta più «localhost».
+it.Paso3=3. Copia il Client ID
+it.Paso3Detalle=È in alto in «Settings». Non copiare il Client Secret.
+it.Copiar=Copia
+it.Copiado=Copiato
+it.EstadoVacio=Lascia vuoto se usi solo Spotify Free.
+it.EstadoLongitud=%1/32 caratteri
+it.EstadoFormato=Il Client ID contiene 32 caratteri, solo cifre e lettere dalla A alla F.
+it.EstadoCorrecto=Formato corretto. Spotify lo verificherà al momento dell’accesso.
+it.ErrorLongitud=Il Client ID deve contenere 32 caratteri. Ne hai incollati %1.
+it.ErrorFormato=Il Client ID contiene solo cifre e lettere dalla A alla F. Verifica di averlo copiato per intero e che non sia il Client Secret.
+pt.TareaInicio=Iniciar o NeoFy com o Windows
+pt.GrupoInicio=Arranque
+pt.ClientIdTitulo=A sua aplicação Spotify
+pt.ClientIdSubtitulo=Opcional. Com o Spotify Free, pode ignorar este passo e iniciar sessão no NeoFy.
+pt.Paso1=1. Crie uma aplicação no painel do Spotify
+pt.Paso1Detalle=Clique em «Create app» e selecione «Web API». Escolha o nome e a descrição que quiser.
+pt.AbrirPanel=Abrir o painel
+pt.Paso2=2. Adicione este Redirect URI
+pt.Paso2Detalle=Cole-o tal como está, com 127.0.0.1. O Spotify já não aceita «localhost».
+pt.Paso3=3. Copie o Client ID
+pt.Paso3Detalle=Está no topo de «Settings». Não copie o Client Secret.
+pt.Copiar=Copiar
+pt.Copiado=Copiado
+pt.EstadoVacio=Deixe em branco se utilizar apenas o Spotify Free.
+pt.EstadoLongitud=%1/32 caracteres
+pt.EstadoFormato=O Client ID tem 32 caracteres, apenas algarismos e letras de A a F.
+pt.EstadoCorrecto=Formato correto. O Spotify irá verificá-lo ao iniciar sessão.
+pt.ErrorLongitud=O Client ID deve ter 32 caracteres. Colou %1.
+pt.ErrorFormato=O Client ID contém apenas algarismos e letras de A a F. Verifique se o copiou por inteiro e se não é o Client Secret.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -346,7 +446,7 @@ begin
   Boton.Parent := PaginaClientId.Surface;
   Boton.Left := 0;
   Boton.Top := Y;
-  Boton.Width := AnchoBoton + ScaleX(24);
+  Boton.Width := AnchoBoton + ScaleX(72);
   Boton.Height := ScaleY(23);
   Boton.Caption := CustomMessage('AbrirPanel');
   Boton.OnClick := @AbrirPanel;
@@ -382,6 +482,7 @@ begin
   E := Etiqueta(PaginaClientId, CustomMessage('Paso3'), Y, True);
   Y := E.Top + E.Height + ScaleY(2);
   E := Etiqueta(PaginaClientId, CustomMessage('Paso3Detalle'), Y, False);
+  E.Height := ScaleY(28);
   E.Font.Color := clGrayText;
   Y := E.Top + E.Height + ScaleY(4);
 

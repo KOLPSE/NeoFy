@@ -590,6 +590,8 @@ class SpotifyPathfinderClient {
     return metadata.clientId;
   }
 
+  Future<String?>? _clientTokenEnCurso;
+
   Future<String?> _ensureClientToken({bool forceRefresh = false}) async {
     final current = getClientToken();
     final exp = getClientTokenExpiresAt();
@@ -600,6 +602,18 @@ class SpotifyPathfinderClient {
             DateTime.now().isBefore(exp.subtract(const Duration(minutes: 2))))) {
       return current;
     }
+    final pendiente = _clientTokenEnCurso;
+    if (pendiente != null) return pendiente;
+    final tarea = _renovarClientToken(forceRefresh ? null : current);
+    _clientTokenEnCurso = tarea;
+    try {
+      return await tarea;
+    } finally {
+      _clientTokenEnCurso = null;
+    }
+  }
+
+  Future<String?> _renovarClientToken(String? anterior) async {
     final fresh = await metadata.fetchClientToken(
       client,
       overrideClientId: _effectiveClientId,
@@ -609,7 +623,7 @@ class SpotifyPathfinderClient {
       saveClientToken(fresh.token, fresh.expiresAt);
       return fresh.token;
     }
-    return forceRefresh ? null : current;
+    return anterior;
   }
 
   Future<String?> _ensureAnonToken({bool forceRefresh = false}) async {
@@ -669,6 +683,10 @@ class SpotifyPathfinderClient {
     var retriedAuth = false;
     var retriedClientToken = false;
     var retriedHash = false;
+    final lecturaBiblioteca = const {
+      'libraryV3', 'fetchPlaylist', 'fetchLibraryTracks',
+    }.contains(operationName);
+    var reintentoRed = false;
 
     while (true) {
       final hash = metadata.hashFor(operationName);
@@ -695,13 +713,31 @@ class SpotifyPathfinderClient {
         if (clientToken != null && clientToken.isNotEmpty)
           'client-token': clientToken,
       };
-      final res = await client
-          .post(
-            Uri.https('api-partner.spotify.com', '/pathfinder/v2/query'),
-            headers: headers,
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 15));
+      // Solo repetir lecturas. Una mutación podría haberse aplicado ya.
+      final http.Response res;
+      try {
+        res = await client
+            .post(
+              Uri.https('api-partner.spotify.com', '/pathfinder/v2/query'),
+              headers: headers,
+              body: payload,
+            )
+            .timeout(const Duration(seconds: 15));
+      } on Exception catch (e) {
+        if (!lecturaBiblioteca || reintentoRed ||
+            (e is! http.ClientException && e is! TimeoutException && e is! SocketException)) {
+          rethrow;
+        }
+        reintentoRed = true;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        continue;
+      }
+      if (lecturaBiblioteca && !reintentoRed &&
+          const {408, 500, 502, 503, 504}.contains(res.statusCode)) {
+        reintentoRed = true;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        continue;
+      }
 
       if (res.statusCode == 401 && !retriedAuth) {
         retriedAuth = true;
@@ -771,6 +807,16 @@ class SpotifyPathfinderClient {
             (rawData is Map &&
                 (rawData.isEmpty ||
                     (rawData.containsKey('me') && rawData['me'] == null)));
+        if (lecturaBiblioteca && esAuthErr && !retriedAuth &&
+            !usingAnonymous && errCode.toUpperCase() != 'FORBIDDEN' &&
+            !errMsg.toLowerCase().contains('forbidden')) {
+          retriedAuth = true;
+          final renovado = await getUserWebToken(forceRefresh: true);
+          if (renovado != null && renovado.isNotEmpty) {
+            userToken = renovado;
+            continue;
+          }
+        }
         if (esAuthErr || dataInvalida) {
           throw SpotifyPathfinderException(
             esAuthErr ? 401 : 403,
@@ -932,17 +978,27 @@ class SpotifyPathfinderClient {
       'includeFoldersWhenFlattening': true,
     });
     final lib = _requireLibraryV3(data);
-    final rawItems = lib['items'] as List<dynamic>? ?? const [];
+    final rawItems = lib['items'];
+    if (rawItems is! List) {
+      throw SpotifyPathfinderException(502, 'No se pudo leer la biblioteca.');
+    }
     final playlists = <Playlist>[];
     for (final raw in rawItems) {
       if (raw is! Map) continue;
-      final item = raw['item'];
+      final item = raw['item'] ?? raw['itemV2'] ?? raw;
       if (item is! Map) continue;
-      final typename = item['__typename']?.toString() ?? '';
-      if (typename != 'PlaylistResponseWrapper') continue;
-      final plData = item['data'];
-      if (plData is! Map || plData['__typename'] != 'Playlist') continue;
-      final pl = _parsePlaylist(plData.cast<String, dynamic>());
+      final plData = item['data'] ?? item;
+      if (plData is! Map) continue;
+      final uri = (plData['uri'] ?? item['_uri'] ?? item['uri'])?.toString() ?? '';
+      if (plData['__typename'] != 'Playlist' &&
+          item['__typename'] != 'PlaylistResponseWrapper' &&
+          !uri.startsWith('spotify:playlist:')) {
+        continue;
+      }
+      final pl = _parsePlaylist(
+        plData.cast<String, dynamic>(),
+        fallbackId: idDeSpotify(uri),
+      );
       if (pl != null && pl.id.isNotEmpty) {
         playlists.add(pl);
       }
@@ -1045,6 +1101,20 @@ class SpotifyPathfinderClient {
     );
   }
 
+  // Las listas y los favoritos no siempre usan el mismo envoltorio.
+  // Una pista eliminada o local no debe impedir leer el resto de la página.
+  static Track? _pistaDeBiblioteca(Map raw) {
+    final item = raw['itemV2'] ?? raw['track'] ?? raw['item'] ?? raw;
+    if (item is! Map) return null;
+    final data = item['data'] ?? item;
+    if (data is! Map) return null;
+    final uri = (data['uri'] ?? item['_uri'] ?? item['uri'] ?? raw['_uri'])?.toString();
+    if (uri == null || !uri.startsWith('spotify:track:')) return null;
+    final track = _parseTrack(data.cast<String, dynamic>(), fallbackUri: uri);
+    final fecha = parsearFechaIso(raw['addedAt']);
+    return fecha == null ? track : track?.copyWith(addedAt: fecha);
+  }
+
   Future<ApiPage<Track>> savedTracks({int limit = 50, int offset = 0}) async {
     final data = await query('fetchLibraryTracks', {
       'offset': offset,
@@ -1061,23 +1131,15 @@ class SpotifyPathfinderClient {
       );
     }
     final tracksNode = tracksRaw.cast<String, dynamic>();
-    final rawItems = tracksNode['items'] as List<dynamic>? ?? const [];
+    final rawItems = tracksNode['items'];
+    if (rawItems is! List) {
+      throw SpotifyPathfinderException(502, 'No se pudieron leer tus canciones.');
+    }
     final tracks = <Track>[];
     for (final raw in rawItems) {
       if (raw is! Map) continue;
-      final wrapper = raw['track'] as Map? ?? raw;
-      final fallbackUri = wrapper['_uri']?.toString();
-      final tData =
-          wrapper['data'] as Map? ?? (wrapper['name'] != null ? wrapper : null);
-      if (tData is! Map) continue;
-      final track = _parseTrack(
-        tData.cast<String, dynamic>(),
-        fallbackUri: fallbackUri,
-      );
-      if (track != null) {
-        final fecha = parsearFechaIso(raw['addedAt']);
-        tracks.add(fecha != null ? track.copyWith(addedAt: fecha) : track);
-      }
+      final track = _pistaDeBiblioteca(raw);
+      if (track != null) tracks.add(track);
     }
     final total = (tracksNode['totalCount'] as num?)?.toInt();
     final hasMore =
@@ -1104,28 +1166,22 @@ class SpotifyPathfinderClient {
       'limit': limit,
       'enableWatchFeedEntrypoint': false,
     }, allowAnonymousFallback: true);
-    final pl = data['playlistV2'] as Map<String, dynamic>?;
-    if (pl == null) {
-      return (playlist: null, tracks: const ApiPage<Track>.empty());
+    final pl = data['playlistV2'] ?? data['playlist'];
+    if (pl is! Map<String, dynamic> ||
+        (pl['__typename']?.toString().contains('Error') ?? false)) {
+      throw SpotifyPathfinderException(404, 'Playlist no disponible.');
+    }
+    final content = pl['content'];
+    if (content is! Map || content['items'] is! List) {
+      throw SpotifyPathfinderException(502, 'No se pudieron leer las canciones de la playlist.');
     }
     final meta = _parsePlaylist(pl, fallbackId: id);
-    final content = pl['content'] as Map<String, dynamic>? ?? const {};
-    final rawItems = content['items'] as List<dynamic>? ?? const [];
+    final rawItems = content['items'] as List;
     final tracks = <Track>[];
     for (final raw in rawItems) {
       if (raw is! Map) continue;
-      final itemV2 = raw['itemV2'] as Map?;
-      if (itemV2 == null) continue;
-      final tData = itemV2['data'];
-      if (tData is! Map) continue;
-      final t = _parseTrack(
-        tData.cast<String, dynamic>(),
-        fallbackUri: itemV2['_uri']?.toString(),
-      );
-      if (t != null) {
-        final fecha = parsearFechaIso(raw['addedAt']);
-        tracks.add(fecha != null ? t.copyWith(addedAt: fecha) : t);
-      }
+      final track = _pistaDeBiblioteca(raw);
+      if (track != null) tracks.add(track);
     }
     final total = (content['totalCount'] as num?)?.toInt();
     final hasMore =

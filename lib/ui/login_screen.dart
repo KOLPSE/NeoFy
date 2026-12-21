@@ -55,6 +55,7 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   bool _busy = false;
+  bool _loginFree = false;
   String? _error;
 
   final _clientIdCtrl = TextEditingController();
@@ -179,17 +180,19 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _pegar() async {
     final d = await Clipboard.getData('text/plain');
     final t = d?.text?.trim();
-    if (t != null && t.isNotEmpty) _clientIdCtrl.text = t;
+    if (mounted && t != null && t.isNotEmpty) _clientIdCtrl.text = t;
   }
 
-  Future<void> _login() async {
+  Future<void> _login({bool free = false}) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
+      _loginFree = free;
       _error = null;
     });
     try {
-      await widget.auth.login();
-      await widget.onLoggedIn();
+      await (free ? widget.auth.loginWithWeb() : widget.auth.login());
+      if (mounted) await widget.onLoggedIn();
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -197,20 +200,13 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _loginWeb() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.auth.loginWithWeb();
-      await widget.onLoggedIn();
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Widget _avisoLogin(ThemeData theme) => Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: SelectableText(
+      _error!,
+      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -341,13 +337,19 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         const SizedBox(height: 14),
         OutlinedButton.icon(
-          onPressed: _busy ? null : _loginWeb,
-          icon: const Icon(Icons.public, size: 18),
+          onPressed: _busy ? null : () => _login(free: true),
+          icon: _busy && _loginFree
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.public, size: 18),
           label: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: T('Entrar con Spotify Free (sin Client ID)'),
           ),
         ),
+        if (_loginFree && _error != null) _avisoLogin(theme),
       ],
     );
   }
@@ -414,7 +416,7 @@ class _LoginScreenState extends State<LoginScreen> {
         const SizedBox(height: 24),
         FilledButton.icon(
           onPressed: _busy ? null : _login,
-          icon: _busy
+          icon: _busy && !_loginFree
               ? const SizedBox(
                   width: 16,
                   height: 16,
@@ -423,7 +425,7 @@ class _LoginScreenState extends State<LoginScreen> {
               : const Icon(Icons.login),
           label: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
-            child: T(_busy ? 'Esperando al navegador…' : 'Iniciar sesión con Spotify'),
+            child: T(_busy && !_loginFree ? 'Esperando al navegador…' : 'Iniciar sesión con Spotify'),
           ),
         ),
         const SizedBox(height: 10),
@@ -434,13 +436,7 @@ class _LoginScreenState extends State<LoginScreen> {
             color: esquema.onSurfaceVariant,
           ),
         ),
-        if (_error != null) ...[
-          const SizedBox(height: 16),
-          SelectableText(
-            _error!,
-            style: theme.textTheme.bodySmall?.copyWith(color: esquema.error),
-          ),
-        ],
+        if (!_loginFree && _error != null) _avisoLogin(theme),
         const SizedBox(height: 8),
         Align(
           alignment: Alignment.center,

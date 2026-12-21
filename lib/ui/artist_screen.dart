@@ -671,6 +671,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
                   shape: const CircleBorder(),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
+                    mouseCursor: WidgetStateMouseCursor.clickable,
                     onTap: _reproducir,
                     customBorder: const CircleBorder(),
                     child: SizedBox.square(
@@ -1094,6 +1095,7 @@ class _TiraApaisada extends StatelessWidget {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
+                  mouseCursor: WidgetStateMouseCursor.clickable,
                   onTap: () => onAbrir(a),
                   borderRadius: BorderRadius.circular(radio),
                   child: Column(
@@ -1175,6 +1177,7 @@ class _ChipDiscografia extends StatelessWidget {
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
