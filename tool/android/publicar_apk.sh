@@ -30,6 +30,22 @@ echo "Paquete:  ${paquete}/${version}/${nombre}"
 echo "Release:  v${version} (enlace $base/$nombre)"
 [ "${1:-}" = "--ejecutar" ] || { echo "Simulacion: no se ha subido nada. Repite con --ejecutar."; exit 0; }
 
+if [ -z "${GITLAB_APPS_TOKEN:-}" ]; then
+  # Sin token: usar la sesion de glab del servidor (GitLab interno).
+  export PATH="$HOME/.local/bin:$PATH" GITLAB_HOST="${GITLAB_HOST:-http://192.168.1.20:8080}"
+  command -v glab >/dev/null || { echo "Falta GITLAB_APPS_TOKEN o glab autenticado." >&2; exit 1; }
+  glab api -X PUT "projects/${proyecto}/packages/generic/${paquete}/${version}/${nombre}" \
+    -H "Content-Type: application/octet-stream" --input "$apk" >/dev/null
+  echo "Paquete subido."
+  previos="$(glab api "projects/${proyecto}/releases/v${version}/assets/links" |
+    python3 -c 'import json,sys; [print(l["id"]) for l in json.load(sys.stdin) if l["url"].endswith("android-arm64.apk")]')"
+  for id in $previos; do glab api -X DELETE "projects/${proyecto}/releases/v${version}/assets/links/$id" >/dev/null; done
+  glab api -X POST "projects/${proyecto}/releases/v${version}/assets/links" \
+    -f "name=Android arm64 (.apk)" -f "url=${base}/${nombre}" -f "link_type=package" >/dev/null
+  echo "Enlace anadido a la release v${version}."
+  exit 0
+fi
+
 : "${GITLAB_APPS_TOKEN:?Falta GITLAB_APPS_TOKEN}"
 curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" --upload-file "$apk" \
   "${api}/projects/${proyecto}/packages/generic/${paquete}/${version}/${nombre}" >/dev/null
