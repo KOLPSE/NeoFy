@@ -23,7 +23,11 @@ apk="dist/NeoFy-${version}-android-arm64.apk"
 api="${CI_API_V4_URL:-http://192.168.1.20:8080/api/v4}"
 proyecto=10 # apps/neofy en el GitLab interno
 base="https://git.neogex.xyz/api/v4/projects/${proyecto}/packages/generic/${paquete}/${version}"
-nombre="$(basename "$apk")"
+# La compilacion va en el nombre: Cloudflare hace que el navegador guarde cada
+# enlace 4 h, y repetir nombre en una misma version entregaria el APK anterior.
+compilacion="$(unzip -p "$apk" lib/arm64-v8a/libapp.so | LC_ALL=C grep -aoE '20[0-9]{6}-[0-9]{4}' | sort -u)"
+[[ "$compilacion" =~ ^[0-9]{8}-[0-9]{4}$ ]] || { echo "No se lee la compilacion del APK: '$compilacion'" >&2; exit 1; }
+nombre="NeoFy-${version}-android-arm64-${compilacion}.apk"
 
 echo "APK:      $apk ($(stat -c %s "$apk") bytes)"
 echo "Paquete:  ${paquete}/${version}/${nombre}"
@@ -38,10 +42,10 @@ if [ -z "${GITLAB_APPS_TOKEN:-}" ]; then
     -H "Content-Type: application/octet-stream" --input "$apk" >/dev/null
   echo "Paquete subido."
   previos="$(glab api "projects/${proyecto}/releases/v${version}/assets/links" |
-    python3 -c 'import json,sys; [print(l["id"]) for l in json.load(sys.stdin) if l["url"].endswith("android-arm64.apk")]')"
+    python3 -c 'import json,sys; [print(l["id"]) for l in json.load(sys.stdin) if "-android-arm64" in l["url"] and l["url"].endswith(".apk")]')"
   for id in $previos; do glab api -X DELETE "projects/${proyecto}/releases/v${version}/assets/links/$id" >/dev/null; done
   glab api -X POST "projects/${proyecto}/releases/v${version}/assets/links" \
-    -f "name=Android arm64 (.apk)" -f "url=${base}/${nombre}" -f "link_type=package" >/dev/null
+    -f "name=Android arm64 ${compilacion} (.apk)" -f "url=${base}/${nombre}" -f "link_type=package" >/dev/null
   echo "Enlace anadido a la release v${version}."
   exit 0
 fi
@@ -54,13 +58,13 @@ echo "Paquete subido."
 # Sustituye el enlace anterior del APK si existe, para poder repetir.
 previos="$(curl -fsSL --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
   "${api}/projects/${proyecto}/releases/v${version}/assets/links" |
-  python3 -c 'import json,sys; [print(l["id"]) for l in json.load(sys.stdin) if l["url"].endswith("android-arm64.apk")]')"
+  python3 -c 'import json,sys; [print(l["id"]) for l in json.load(sys.stdin) if "-android-arm64" in l["url"] and l["url"].endswith(".apk")]')"
 for id in $previos; do
   curl -fsSL -X DELETE --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
     "${api}/projects/${proyecto}/releases/v${version}/assets/links/${id}" >/dev/null
 done
 curl -fsSL -X POST --header "PRIVATE-TOKEN: ${GITLAB_APPS_TOKEN}" \
-  --data-urlencode "name=Android arm64 (.apk)" --data-urlencode "url=${base}/${nombre}" \
+  --data-urlencode "name=Android arm64 ${compilacion} (.apk)" --data-urlencode "url=${base}/${nombre}" \
   --data-urlencode "link_type=package" \
   "${api}/projects/${proyecto}/releases/v${version}/assets/links" >/dev/null
 echo "Enlace anadido a la release v${version}."
