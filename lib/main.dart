@@ -210,6 +210,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       _sidecar.pid,
     ],
     pidsParaPodar: _procesosPodables,
+    antesDePodar: _soltarLoQueSobra,
   );
 
   /// Procesos cuya memoria se puede devolver al sistema. El del audio queda
@@ -217,6 +218,13 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   /// rendimiento) o al minimizar obliga a recargar del disco los búferes y,
   /// en equipos justos de RAM o con el archivo de paginación tocado, se oye
   /// a tirones o se queda en silencio unos segundos.
+  /// Al acercarse al tope se sueltan de verdad las portadas que no están en
+  /// pantalla y el proceso de metadatos si no trabaja, no solo el working set.
+  void _soltarLoQueSobra() {
+    PaintingBinding.instance.imageCache.clear();
+    unawaited(_sidecar.detenerSiInactivo(inmediato: true));
+  }
+
   List<int?> _procesosPodables() => [
     if (!_player.state.isPlaying) _audioFallbackSidecar.pid ?? _librespot.pid,
     _sidecar.pid,
@@ -625,7 +633,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   }
 
   static const _techoRendimiento = 75 << 20;
-  static const _techoNormal = 220 << 20;
+  static const _techoNormal = 140 << 20; // para no pasar de 150 MB
 
   void _aplicarTechoDeMemoria(bool activo) {
     _ram.techoBytes = activo ? _techoRendimiento : _techoNormal;
