@@ -66,6 +66,8 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeInit(
     let (Ok(vm), Ok(cb)) = (env.get_java_vm(), env.new_global_ref(&this)) else {
         return JNI_FALSE;
     };
+    // La memoria nativa que se libera vuelve al sistema en el momento (M_DECAY_TIME).
+    ajustar_memoria(-100, 0);
     if session::iniciar(vm, cb) { JNI_TRUE } else { JNI_FALSE }
 }
 
@@ -142,13 +144,18 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
 /// Devuelve al sistema la memoria que el motor ya libero. Bloquea unos ms.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeTrim(_env: JNIEnv, _this: JObject) {
+    ajustar_memoria(-101, 0); // M_PURGE
+}
+
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn ajustar_memoria(parametro: i32, valor: i32) {
     #[cfg(target_os = "android")]
     {
         extern "C" {
             fn mallopt(param: i32, value: i32) -> i32;
         }
-        // SAFETY: existe desde Android 8 y admite cualquier hilo; -101 es M_PURGE.
-        unsafe { mallopt(-101, 0) };
+        // SAFETY: existe desde Android 8 y admite cualquier hilo.
+        unsafe { mallopt(parametro, valor) };
     }
 }
 

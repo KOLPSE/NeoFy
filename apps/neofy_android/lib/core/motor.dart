@@ -221,6 +221,11 @@ class Motor extends ChangeNotifier {
     return null;
   }
 
+  Future<int> memoriaKb() async => await _m.invokeMethod<int>('memoria') ?? 0;
+
+  /// Recoge lo que ya no se usa en Dart, Java y el motor, y se lo devuelve al sistema.
+  Future<void> liberarMemoria() => _m.invokeMethod<void>('liberarMemoria');
+
   Future<String> token() async => await _m.invokeMethod<String>('token') ?? '';
 
   /// Acompaña a [token] ante los servidores internos de Spotify. Vacio si no hay.

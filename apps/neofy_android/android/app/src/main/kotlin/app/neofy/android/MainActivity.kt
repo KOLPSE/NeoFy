@@ -90,6 +90,16 @@ class MainActivity : FlutterActivity() {
                 "tokenCliente" -> thread { r.successEnUi(NativeEngine.nativeClientToken()) }
                 "cuenta" -> thread { r.successEnUi(NativeEngine.nativeAccount()) }
                 "creditos" -> thread { r.successEnUi(NativeEngine.nativeCredits(arg("id") ?: "")) }
+                "memoria" -> thread { r.successEnUi(Debug.getPss().toInt()) }
+                "liberarMemoria" -> {
+                    // Recoge la memoria de Dart y las texturas sin usar.
+                    flutterEngine.dartExecutor.notifyLowMemoryWarning()
+                    thread {
+                        Runtime.getRuntime().gc()
+                        NativeEngine.nativeTrim()
+                        r.successEnUi(null)
+                    }
+                }
                 "consumo" -> thread {
                     val bateria = getSystemService(BatteryManager::class.java)
                     val m = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/idioma.dart';
+import '../core/memoria.dart';
 import 'app.dart';
 import 'biblioteca.dart';
 import 'buscar.dart';
@@ -22,6 +23,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   late final _nav = ServiciosScope.de(context).navegador;
   late final AppLifecycleListener _ciclo;
+  late final GuardaMemoria _memoria;
   final _pestana = ValueNotifier(0);
   final _estado = PageStorageBucket();
 
@@ -32,11 +34,8 @@ class _HomeState extends State<Home> {
     super.initState();
     final s = ServiciosScope.de(context);
     s.motor.addListener(_avisarError);
-    _ciclo = AppLifecycleListener(
-      onShow: s.mirarOtros,
-      // Con la pantalla apagada las portadas ya vistas solo ocupan memoria.
-      onHide: () => PaintingBinding.instance.imageCache.clear(),
-    );
+    _ciclo = AppLifecycleListener(onShow: s.mirarOtros);
+    _memoria = GuardaMemoria(s.motor);
   }
 
   /// Un fallo del motor se ve al momento; antes solo quedaba en el registro.
@@ -57,6 +56,7 @@ class _HomeState extends State<Home> {
   void dispose() {
     _pestana.dispose();
     _ciclo.dispose();
+    _memoria.dispose();
     super.dispose();
   }
 

@@ -30,6 +30,9 @@
         <receiver
             android:name=".Instalador$Resultado"
             android:exported="false" />
+        <!-- Skia, como en escritorio: admite un tope de memoria grafica y la suelta
+             cuando se le pide. Impeller no hace ninguna de las dos cosas. -->
+        <meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false" />
         <meta-data android:name="flutterEmbedding" android:value="2" />
     </application>
 </manifest>

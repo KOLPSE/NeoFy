@@ -59,8 +59,12 @@ class Portada extends StatelessWidget {
   final bool circular;
   final bool sombra;
 
+  /// Escucha el modo por su cuenta: lo que ya esta en pantalla cambia al momento.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder(valueListenable: modoRendimiento, builder: (context, _, _) => _pintar(context));
+
+  Widget _pintar(BuildContext context) {
     final px = (tam * MediaQuery.devicePixelRatioOf(context)).round();
     // Las tarjetas no necesitan mas de 320 px; la vista grande, si.
     final cache = tam <= 200 ? math.min(px, 320) : math.min(px, 640);
@@ -71,7 +75,8 @@ class Portada extends StatelessWidget {
       borderRadius: borde,
       child: SizedBox.square(
         dimension: tam,
-        child: u == null
+        // Modo rendimiento, como en escritorio: color en lugar de la portada.
+        child: u == null || modoRendimiento.value
             ? vacio
             : Image.network(
                 u,

@@ -103,7 +103,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
               const _Acentos(),
               SwitchListTile(
                 title: Text(tr('Modo rendimiento')),
-                subtitle: Text(tr('Sin colores de portada ni animaciones y con menos memoria')),
+                subtitle: Text(tr('Cambia las portadas por cuadrados de color y quita las animaciones')),
                 value: modoRendimiento.value,
                 onChanged: s.ajustes.fijarRendimiento,
               ),

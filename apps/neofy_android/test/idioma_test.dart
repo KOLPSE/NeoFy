@@ -11,7 +11,7 @@ void main() {
   const iguales = {
     'NeoFy', 'Preview', 'AutoMix', 'Premium', 'Free', 'Figtree', 'NeoFy (android music player)',
     'NeoFy-actualizacion.apk', 'ERROR:', 'Performed by', 'Written by', 'Produced by',
-    'Accept', 'Accept-Language', 'Authorization', 'Content-Type',
+    'Accept', 'Accept-Language', 'Skia.setResourceCacheMaxBytes', 'Authorization', 'Content-Type',
   };
 
   Iterable<String> textos() sync* {
