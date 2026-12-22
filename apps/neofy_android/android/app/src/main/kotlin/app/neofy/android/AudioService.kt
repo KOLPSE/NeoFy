@@ -57,7 +57,7 @@ class AudioService : Service() {
     private var urlPortada: String? = null
     private var portada: Bitmap? = null
     private var posicion = 0L
-    private var estado = PlaybackState.STATE_STOPPED
+    @Volatile private var estado = PlaybackState.STATE_STOPPED
 
     private val oyente: (String) -> Unit = { json -> principal.post { alEvento(JSONObject(json)) } }
 
@@ -105,7 +105,7 @@ class AudioService : Service() {
                 }
             }
             .build()
-        pedirFoco()
+        // El foco se pide al sonar: abrir el servicio no debe callar a otra app.
         registerReceiver(ruidoso, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
         sesion = MediaSession(this, "NeoFy").apply {
@@ -194,30 +194,35 @@ class AudioService : Service() {
         val minimo = AudioTrack.getMinBufferSize(
             44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
         )
-        val pista = AudioTrack.Builder()
+        fun crear() = AudioTrack.Builder()
             .setAudioAttributes(atributos)
             .setAudioFormat(formato)
             .setBufferSizeInBytes(minimo * 3)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        // Se abre al sonar: en espera no ocupa la salida del movil.
+        var pista: AudioTrack? = null
         val trozo = ShortArray(4096)
         var sonando = false
         try {
             while (activo) {
                 if (!NativeEngine.nativeSonando()) {
-                    if (sonando) { pista.pause(); sonando = false }
-                    // Sin audio: dormir hasta que un evento despierte el hilo.
-                    synchronized(lock) { if (activo) lock.wait(1000) }
+                    if (sonando) { pista?.pause(); sonando = false }
+                    // Sin audio: dormir hasta que un evento despierte el hilo. Si esta a
+                    // punto de sonar se mira a menudo: el motor no espera a la salida.
+                    val pronto = estado == PlaybackState.STATE_PLAYING || estado == PlaybackState.STATE_BUFFERING
+                    synchronized(lock) { if (activo) lock.wait(if (pronto) 50 else 2000) }
                     continue
                 }
-                if (!sonando) { pista.play(); sonando = true }
+                val salida = pista ?: crear().also { pista = it }
+                if (!sonando) { salida.play(); sonando = true }
                 val n = NativeEngine.nativeRead(trozo, trozo.size)
                 if (n < 0) break
-                if (n > 0) pista.write(trozo, 0, n) // bloquea al ritmo de la salida
+                if (n > 0) salida.write(trozo, 0, n) // bloquea al ritmo de la salida
             }
         } finally {
-            runCatching { pista.pause(); pista.flush(); pista.release() }
+            runCatching { pista?.run { pause(); flush(); release() } }
         }
     }
 
@@ -335,7 +340,7 @@ class AudioService : Service() {
         sesion?.release()
         sesion = null
         stopForeground(STOP_FOREGROUND_REMOVE)
-        NativeEngine.soltarSiSobra()
+        NativeEngine.dormirSiSobra()
         stopSelf()
     }
 
@@ -375,7 +380,7 @@ class AudioService : Service() {
             .setSmallIcon(R.drawable.ic_notificacion)
             .setColor(getColor(R.color.neofy_marca))
             .setContentTitle(titulo)
-            .setContentText(artista)
+            .setContentText(if (uri.isEmpty()) getString(R.string.disponible) else artista)
             .setContentIntent(abrir)
             .setOnlyAlertOnce(true)
             .setOngoing(jugando)

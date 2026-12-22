@@ -139,6 +139,19 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
     a_jstring(&mut env, &r)
 }
 
+/// Devuelve al sistema la memoria que el motor ya libero. Bloquea unos ms.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeTrim(_env: JNIEnv, _this: JObject) {
+    #[cfg(target_os = "android")]
+    {
+        extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        // SAFETY: existe desde Android 8 y admite cualquier hilo; -101 es M_PURGE.
+        unsafe { mallopt(-101, 0) };
+    }
+}
+
 /// Token de cliente que acompaña al de la sesion, o cadena vacia. Bloquea.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeClientToken(

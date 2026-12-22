@@ -32,7 +32,11 @@ class _HomeState extends State<Home> {
     super.initState();
     final s = ServiciosScope.de(context);
     s.motor.addListener(_avisarError);
-    _ciclo = AppLifecycleListener(onShow: s.mirarOtros);
+    _ciclo = AppLifecycleListener(
+      onShow: s.mirarOtros,
+      // Con la pantalla apagada las portadas ya vistas solo ocupan memoria.
+      onHide: () => PaintingBinding.instance.imageCache.clear(),
+    );
   }
 
   /// Un fallo del motor se ve al momento; antes solo quedaba en el registro.

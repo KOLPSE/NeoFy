@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -246,8 +247,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
   }
 }
 
-/// Consumo de NeoFy desde la lectura anterior. Sirve para medir media hora con
-/// la pantalla apagada sin conectar el movil a un PC.
+/// Lo que gasta NeoFy ahora mismo. Solo mide mientras se ve.
 class _Consumo extends StatefulWidget {
   const _Consumo();
 
@@ -255,39 +255,95 @@ class _Consumo extends StatefulWidget {
   State<_Consumo> createState() => _ConsumoState();
 }
 
-typedef _Lectura = ({DateTime hora, int cpuMs, int cargaUah});
-
 class _ConsumoState extends State<_Consumo> {
-  static _Lectura? _anterior;
-  static String? _texto;
+  late final AppLifecycleListener _ciclo;
+  Timer? _reloj;
+  bool _midiendo = false;
+  Map<String, Object?> _ahora = const {};
+  final _desdeAntes = Stopwatch();
+  double? _cpu; // % de todo el procesador
+  double? _red; // KB/s
 
-  Future<void> _medir() async {
-    final m = await ServiciosScope.de(context).motor.consumo();
-    int n(String k) => (m[k] as num?)?.toInt() ?? 0;
-    final ahora = (hora: DateTime.now(), cpuMs: n('cpuMs'), cargaUah: n('cargaUah'));
-    final antes = _anterior;
-    _anterior = ahora;
-    final partes = [tr('Memoria {n} MiB', {'n': (n('pssKb') / 1024).round()})];
-    if (antes == null) {
-      partes.add(tr('Vuelve a tocar más tarde para ver el gasto desde ahora'));
-    } else {
-      final min = ahora.hora.difference(antes.hora).inSeconds / 60;
-      final cpu = (ahora.cpuMs - antes.cpuMs) / 1000;
-      partes.add(tr('En {m} min: CPU {s} s', {'m': min.toStringAsFixed(1), 's': cpu.toStringAsFixed(1)}));
-      final gasto = (antes.cargaUah - ahora.cargaUah) / 1000;
-      // La cifra de bateria es de todo el movil, no solo de NeoFy.
-      if (m['enchufado'] != true && gasto > 0) partes.add(tr('batería del móvil {n} mAh', {'n': gasto.toStringAsFixed(1)}));
-    }
-    _texto = partes.join(' · ');
-    if (mounted) setState(() {});
+  int _n(Map<String, Object?> m, String k) => (m[k] as num?)?.toInt() ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ciclo = AppLifecycleListener(onShow: _empezar, onHide: _parar);
+    _empezar();
+  }
+
+  void _empezar() {
+    _reloj ??= Timer.periodic(const Duration(seconds: 1), (_) => _medir());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _medir());
+  }
+
+  void _parar() {
+    _reloj?.cancel();
+    _reloj = null;
   }
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    title: Text(tr('Consumo')),
-    subtitle: Text(_texto ?? tr('Toca para medir memoria, CPU y batería')),
-    onTap: _medir,
-  );
+  void dispose() {
+    _parar();
+    _ciclo.dispose();
+    super.dispose();
+  }
+
+  Future<void> _medir() async {
+    // Tapado por otra pagina tampoco se mide.
+    if (_midiendo || !mounted || !TickerMode.valuesOf(context).enabled) return;
+    _midiendo = true;
+    try {
+      final m = await ServiciosScope.de(context).motor.consumo();
+      if (!mounted) return;
+      final ms = _desdeAntes.elapsedMilliseconds;
+      if (_ahora.isNotEmpty && ms > 0) {
+        final nucleos = _n(m, 'nucleos').clamp(1, 64);
+        _cpu = (_n(m, 'cpuMs') - _n(_ahora, 'cpuMs')) * 100 / ms / nucleos;
+        _red = (_n(m, 'redBytes') - _n(_ahora, 'redBytes')) / ms * 1000 / 1024;
+      }
+      _desdeAntes
+        ..reset()
+        ..start();
+      setState(() => _ahora = m);
+    } finally {
+      _midiendo = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    String mb(int kb) => '${(kb / 1024).round()} MB';
+    final total = _n(_ahora, 'pssKb');
+    final partes = [
+      (tr('Gráficos'), _n(_ahora, 'graficosKb')),
+      (tr('Código'), _n(_ahora, 'codigoKb')),
+      (tr('Audio y conexión'), _n(_ahora, 'nativaKb')),
+    ];
+    final resto = total - partes.fold<int>(0, (s, p) => s + p.$2);
+    Widget fila(String nombre, String valor, [String? detalle]) => ListTile(
+      title: Text(nombre),
+      subtitle: detalle == null ? null : Text(detalle),
+      trailing: Text(
+        valor,
+        style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+      ),
+    );
+    return Column(
+      children: [
+        fila(
+          tr('Memoria'),
+          total == 0 ? '…' : mb(total),
+          total == 0
+              ? null
+              : [for (final p in partes) '${p.$1} ${mb(p.$2)}', '${tr('Interfaz y datos')} ${mb(resto)}'].join(' · '),
+        ),
+        fila(tr('Procesador'), _cpu == null ? '…' : '${_cpu!.toStringAsFixed(1)} %'),
+        fila(tr('Red'), _red == null ? '…' : '${_red!.toStringAsFixed(_red! < 10 ? 1 : 0)} KB/s'),
+      ],
+    );
+  }
 }
 
 /// Fila que muestra lo elegido y abre las opciones al tocarla.

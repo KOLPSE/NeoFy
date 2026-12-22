@@ -5,4 +5,5 @@
     <string name="pausa">Pausa</string>
     <string name="reproducir">Reproducir</string>
     <string name="siguiente">Siguiente</string>
+    <string name="disponible">Disponible en tus otros dispositivos</string>
 </resources>

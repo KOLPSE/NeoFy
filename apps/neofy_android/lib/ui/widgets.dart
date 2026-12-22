@@ -457,14 +457,42 @@ class Ecualizador extends StatefulWidget {
   State<Ecualizador> createState() => _EcualizadorState();
 }
 
-class _EcualizadorState extends State<Ecualizador> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+class _EcualizadorState extends State<Ecualizador> {
+  /// Siete cambios por segundo bastan para tres barras. Con un controlador de
+  /// animacion se redibujaria la pantalla entera a 60 o 120 mientras hay musica.
+  static const _paso = Duration(milliseconds: 140);
+  static const _alturas = [
+    [0.55, 0.75, 0.95, 0.75, 0.50, 0.30],
+    [1.00, 0.65, 0.35, 0.55, 0.85, 0.95],
+    [0.70, 0.90, 0.60, 0.35, 0.65, 0.80],
+  ];
+  late final AppLifecycleListener _ciclo;
+  Timer? _reloj;
+  bool _visible = true;
+  int _n = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ciclo = AppLifecycleListener(
+      onShow: () => _ver(true),
+      onHide: () => _ver(false),
+    );
+  }
+
+  void _ver(bool v) {
+    _visible = v;
+    if (mounted) _ajustar();
+  }
 
   void _ajustar() {
-    if (widget.sonando && permitirMovimiento(context)) {
-      if (!_c.isAnimating) _c.repeat();
+    final hace =
+        _visible && widget.sonando && permitirMovimiento(context) && TickerMode.valuesOf(context).enabled;
+    if (hace) {
+      _reloj ??= Timer.periodic(_paso, (_) => setState(() => _n++));
     } else {
-      _c.stop();
+      _reloj?.cancel();
+      _reloj = null;
     }
   }
 
@@ -482,7 +510,8 @@ class _EcualizadorState extends State<Ecualizador> with SingleTickerProviderStat
 
   @override
   void dispose() {
-    _c.dispose();
+    _reloj?.cancel();
+    _ciclo.dispose();
     super.dispose();
   }
 
@@ -490,25 +519,19 @@ class _EcualizadorState extends State<Ecualizador> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     final color = widget.color ?? Theme.of(context).colorScheme.primary;
     return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (_, _) => SizedBox.square(
-          dimension: 14,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (var i = 0; i < 3; i++)
-                Container(
-                  width: 3,
-                  height: 14 *
-                      (_c.isAnimating
-                          ? 0.35 + 0.65 * (0.5 + 0.5 * math.sin((_c.value + i * 0.33) * 2 * math.pi))
-                          : const [0.55, 1.0, 0.7][i]),
-                  decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(1.5)),
-                ),
-            ],
-          ),
+      child: SizedBox.square(
+        dimension: 14,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final h in _alturas)
+              Container(
+                width: 3,
+                height: 14 * (_reloj == null ? h.first : h[_n % h.length]),
+                decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(1.5)),
+              ),
+          ],
         ),
       ),
     );

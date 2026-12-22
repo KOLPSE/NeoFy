@@ -30,7 +30,7 @@ impl Sink for AndroidSink {
                 return Err(SinkError::InvalidParams("paquete sin decodificar".into()))
             }
         };
-        if !shared_buffer().push(&samples, Duration::from_secs(2)) {
+        if !shared_buffer().push(&samples, Duration::from_secs(5)) {
             INTERRUPCIONES.fetch_add(1, Ordering::Relaxed);
             return Err(SinkError::OnWrite("el bufer de audio no se vacia".into()));
         }

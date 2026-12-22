@@ -3,6 +3,7 @@ package app.neofy.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.TrafficStats
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -37,7 +38,7 @@ class MainActivity : FlutterActivity() {
                             // En segundo plano Android puede negarlo: mejor en pausa
                             // que avanzando en silencio.
                             runCatching { arrancarServicio() }
-                                .onFailure { ordenes.execute { NativeEngine.nativeCommand("pausa", "") } }
+                                .onFailure { thread { NativeEngine.nativeCommand("pausa", "") } }
                         }
                         sink.success(json)
                     }
@@ -90,11 +91,18 @@ class MainActivity : FlutterActivity() {
                 "cuenta" -> thread { r.successEnUi(NativeEngine.nativeAccount()) }
                 "creditos" -> thread { r.successEnUi(NativeEngine.nativeCredits(arg("id") ?: "")) }
                 "consumo" -> thread {
-                    // Para la tabla de mediciones: sin PC ni adb.
                     val bateria = getSystemService(BatteryManager::class.java)
+                    val m = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
+                    fun kb(k: String) = m.getMemoryStat("summary.$k")?.toLongOrNull() ?: 0L
                     r.successEnUi(
                         mapOf(
-                            "pssKb" to Debug.getPss(),
+                            "pssKb" to m.totalPss.toLong(),
+                            "graficosKb" to kb("graphics"),
+                            "nativaKb" to kb("native-heap"),
+                            "codigoKb" to kb("code"),
+                            "redBytes" to TrafficStats.getUidRxBytes(Process.myUid()) +
+                                TrafficStats.getUidTxBytes(Process.myUid()),
+                            "nucleos" to Runtime.getRuntime().availableProcessors(),
                             "cpuMs" to Process.getElapsedCpuTime(),
                             "cargaUah" to bateria.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER),
                             "enchufado" to bateria.isCharging,
@@ -158,6 +166,26 @@ class MainActivity : FlutterActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         startForegroundService(Intent(this, AudioService::class.java))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        NativeEngine.visible = true
+        NativeEngine.despertar()
+    }
+
+    /**
+     * En segundo plano Android ya no deja abrir la salida de audio. Se deja lista al
+     * salir para que la musica pueda llegar desde otro dispositivo con la pantalla
+     * apagada; si no llega nada en diez minutos el servicio se cierra solo.
+     */
+    override fun onStop() {
+        super.onStop()
+        NativeEngine.visible = false
+        if (NativeEngine.hay("conectado") && !AudioService.enMarcha && !isChangingConfigurations) {
+            runCatching { startForegroundService(Intent(this, AudioService::class.java)) }
+        }
+        thread { NativeEngine.nativeTrim() }
     }
 
     override fun onDestroy() {

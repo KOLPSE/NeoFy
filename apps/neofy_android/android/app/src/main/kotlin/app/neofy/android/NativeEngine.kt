@@ -40,17 +40,44 @@ object NativeEngine {
         e.put("pos", e.optLong("pos") + SystemClock.elapsedRealtime() - instanteEstado).toString()
     }
 
+    /** Hay una interfaz en pantalla. */
+    @Volatile var visible = false
+    private var cuenta: Pair<String, String>? = null // carpeta y nombre del dispositivo
+    private var dormida = false
+
     fun conectar(dir: String, token: String?, nombre: String) {
+        cuenta = dir to nombre
         if (viva && token == null) return
         viva = true
+        dormida = false
         nativeConnect(dir, token, nombre)
     }
 
     fun desconectar() {
         viva = false
+        dormida = false
         reproduciendo = false
         ultimos.clear()
         nativeDisconnect()
+    }
+
+    /**
+     * Mucho rato en pausa y sin nadie delante: se cierra la sesion para no gastar
+     * bateria ni aparecer como un dispositivo que no puede sonar. La interfaz lo
+     * ve como un corte de red y `despertar` la recupera donde estaba.
+     */
+    fun dormirSiSobra() {
+        if (visible || !viva) return
+        nativeDisconnect()
+        dormida = true
+        publicar("{\"t\":\"reconectando\"}")
+    }
+
+    fun despertar() {
+        val (dir, nombre) = cuenta ?: return
+        if (!dormida) return
+        dormida = false
+        nativeConnect(dir, null, nombre)
     }
 
     /** Que lista suena: sobrevive a la interfaz y, en el motor, al cierre de la app. */
@@ -58,9 +85,6 @@ object NativeEngine {
         ultimos["contexto"] = json
         nativeCommand("contexto", json)
     }
-
-    /** Nadie mira ni escucha: la sesion solo gastaria bateria. Al abrir se reconecta. */
-    fun soltarSiSobra() { if (oyentes.isEmpty()) desconectar() }
 
     fun hay(tipo: String) = ultimos.containsKey(tipo)
 
@@ -126,6 +150,8 @@ object NativeEngine {
     external fun nativeStop()
     external fun nativeRelease(): Boolean
     external fun nativeVersion(): String
+    /** Devuelve al sistema la memoria nativa ya liberada. */
+    external fun nativeTrim()
 
     private val ORDEN =
         listOf("conectado", "reconectando", "contexto", "pista", "aleatorio", "repetir", "volumen", "estado",
