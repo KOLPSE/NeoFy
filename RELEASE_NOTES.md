@@ -1,12 +1,12 @@
 ## Features
 
-- La app para Android tiene ya las funciones de escritorio: elegir dispositivo, cola, letra sincronizada, transiciones, temporizador, aleatorio inteligente, pódcasts, crear y editar playlists, seis idiomas, diseños y colores.
-- En Android, Inicio muestra las secciones que Spotify prepara para tu cuenta.
-- Android recuerda lo último que sonaba y lo deja en pausa al volver a abrir.
+- En Android, **Ajustes → Diagnóstico** muestra en vivo la memoria, el procesador y la red que usa NeoFy, con el reparto de la memoria.
+- El móvil puede recibir música desde el PC con la pantalla apagada. Tras diez minutos sin sonar se desconecta para ahorrar batería y vuelve al abrir la app.
 
 ## Fixes
 
-- Android ya no muestra «Spotify ha limitado las peticiones» al abrir. Inicio, la biblioteca y la búsqueda dejan de depender de la API pública, cuyo cupo se reparte entre muchas aplicaciones, y no hace falta un Client ID propio.
-- En escritorio siempre puedes elegir este equipo como salida, aunque la música esté sonando en el móvil, y el audio se recupera tras un corte de red.
-- En escritorio, el inicio de sesión ya no se abre varias veces y las listas y la reproducción se recuperan en cuentas Free.
-- Al cerrar sesión en Android se borran la última búsqueda y los filtros de la biblioteca.
+- Al pasar la música del PC al móvil, o al revés, se conserva la lista: puedes saltar a la canción siguiente o a la anterior.
+- Desde el PC, pausar, saltar y cambiar el volumen actúan en el dispositivo que está sonando, sin traer la música de vuelta al equipo.
+- Al volver a abrir la app de Android, tus listas ya no muestran el aviso de peticiones limitadas.
+- En Android, el indicador de la canción que suena ya no redibuja la pantalla sin parar, y al salir de la app se libera la memoria de las portadas.
+- Abrir NeoFy en Android ya no interrumpe el audio de otra aplicación hasta que empieza a sonar algo.
