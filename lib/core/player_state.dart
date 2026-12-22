@@ -45,6 +45,22 @@ class PlayerController extends ChangeNotifier {
 
   Playback state = Playback.empty;
   String? ourDeviceId;
+
+  /// Dispositivo que ya no responde aunque el último sondeo lo diera por activo.
+  String? _dispositivoCaido;
+
+  /// Donde está la música ahora: pausar, saltar o cambiar el volumen actúa
+  /// allí, y no la trae de vuelta a este equipo.
+  String? get _dispositivoActivo {
+    final id = state.deviceId;
+    return id == null || state.track == null || id == _dispositivoCaido
+        ? ourDeviceId
+        : id;
+  }
+
+  /// Música nueva: sigue en el otro dispositivo solo si está sonando allí.
+  String? get _dispositivoParaEmpezar =>
+      state.isPlaying ? _dispositivoActivo : ourDeviceId;
   String? lastError;
 
   /// URI del último episodio que Spotify se negó a reproducir aquí incluso
@@ -1000,7 +1016,11 @@ class PlayerController extends ChangeNotifier {
     if (!antes.sonaba || uri == null) return;
     try {
       if (antes.contextUri == null) {
-        await _reproducirUris([uri], posicionMs: antes.posicionMs);
+        await _reproducirUris(
+          [uri],
+          posicionMs: antes.posicionMs,
+          destino: ourDeviceId,
+        );
       } else {
         await api.play(
           deviceId: ourDeviceId,
@@ -1046,9 +1066,11 @@ class PlayerController extends ChangeNotifier {
     try {
       await action();
     } on ApiException catch (e) {
+      if (e.isDeviceNotFound) _dispositivoCaido = state.deviceId;
       if (e.isDeviceNotFound && await resolveDevice()) {
         try {
           await action();
+          _dispositivoCaido = null;
         } catch (e2) {
           lastError = '$e2';
           notifyListeners();
@@ -1121,7 +1143,7 @@ class PlayerController extends ChangeNotifier {
     _actualizarTickTimer();
     notifyListeners();
     final ok = await _withDevice(
-      () => sonaba ? api.pause() : api.play(deviceId: ourDeviceId),
+      () => sonaba ? api.pause() : api.play(deviceId: _dispositivoActivo),
       autoPlayEnFallback: !sonaba,
       usarRafaga: !sonaba,
     );
@@ -1261,7 +1283,7 @@ class PlayerController extends ChangeNotifier {
     _congelarHastaConfirmar(0, pistaAnterior: _pistaAnteriorAlSalto);
     notifyListeners();
     await _withDevice(
-      () => api.play(deviceId: ourDeviceId),
+      () => api.play(deviceId: _dispositivoActivo),
       usarRafaga: true,
     );
   }
@@ -1275,7 +1297,7 @@ class PlayerController extends ChangeNotifier {
     await _withDevice(
       () => ctx != null
           ? api.play(
-              deviceId: ourDeviceId,
+              deviceId: _dispositivoActivo,
               contextUri: ctx,
               offsetPosition: 0,
             )
@@ -1389,7 +1411,7 @@ class PlayerController extends ChangeNotifier {
     _aplicarVolumenAlAudio(0);
     _pendingVolume = 0;
     _pendingVolumeAt = DateTime.now();
-    await _withDevice(() => api.setVolume(0, deviceId: ourDeviceId));
+    await _withDevice(() => api.setVolume(0, deviceId: _dispositivoActivo));
   }
 
   Future<void> setVolume(int percent) async {
@@ -1413,7 +1435,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(config.save());
     }
     _aplicarVolumenAlAudio(v);
-    await _withDevice(() => api.setVolume(v, deviceId: ourDeviceId));
+    await _withDevice(() => api.setVolume(v, deviceId: _dispositivoActivo));
   }
 
   static List<int> calcularOffsetsEstratificados(
@@ -1729,7 +1751,7 @@ class PlayerController extends ChangeNotifier {
         () async {
           try {
             await api.play(
-              deviceId: ourDeviceId,
+              deviceId: _dispositivoParaEmpezar,
               contextUri: contextUri,
               offsetPosition: offsetUri == null ? offset : null,
               offsetUri: offsetUri,
@@ -1742,7 +1764,7 @@ class PlayerController extends ChangeNotifier {
               rethrow;
             }
             await api.play(
-              deviceId: ourDeviceId,
+              deviceId: _dispositivoParaEmpezar,
               contextUri: contextUri,
               offsetPosition: offset,
             );
@@ -1864,7 +1886,7 @@ class PlayerController extends ChangeNotifier {
         if (programa != null) {
           try {
             await api.play(
-              deviceId: ourDeviceId,
+              deviceId: _dispositivoParaEmpezar,
               contextUri: programa,
               offsetUri: episodio.uri,
             );
@@ -1886,10 +1908,15 @@ class PlayerController extends ChangeNotifier {
       'Spotify no permite reproducir este episodio fuera de su app '
       '(suele pasar con episodios en vídeo o exclusivos). Ábrelo en Spotify.';
 
-  Future<void> _reproducirUris(List<String> uris, {int? posicionMs}) async {
+  Future<void> _reproducirUris(
+    List<String> uris, {
+    int? posicionMs,
+    String? destino,
+  }) async {
     final revision = _revisionPosicion;
+    destino ??= _dispositivoParaEmpezar;
     try {
-      await api.play(deviceId: ourDeviceId, uris: uris, positionMs: posicionMs);
+      await api.play(deviceId: destino, uris: uris, positionMs: posicionMs);
       _colaLocalActiva = false;
       _albumDeRespaldoActual = null;
     } on ApiException catch (e) {
@@ -1904,7 +1931,7 @@ class PlayerController extends ChangeNotifier {
       if (_disposed || revision != _revisionPosicion) return;
       if (contexto == null) rethrow;
       await api.play(
-        deviceId: ourDeviceId,
+        deviceId: destino,
         contextUri: contexto.album,
         offsetUri: contexto.pista,
         positionMs: posicionMs,
@@ -1931,7 +1958,7 @@ class PlayerController extends ChangeNotifier {
     }
     try {
       await api.play(
-        deviceId: ourDeviceId,
+        deviceId: _dispositivoParaEmpezar,
         contextUri: programa,
         offsetUri: episodio,
         positionMs: posicionMs,

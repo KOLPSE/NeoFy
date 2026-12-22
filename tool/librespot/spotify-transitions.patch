@@ -1,14 +1,18 @@
-Backport de Crossfade de librespot (revolutionxk, PR #1756, f4ab4aa).
-https://github.com/librespot-org/librespot/pull/1756
-Adaptado a librespot v0.8.0. El módulo AutoMix de NeoFy se copia por separado.
-Incluye tiempos de espera para que un corte de red silencioso no deje el
-dispositivo colgado sin sesión (http_client.rs, spirc.rs y main.rs).
-
 diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
-index 3f9a06f..9236042 100644
+index 3f9a06f..ae5206e 100644
 --- a/connect/src/spirc.rs
 +++ b/connect/src/spirc.rs
-@@ -41,7 +41,10 @@ use std::{
+@@ -18,7 +18,9 @@ use crate::{
+     },
+     protocol::{
+         connect::{Cluster, ClusterUpdate, LogoutCommand, SetVolumeCommand},
++        player::{PlayerState, ProvidedTrack},
+         context::Context,
++        context_track::ContextTrack,
+         explicit_content_pubsub::UserAttributesUpdate,
+         playlist4_external::PlaylistModificationInfo,
+         social_connect_v2::SessionUpdate,
+@@ -41,7 +43,10 @@ use std::{
      time::{Duration, SystemTime, UNIX_EPOCH},
  };
  use thiserror::Error;
@@ -20,7 +24,66 @@ index 3f9a06f..9236042 100644
  
  #[derive(Debug, Error)]
  enum SpircError {
-@@ -139,6 +142,8 @@ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+@@ -100,6 +105,10 @@ struct SpircTask {
+     /// is set when transferring, and used after resolving the contexts to finish the transfer
+     pub transfer_state: Option<TransferState>,
+ 
++    /// tracks another device plays from a list without a resolvable context, so that a
++    /// transfer can continue the list instead of ending after the current track
++    foreign_tracks: Vec<ContextTrack>,
++
+     /// when set to true, it will update the volume after [VOLUME_UPDATE_DELAY],
+     /// when no other future resolves, otherwise resets the delay
+     update_volume: bool,
+@@ -136,9 +145,56 @@ enum SpircCommand {
+ 
+ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+ 
++/// made up context of a list that was loaded by its tracks
++const WEB_API_URI: &str = "spotify:web-api";
++
++/// lists that were loaded by their tracks have a context that spotify can't resolve
++fn is_resolvable(context_uri: &str) -> bool {
++    !matches!(context_uri, "" | "-" | WEB_API_URI | "spotify:unknown")
++}
++
++/// the list around the current track, as another device reports it
++fn tracks_of(player: &PlayerState) -> Vec<ContextTrack> {
++    if is_resolvable(&player.context_uri) {
++        return Vec::new();
++    }
++    let playable = |t: &&ProvidedTrack| {
++        t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:")
++    };
++    player
++        .prev_tracks
++        .iter()
++        .chain(player.track.as_ref())
++        .chain(player.next_tracks.iter())
++        .filter(playable)
++        .map(|t| ContextTrack {
++            uri: Some(t.uri.clone()),
++            uid: Some(t.uid.clone()),
++            ..Default::default()
++        })
++        .collect()
++}
++
++/// prefers the longest list that contains the current track
++fn tracks_for_transfer(
++    sent: Vec<ContextTrack>,
++    seen: Vec<ContextTrack>,
++    current_uri: &str,
++) -> Vec<ContextTrack> {
++    let usable = |l: &Vec<ContextTrack>| l.iter().any(|t| t.uri.as_deref() == Some(current_uri));
++    [sent, seen]
++        .into_iter()
++        .filter(usable)
++        // on a tie, the one that came with the transfer
++        .reduce(|a, b| if b.len() > a.len() { b } else { a })
++        .unwrap_or_default()
++}
++
  // delay to update volume after a certain amount of time, instead on each update request
  const VOLUME_UPDATE_DELAY: Duration = Duration::from_millis(500);
  // to reduce updates to remote, we group some request by waiting for a set amount of time
@@ -29,7 +92,15 @@ index 3f9a06f..9236042 100644
  const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
  
  /// The spotify connect handle
-@@ -433,9 +438,16 @@ impl SpircTask {
+@@ -251,6 +307,7 @@ impl Spirc {
+             session,
+ 
+             transfer_state: None,
++            foreign_tracks: Vec::new(),
+             update_volume: false,
+             update_state: false,
+ 
+@@ -433,9 +490,16 @@ impl SpircTask {
              };
          }
  
@@ -49,7 +120,7 @@ index 3f9a06f..9236042 100644
          }
  
          while !self.session.is_invalid() && !self.shutdown {
-@@ -560,6 +572,9 @@ impl SpircTask {
+@@ -560,6 +624,9 @@ impl SpircTask {
                          }
                      }
                  },
@@ -59,7 +130,79 @@ index 3f9a06f..9236042 100644
                  else => break
              }
          }
-@@ -1561,8 +1576,14 @@ impl SpircTask {
+@@ -840,6 +907,7 @@ impl SpircTask {
+         );
+ 
+         self.connect_established = true;
++        self.remember_foreign_tracks(&cluster);
+ 
+         let same_session = cluster.player_state.session_id == self.session.session_id()
+             || cluster.player_state.session_id.is_empty();
+@@ -915,6 +983,15 @@ impl SpircTask {
+         }
+     }
+ 
++    fn remember_foreign_tracks(&mut self, cluster: &Cluster) {
++        // the update that makes us active may arrive before the transfer that needs the list
++        if cluster.active_device_id != self.session.device_id() {
++            if let Some(player) = cluster.player_state.as_ref() {
++                self.foreign_tracks = tracks_of(player);
++            }
++        }
++    }
++
+     async fn handle_cluster_update(
+         &mut self,
+         mut cluster_update: ClusterUpdate,
+@@ -928,6 +1005,7 @@ impl SpircTask {
+         );
+ 
+         if let Some(cluster) = cluster_update.cluster.take() {
++            self.remember_foreign_tracks(&cluster);
+             let became_inactive = self.connect_state.is_active()
+                 && cluster.active_device_id != self.session.device_id();
+             if became_inactive {
+@@ -1094,7 +1172,8 @@ impl SpircTask {
+         let mut ctx_uri = match transfer.current_session.context.uri {
+             None => Err(SpircError::NoUri("transfer context"))?,
+             // can apparently happen when a state is transferred and was started with "uris" via the api
+-            Some(ref uri) if uri == "-" || uri.is_empty() => None,
++            // the same goes for a list loaded by librespot, which has a made up uri
++            Some(ref uri) if !is_resolvable(uri) => None,
+             Some(ref uri) => Some(uri.clone()),
+         };
+ 
+@@ -1131,7 +1210,7 @@ impl SpircTask {
+                 ));
+             }
+             None => {
+-                let all_tracks = transfer
++                let sent = transfer
+                     .current_session
+                     .context
+                     .pages
+@@ -1139,9 +1218,12 @@ impl SpircTask {
+                     .cloned()
+                     .flat_map(|p| p.tracks)
+                     .collect::<Vec<_>>();
++                let all_tracks =
++                    tracks_for_transfer(sent, std::mem::take(&mut self.foreign_tracks), &fallback);
+ 
+                 if !all_tracks.is_empty() {
+                     self.load_context_from_tracks(all_tracks)?;
++                    ctx_uri = Some(WEB_API_URI.to_string());
+                 } else {
+                     warn!(
+                         "tried to transfer with an invalid state, using fallback as ctx_uri ({fallback})"
+@@ -1420,7 +1502,6 @@ impl SpircTask {
+     }
+ 
+     fn load_context_from_tracks(&mut self, tracks: impl Into<ContextPage>) -> Result<(), Error> {
+-        const WEB_API_URI: &str = "spotify:web-api";
+         let ctx = Context {
+             // by providing values for uri/url the player in the official client's isn't frozen
+             uri: Some(WEB_API_URI.into()),
+@@ -1561,8 +1642,14 @@ impl SpircTask {
              _ => (),
          }
  
@@ -74,7 +217,7 @@ index 3f9a06f..9236042 100644
          }
      }
  
-@@ -1788,6 +1809,19 @@ impl SpircTask {
+@@ -1788,6 +1875,19 @@ impl SpircTask {
      }
  
      async fn notify(&mut self) -> Result<(), Error> {
@@ -94,6 +237,65 @@ index 3f9a06f..9236042 100644
          self.connect_state.set_status(&self.play_status);
  
          if self.connect_state.is_playing() {
+@@ -1828,3 +1928,58 @@ impl Drop for SpircTask {
+         debug!("drop Spirc[{}]", self.spirc_id);
+     }
+ }
++
++#[cfg(test)]
++mod transfer_tests {
++    use super::*;
++
++    fn player(context: &str) -> PlayerState {
++        let track = |n: &str| ProvidedTrack {
++            uri: format!("spotify:track:{n}"),
++            ..Default::default()
++        };
++        PlayerState {
++            context_uri: context.to_string(),
++            prev_tracks: vec![track("a")],
++            track: MessageField::some(track("b")),
++            next_tracks: vec![
++                track("c"),
++                ProvidedTrack {
++                    uri: "spotify:delimiter".to_string(),
++                    ..Default::default()
++                },
++                track("d"),
++            ],
++            ..Default::default()
++        }
++    }
++
++    fn uris(tracks: &[ContextTrack]) -> Vec<&str> {
++        tracks
++            .iter()
++            .map(|t| t.uri.as_deref().unwrap_or_default().rsplit(':').next().unwrap())
++            .collect()
++    }
++
++    #[test]
++    fn a_list_without_context_keeps_its_tracks() {
++        let seen = tracks_of(&player(WEB_API_URI));
++        assert_eq!(uris(&seen), ["a", "b", "c", "d"]);
++        let list = tracks_for_transfer(Vec::new(), seen.clone(), "spotify:track:b");
++        assert_eq!(uris(&list), ["a", "b", "c", "d"]);
++        // only the current track was sent
++        let list = tracks_for_transfer(vec![seen[1].clone()], seen, "spotify:track:b");
++        assert_eq!(list.len(), 4);
++    }
++
++    #[test]
++    fn a_stale_list_is_not_used() {
++        let seen = tracks_of(&player(WEB_API_URI));
++        assert!(tracks_for_transfer(Vec::new(), seen, "spotify:track:z").is_empty());
++    }
++
++    #[test]
++    fn a_real_context_is_left_to_spotify() {
++        assert!(tracks_of(&player("spotify:playlist:x")).is_empty());
++    }
++}
 diff --git a/core/src/http_client.rs b/core/src/http_client.rs
 index bbd6383..e74c7aa 100644
 --- a/core/src/http_client.rs
