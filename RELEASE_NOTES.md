@@ -1,10 +1,13 @@
 ## Features
 
-- NeoFy vigila su memoria para mantenerse por debajo de 150 MB en escritorio y en Android: al acercarse suelta las portadas guardadas y lo que ya no usa.
-- En Android, el **modo rendimiento** cambia las portadas por cuadrados de color, como en escritorio, y se nota al momento en lo que ya está en pantalla.
+- En Android puedes entrar con **tu propia API key de Spotify** (el Client ID, el mismo que en escritorio). También se añade desde **Ajustes → Cuenta**, sin cerrar la sesión.
+- Se mantiene la entrada sin API key, también para cuentas sin Premium.
 
 ## Fixes
 
-- En Android, la interfaz se dibuja con el mismo motor que en escritorio, que devuelve la memoria gráfica cuando sobra.
-- Al abrir NeoFy en Android sin conexión, Inicio muestra el error y el botón Reintentar en vez de quedarse cargando y gastando batería.
-- **Ajustes → Diagnóstico** apunta en Android cuánta memoria se ha liberado en cada limpieza.
+- Inicio, la biblioteca y las listas de Android se ven nada más abrir con lo de la última vez, y se ponen al día solas.
+- Las portadas se guardan en el móvil y no se vuelven a descargar.
+- En Android, el control de memoria ya no vacía las portadas una y otra vez.
+- La canción que tocas se ve al momento, y la siguiente se prepara a los pocos segundos para que saltar sea inmediato.
+- Si tocas una canción mientras NeoFy conecta, empieza a sonar en cuanto entra la sesión.
+- La cola y los dispositivos de Android ya no esperan a la API compartida de Spotify.
