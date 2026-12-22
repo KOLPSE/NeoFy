@@ -37,7 +37,7 @@ class InicioStore extends ChangeNotifier {
     notifyListeners();
     Object? fallo;
     // Cada seccion es independiente: si Spotify no da una, las demas se ven.
-    Future<void> seccion(Future<List<Item>> Function() pedir, void Function(List<Item>) poner) async {
+    Future<void> seccion<T>(Future<T> Function() pedir, void Function(T) poner) async {
       try {
         poner(await pedir());
         notifyListeners();
@@ -47,10 +47,7 @@ class InicioStore extends ChangeNotifier {
     }
 
     await Future.wait([
-      api.secciones().then((v) {
-        secciones = v;
-        notifyListeners();
-      }, onError: (Object e) => fallo ??= e),
+      seccion(api.secciones, (v) => secciones = v),
       seccion(() async => (await api.misPlaylists(0)).items, (v) => playlists = v),
       seccion(() async => (await api.misAlbumes(0)).items, (v) => albumes = v),
     ]);

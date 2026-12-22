@@ -31,14 +31,22 @@ class GuardaMemoria {
   Timer? _reloj;
   final _desdeLimpieza = Stopwatch();
 
-  int get _graficaMb => modoRendimiento.value ? 8 : 24;
+  /// Limpiar no basto para bajar del tope en este movil: desde entonces se
+  /// guarda lo minimo, sin quitar nada de lo que se ve.
+  bool _apretado = false;
+
+  bool get _minimo => _apretado || modoRendimiento.value;
+  int get _graficaMb => _minimo ? 8 : 24;
+
+  void _limitarPortadas() {
+    PaintingBinding.instance.imageCache
+      ..maximumSizeBytes = (_minimo ? 1 : 8) << 20
+      ..maximumSize = _minimo ? 20 : 60;
+  }
 
   void _limitar() {
-    final bajo = modoRendimiento.value;
-    PaintingBinding.instance.imageCache
-      ..maximumSizeBytes = (bajo ? 1 : 8) << 20
-      ..maximumSize = bajo ? 20 : 60;
-    if (bajo) {
+    _limitarPortadas();
+    if (modoRendimiento.value) {
       liberar();
     } else {
       _topeGrafico(_graficaMb);
@@ -65,7 +73,17 @@ class GuardaMemoria {
 
   Future<void> comprobar() async {
     if (_desdeLimpieza.isRunning && _desdeLimpieza.elapsed < _entreLimpiezas) return;
-    if (await motor.memoriaKb() > _avisoKb) await liberar();
+    final antes = await motor.memoriaKb();
+    if (antes <= _avisoKb) return;
+    await liberar();
+    // Las texturas y lo recogido tardan un momento en volver al sistema.
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final queda = await motor.memoriaKb();
+    motor.anotar('memoria: ${antes >> 10} → ${queda >> 10} MB${_apretado ? ' (al mínimo)' : ''}');
+    if (queda <= _avisoKb || _apretado) return;
+    _apretado = true;
+    _limitarPortadas();
+    await liberar();
   }
 
   Future<void> liberar() async {

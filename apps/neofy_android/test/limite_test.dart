@@ -108,6 +108,16 @@ void main() {
     expect(r.headers['client-token'], 'cliente');
   });
 
+  test('sin red, Inicio avisa del fallo en vez de quedarse cargando', () async {
+    final motor = Motor()..procesar({'t': 'conectado', 'usuario': 'yo', 'dispositivo': 'movil'});
+    final inicio = InicioStore(
+      WebApi(motor, cliente: MockClient((_) async => throw http.ClientException('sin red'))),
+    );
+    await inicio.cargar();
+    expect(inicio.cargando, isFalse);
+    expect(inicio.error, contains('sin red'));
+  });
+
   test('limitada una vez, no se insiste hasta que pase el plazo', () async {
     final (api, vistas) = crear(conInterna: false);
     for (var i = 0; i < 4; i++) {

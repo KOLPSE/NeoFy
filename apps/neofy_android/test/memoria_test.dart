@@ -11,10 +11,12 @@ void main() {
   final mensajes = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   var pssMb = 0;
   var limpiezas = 0;
+  late Motor motor;
   final topes = <int>[];
 
   setUp(() {
     pssMb = 100;
+    motor = Motor();
     limpiezas = 0;
     topes.clear();
     modoRendimiento.value = false;
@@ -30,7 +32,7 @@ void main() {
   });
 
   testWidgets('no molesta por debajo del tope y suelta antes de llegar a 150 MB', (t) async {
-    final g = GuardaMemoria(Motor());
+    final g = GuardaMemoria(motor);
     await t.pump(const Duration(seconds: 6));
     expect(limpiezas, 0);
     expect(topes, [24]);
@@ -40,6 +42,25 @@ void main() {
     await t.pump();
     expect(limpiezas, 1);
     expect(topes, [24, 0, 24]);
+
+    // Bajo del tope: no se aprieta mas.
+    pssMb = 110;
+    await t.pump(const Duration(seconds: 3));
+    expect(limpiezas, 1);
+    expect(motor.registro.last, contains('memoria: 145 → 110 MB'));
+    g.dispose();
+  });
+
+  testWidgets('si limpiar no basta, se queda con lo minimo sin quitar las portadas', (t) async {
+    pssMb = 200;
+    final g = GuardaMemoria(motor);
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
+    expect(limpiezas, 2);
+    expect(topes.last, 8);
+    expect(PaintingBinding.instance.imageCache.maximumSizeBytes, 1 << 20);
+    expect(modoRendimiento.value, isFalse);
     g.dispose();
   });
 
