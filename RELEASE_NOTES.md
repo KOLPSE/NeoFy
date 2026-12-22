@@ -1,12 +1,10 @@
 ## Features
 
-- En Android, **Ajustes → Diagnóstico** muestra en vivo la memoria, el procesador y la red que usa NeoFy, con el reparto de la memoria.
-- El móvil puede recibir música desde el PC con la pantalla apagada. Tras diez minutos sin sonar se desconecta para ahorrar batería y vuelve al abrir la app.
+- NeoFy vigila su memoria para mantenerse por debajo de 150 MB en escritorio y en Android: al acercarse suelta las portadas guardadas y lo que ya no usa.
+- En Android, el **modo rendimiento** cambia las portadas por cuadrados de color, como en escritorio, y se nota al momento en lo que ya está en pantalla.
 
 ## Fixes
 
-- Al pasar la música del PC al móvil, o al revés, se conserva la lista: puedes saltar a la canción siguiente o a la anterior.
-- Desde el PC, pausar, saltar y cambiar el volumen actúan en el dispositivo que está sonando, sin traer la música de vuelta al equipo.
-- Al volver a abrir la app de Android, tus listas ya no muestran el aviso de peticiones limitadas.
-- En Android, el indicador de la canción que suena ya no redibuja la pantalla sin parar, y al salir de la app se libera la memoria de las portadas.
-- Abrir NeoFy en Android ya no interrumpe el audio de otra aplicación hasta que empieza a sonar algo.
+- En Android, la interfaz se dibuja con el mismo motor que en escritorio, que devuelve la memoria gráfica cuando sobra.
+- Al abrir NeoFy en Android sin conexión, Inicio muestra el error y el botón Reintentar en vez de quedarse cargando y gastando batería.
+- **Ajustes → Diagnóstico** apunta en Android cuánta memoria se ha liberado en cada limpieza.
