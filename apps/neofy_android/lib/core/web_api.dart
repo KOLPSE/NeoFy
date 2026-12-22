@@ -245,7 +245,10 @@ class Pagina {
 /// identificador y suele estar agotado, asi que queda de reserva. El token sale
 /// de la sesion nativa, que lo guarda y renueva; aqui solo se retiene unos minutos.
 class WebApi {
-  WebApi(this.motor, {http.Client? cliente}) : _http = cliente ?? http.Client();
+  WebApi(this.motor, {http.Client? cliente, this.conInterna = true}) : _http = cliente ?? http.Client();
+
+  /// Falso solo en pruebas de la API oficial.
+  final bool conInterna;
 
   final Motor motor;
   final http.Client _http;
@@ -260,7 +263,6 @@ class WebApi {
   }
 
   String? _tokenCliente;
-  DateTime _sinInternaHasta = DateTime.fromMillisecondsSinceEpoch(0);
   final _meta = SpotifyWebMetadata();
 
   late final _Via _mia = _Via(
@@ -268,7 +270,7 @@ class WebApi {
     getUserWebToken: ({bool forceRefresh = false}) => _obtenerToken(forzar: forceRefresh),
     getClientToken: () => _tokenCliente,
     getClientTokenExpiresAt: () => null,
-    saveClientToken: (_, _) => _tokenCliente = null, // el bueno es el de la sesion
+    saveClientToken: (t, _) => _tokenCliente = t,
     getIdioma: () => idioma.value,
     metadata: _meta,
     autoAnonymousForPublic: false,
@@ -291,16 +293,18 @@ class WebApi {
     metadata: _meta,
   );
 
-  Future<bool> _hayInterna() async {
-    if (_tokenCliente != null) return true;
-    if (DateTime.now().isBefore(_sinInternaHasta)) return false;
+  /// Deja lista la via interna. Antes de conectar no hay a quien preguntar, y
+  /// probar entonces con la API publica solo gasta su cupo: se avisa y la lista
+  /// se vuelve a pedir sola al conectar.
+  Future<void> _prepararInterna() async {
+    if (_tokenCliente != null) return;
     final t = await motor.tokenCliente();
     if (t.isNotEmpty) {
       _tokenCliente = t;
-      return true;
+    } else if (!motor.conectado) {
+      throw ApiException(401, tr('Sin conexión con Spotify'));
     }
-    _sinInternaHasta = DateTime.now().add(const Duration(minutes: 1));
-    return false;
+    // Conectado y sin token de cliente: la propia via pide uno.
   }
 
   /// [publico]: lo puede ver cualquiera, asi que tambien vale sin la cuenta.
@@ -310,7 +314,8 @@ class WebApi {
     Future<T> Function() oficial, {
     bool publico = false,
   }) async {
-    if (await _hayInterna()) {
+    if (conInterna) {
+      await _prepararInterna();
       for (final v in [_mia, if (publico) _publica]) {
         try {
           return await interna(v);

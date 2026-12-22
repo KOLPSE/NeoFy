@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:neofy_android/core/inicio_store.dart';
+import 'package:neofy_android/core/idioma.dart';
 import 'package:neofy_android/core/motor.dart';
+import 'package:neofy_android/core/paginador.dart';
 import 'package:neofy_android/core/web_api.dart';
 
 /// Spotify limita la API publica: la app tiene que funcionar igual.
@@ -15,6 +17,7 @@ void main() {
   var conToken = true;
 
   setUp(() {
+    idioma.value = 'es';
     ordenes.clear();
     conToken = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -49,14 +52,18 @@ void main() {
     'albumOfTrack': {'uri': 'spotify:album:d1', 'name': 'Costa'},
   };
 
-  (WebApi, List<http.Request>) crear({int interna = 200}) {
+  late Motor motor;
+  (WebApi, List<http.Request>) crear({bool conInterna = true, bool conectado = true}) {
     final vistas = <http.Request>[];
+    motor = Motor();
+    if (conectado) motor.procesar({'t': 'conectado', 'usuario': 'yo', 'dispositivo': 'movil'});
     final api = WebApi(
-      Motor(),
+      motor,
+      conInterna: conInterna,
       cliente: MockClient((r) async {
         vistas.add(r);
         if (r.url.host == 'api.spotify.com') return http.Response('', 429, headers: {'retry-after': '3600'});
-        if (r.url.host != 'api-partner.spotify.com' || interna != 200) return http.Response('', interna);
+        if (r.url.host != 'api-partner.spotify.com') return http.Response('', 404);
         final data = switch (jsonDecode(r.body)['operationName']) {
           'home' => {
             'home': {
@@ -102,12 +109,33 @@ void main() {
   });
 
   test('limitada una vez, no se insiste hasta que pase el plazo', () async {
-    conToken = false;
-    final (api, vistas) = crear();
+    final (api, vistas) = crear(conInterna: false);
     for (var i = 0; i < 4; i++) {
       await expectLater(api.misPlaylists(0), throwsA(isA<ApiException>()));
     }
     expect(vistas.where((r) => r.url.host == 'api.spotify.com').length, 1);
+  });
+
+  test('abrir la app antes de que conecte no gasta la API ni deja las listas en error', () async {
+    conToken = false; // la sesion guardada aun esta entrando
+    final (api, vistas) = crear(conectado: false);
+    final listas = Paginador(api.misPlaylists);
+    await listas.mas();
+    expect('${listas.error}', contains('Sin conexión'));
+    expect(vistas, isEmpty);
+
+    conToken = true;
+    motor.procesar({'t': 'conectado', 'usuario': 'yo', 'dispositivo': 'movil'});
+    await listas.reintentar();
+    expect(listas.error, isNull);
+    expect(vistas.map((r) => r.url.host).toSet(), {'api-partner.spotify.com'});
+  });
+
+  test('conectado pero sin token de cliente, tampoco se va a la API limitada', () async {
+    conToken = false;
+    final (api, vistas) = crear();
+    await api.misPlaylists(0);
+    expect(vistas.where((r) => r.url.host == 'api.spotify.com'), isEmpty);
   });
 
   test('dispositivos, traspaso y cola siguen por Connect', () async {

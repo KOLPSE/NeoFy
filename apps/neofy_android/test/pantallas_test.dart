@@ -150,7 +150,7 @@ Future<Servicios> _servicios(String dir) async {
   final motor = Motor();
   return Servicios(
     motor: motor,
-    api: WebApi(motor, cliente: _ApiFalsa()),
+    api: WebApi(motor, cliente: _ApiFalsa(), conInterna: false),
     auth: SpotifyAuth(motor),
     carpetas: await CarpetasStore.abrir(dir),
     ajustes: await Ajustes.abrir(dir, CanalActualizacion.preview),
