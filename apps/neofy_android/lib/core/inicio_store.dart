@@ -14,11 +14,15 @@ class InicioStore extends ChangeNotifier {
   List<Item> artistas = const [];
   List<Item> novedades = const [];
   List<Item> masEscuchadas = const [];
+
+  /// Las que prepara Spotify para la cuenta, con su título.
+  List<(String, List<Item>)> secciones = const [];
   bool cargando = false;
   String? error;
   bool _cargado = false;
 
   bool get vacio =>
+      secciones.isEmpty &&
       recientes.isEmpty &&
       playlists.isEmpty &&
       albumes.isEmpty &&
@@ -43,15 +47,22 @@ class InicioStore extends ChangeNotifier {
     }
 
     await Future.wait([
-      seccion(api.recientes, (v) => recientes = v),
+      api.secciones().then((v) {
+        secciones = v;
+        notifyListeners();
+      }, onError: (Object e) => fallo ??= e),
       seccion(() async => (await api.misPlaylists(0)).items, (v) => playlists = v),
       seccion(() async => (await api.misAlbumes(0)).items, (v) => albumes = v),
     ]);
-    await Future.wait([
-      seccion(api.misArtistasTop, (v) => artistas = v),
-      seccion(api.novedades, (v) => novedades = v),
-      seccion(api.masEscuchadas, (v) => masEscuchadas = v),
-    ]);
+    // Estas solo las da la API publica, que casi siempre esta limitada.
+    if (secciones.isEmpty) {
+      await Future.wait([
+        seccion(api.recientes, (v) => recientes = v),
+        seccion(api.misArtistasTop, (v) => artistas = v),
+        seccion(api.novedades, (v) => novedades = v),
+        seccion(api.masEscuchadas, (v) => masEscuchadas = v),
+      ]);
+    }
     cargando = false;
     _cargado = !vacio;
     error = vacio && fallo != null ? '$fallo' : null;
@@ -59,6 +70,7 @@ class InicioStore extends ChangeNotifier {
   }
 
   void limpiar() {
+    secciones = const [];
     recientes = playlists = albumes = artistas = novedades = masEscuchadas = const [];
     _cargado = false;
     error = null;

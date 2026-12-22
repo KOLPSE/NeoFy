@@ -86,6 +86,8 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "token" -> thread { r.successEnUi(NativeEngine.nativeToken()) }
+                "tokenCliente" -> thread { r.successEnUi(NativeEngine.nativeClientToken()) }
+                "cuenta" -> thread { r.successEnUi(NativeEngine.nativeAccount()) }
                 "creditos" -> thread { r.successEnUi(NativeEngine.nativeCredits(arg("id") ?: "")) }
                 "consumo" -> thread {
                     // Para la tabla de mediciones: sin PC ni adb.

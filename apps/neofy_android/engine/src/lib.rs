@@ -139,6 +139,24 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
     a_jstring(&mut env, &r)
 }
 
+/// Token de cliente que acompaña al de la sesion, o cadena vacia. Bloquea.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeClientToken(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    a_jstring(&mut env, &session::token_cliente().unwrap_or_default())
+}
+
+/// Dispositivos y cola de la cuenta segun Connect (JSON) o cadena vacia.
+#[no_mangle]
+pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeAccount(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    a_jstring(&mut env, &session::cuenta())
+}
+
 /// Creditos de una cancion (JSON de Spotify) o cadena vacia.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeCredits(

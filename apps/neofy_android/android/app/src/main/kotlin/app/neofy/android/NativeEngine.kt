@@ -115,6 +115,8 @@ object NativeEngine {
     external fun nativeDisconnect()
     external fun nativeCommand(cmd: String, arg: String): String
     external fun nativeToken(): String
+    external fun nativeClientToken(): String
+    external fun nativeAccount(): String
     external fun nativeCredits(id: String): String
     external fun nativeRetry(cambio: Boolean)
     external fun nativeTone(activo: Boolean)

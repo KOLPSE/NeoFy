@@ -30,7 +30,7 @@ class SpotifyAuth {
   })  : _http = cliente ?? http.Client(),
         _httpPropio = cliente == null,
         _esperar = esperar ?? Future<void>.delayed,
-        _webMetadata = webMetadata ?? SpotifyWebMetadata();
+        _webMetadata = webMetadata ?? SpotifyWebMetadata(carpeta: cacheDir);
 
   final AppConfig config;
   final http.Client _http;

@@ -108,7 +108,7 @@ class SpotifyWebAuth {
 
     final ownClient = httpClient == null;
     final client = httpClient ?? http.Client();
-    final meta = metadata ?? SpotifyWebMetadata();
+    final meta = metadata ?? SpotifyWebMetadata(carpeta: cacheDir);
     await meta.cargarCacheDiscoSiExiste();
 
     final config = CreateConfiguration(
@@ -456,7 +456,7 @@ class SpotifyWebAuth {
   }) async {
     final cleanBearer = bearer.trim();
     if (cleanBearer.isEmpty) return null;
-    final meta = metadata ?? SpotifyWebMetadata();
+    final meta = metadata ?? SpotifyWebMetadata(carpeta: cacheDir);
     var ct = clientToken?.trim();
     if (ct == null || ct.isEmpty) {
       try {
@@ -742,7 +742,7 @@ class SpotifyWebAuth {
   }) async {
     if (spDc.trim().isEmpty) return null;
     final cleanSpDc = spDc.trim();
-    final meta = metadata ?? SpotifyWebMetadata();
+    final meta = metadata ?? SpotifyWebMetadata(carpeta: cacheDir);
     final headers = <String, String>{
       'Cookie': 'sp_dc=$cleanSpDc',
       'User-Agent': _uaDesktop,

@@ -153,7 +153,7 @@ class Motor extends ChangeNotifier {
       case 'error':
         error = '${e['etapa']}: ${e['m']}';
         conectando = false;
-        _anotar(error!);
+        anotar(error!);
       default:
         return;
     }
@@ -171,7 +171,7 @@ class Motor extends ChangeNotifier {
     _posicionDesde = DateTime.now();
   }
 
-  void _anotar(String linea) {
+  void anotar(String linea) {
     registro.add('${DateTime.now().toIso8601String().substring(11, 19)} $linea');
     if (registro.length > 50) registro.removeAt(0);
   }
@@ -214,7 +214,7 @@ class Motor extends ChangeNotifier {
     });
     if (r != null && r.isNotEmpty) {
       error = '$cmd: $r';
-      _anotar(error!);
+      anotar(error!);
       notifyListeners();
       return r;
     }
@@ -222,6 +222,12 @@ class Motor extends ChangeNotifier {
   }
 
   Future<String> token() async => await _m.invokeMethod<String>('token') ?? '';
+
+  /// Acompaña a [token] ante los servidores internos de Spotify. Vacio si no hay.
+  Future<String> tokenCliente() async => await _m.invokeMethod<String>('tokenCliente') ?? '';
+
+  /// Dispositivos y cola de la cuenta segun Spotify Connect (JSON). Vacio si no ha llegado.
+  Future<String> estadoConnect() async => await _m.invokeMethod<String>('cuenta') ?? '';
 
   Future<void> tono(bool activo) =>
       _m.invokeMethod<void>('tono', {'activo': activo});

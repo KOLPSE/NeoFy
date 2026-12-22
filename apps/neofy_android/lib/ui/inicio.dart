@@ -119,6 +119,9 @@ class _PestanaInicioState extends State<PestanaInicio> {
                         )
                       else ...[
                         SliverToBoxAdapter(child: _Accesos(accesos)),
+                        // Sus títulos ya vienen en el idioma de la app.
+                        for (final (titulo, items) in i.secciones)
+                          SliverToBoxAdapter(child: Estanteria(titulo: titulo, items: items)),
                         _seccion('Vuelve a escuchar', recientes),
                         _seccion('Tus artistas', i.artistas),
                         _seccion('Novedades', i.novedades),

@@ -3,6 +3,7 @@
 
 use crate::reproduccion::{espera, Reproduccion};
 use crate::sink::AndroidSink;
+use futures_util::StreamExt;
 use http::Method;
 use jni::objects::{GlobalRef, JValue};
 use jni::JavaVM;
@@ -12,10 +13,12 @@ use librespot_connect::{
 use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::{DeviceType, SessionConfig};
+use librespot_core::dealer::protocol::Message;
 use librespot_core::session::Session;
 use librespot_core::error::ErrorKind;
 use librespot_core::Error;
 use librespot_metadata::audio::UniqueFields;
+use librespot_protocol::connect::{Cluster, ClusterUpdate};
 use librespot_playback::config::{Bitrate, PlayerConfig};
 use librespot_playback::mixer::softmixer::SoftMixer;
 use librespot_playback::mixer::{Mixer, MixerConfig};
@@ -41,6 +44,8 @@ pub struct Motor {
     /// Generacion de conexion: descarta eventos de una sesion ya sustituida.
     generacion: Mutex<u64>,
     reproduccion: Mutex<Reproduccion>,
+    /// Dispositivos de la cuenta y cola, tal como los anuncia Spotify Connect.
+    cuenta: Mutex<Option<Value>>,
     red: Notify,
     /// Hay que rehacer la sesion ya: cambio de red o de ajustes de audio.
     rehacer: Notify,
@@ -94,6 +99,7 @@ pub fn iniciar(vm: JavaVM, callback: GlobalRef) -> bool {
             sesion: Mutex::new(None),
             generacion: Mutex::new(0),
             reproduccion: Mutex::new(Reproduccion::default()),
+            cuenta: Mutex::new(None),
             red: Notify::new(),
             rehacer: Notify::new(),
             dir: Mutex::new(None),
@@ -289,6 +295,20 @@ async fn ejecutar(
         initial_volume: u16::MAX,
         ..ConnectConfig::default()
     };
+    *m.cuenta.lock().unwrap() = None;
+    let mut avisos = sesion
+        .dealer()
+        .listen_for("hm://connect-state/v1/cluster", Message::from_raw::<ClusterUpdate>)?;
+    m.rt.spawn(async move {
+        while let Some(aviso) = avisos.next().await {
+            if *m.generacion.lock().unwrap() != gen {
+                break;
+            }
+            if let Some(c) = aviso.ok().and_then(|mut a| a.cluster.take()) {
+                *m.cuenta.lock().unwrap() = Some(resumir(&c));
+            }
+        }
+    });
     let entrada = Spirc::new(cfg, sesion.clone(), credenciales, jugador.clone(), mezclador);
     let (spirc, tarea) = tokio::time::timeout(LIMITE_CONEXION, entrada)
         .await
@@ -488,6 +508,7 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
             m.rehacer.notify_waiters();
             return Ok(());
         }
+        "transferir" | "encolar" => return por_connect(cmd, arg),
         _ => {}
     }
     let Some(spirc) = m.spirc.lock().unwrap().clone() else {
@@ -565,6 +586,74 @@ pub fn token() -> Result<String, String> {
     m.rt.block_on(async { sesion.login5().auth_token().await })
         .map(|t| t.access_token)
         .map_err(|e| e.to_string())
+}
+
+/// Acompaña a `token` en las peticiones a los servidores internos de Spotify.
+pub fn token_cliente() -> Result<String, String> {
+    let m = motor().ok_or("motor sin iniciar")?;
+    let sesion = m.sesion.lock().unwrap().clone().ok_or("sin sesion")?;
+    m.rt.block_on(async {
+        let sp = sesion.spclient();
+        tokio::time::timeout(Duration::from_secs(12), sp.client_token()).await
+    })
+    .map_err(|_| "Spotify no responde".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+fn resumir(c: &Cluster) -> Value {
+    let dispositivos: Vec<Value> = c
+        .device
+        .iter()
+        .filter(|(_, d)| d.can_play)
+        .map(|(id, d)| {
+            let tipo = format!("{:?}", d.device_type.enum_value_or_default()).to_lowercase();
+            json!({"id":id,"name":d.name,"type":tipo,"is_active":*id == c.active_device_id})
+        })
+        .collect();
+    let siguientes: Vec<&str> = c
+        .player_state
+        .next_tracks
+        .iter()
+        .map(|t| t.uri.as_str())
+        .filter(|u| u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
+        .take(30)
+        .collect();
+    json!({"devices":dispositivos,"siguientes":siguientes})
+}
+
+/// Ultimo estado de la cuenta en Connect (JSON) o cadena vacia si no ha llegado.
+pub fn cuenta() -> String {
+    motor()
+        .and_then(|m| m.cuenta.lock().unwrap().as_ref().map(Value::to_string))
+        .unwrap_or_default()
+}
+
+/// Lleva la musica a otro dispositivo o añade a la cola por Connect, sin la API web.
+fn por_connect(cmd: &str, arg: &str) -> Result<(), String> {
+    let m = motor().ok_or("motor sin iniciar")?;
+    let sesion = m.sesion.lock().unwrap().clone().ok_or("Sin conexión con Spotify")?;
+    let yo = sesion.device_id().to_string();
+    m.rt.block_on(async {
+        let sp = sesion.spclient();
+        let peticion = async {
+            if cmd == "transferir" {
+                // Mismo origen y destino: desde el dispositivo que este activo.
+                return sp.transfer(arg, arg, None).await;
+            }
+            let cuerpo = json!({"command":{
+                "endpoint":"add_to_queue",
+                "track":{"uri":arg,"metadata":{"is_queued":"true"},"provider":"queue"},
+                "logging_params":{},
+            }})
+            .to_string();
+            let ruta = format!("/connect-state/v1/player/command/from/{yo}/to/{yo}");
+            sp.request_as_json(&Method::POST, &ruta, None, Some(&cuerpo)).await
+        };
+        tokio::time::timeout(Duration::from_secs(12), peticion).await
+    })
+    .map_err(|_| "Spotify no responde".to_string())?
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Quien compuso, produjo e interpreta una cancion.
