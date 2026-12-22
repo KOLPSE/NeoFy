@@ -1,3 +1,5 @@
+import 'dart:io' show Directory;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,11 +8,14 @@ import 'package:neofy_core/lrclib.dart';
 import '../core/almacen.dart';
 import '../core/auth.dart';
 import '../core/canal.dart';
+import '../core/clave.dart';
+import '../core/despensa.dart';
 import '../core/gustos.dart';
 import '../core/idioma.dart';
 import '../core/inicio_store.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
+import '../core/portadas.dart';
 import '../core/updater.dart';
 import '../core/version.dart';
 import '../core/web_api.dart';
@@ -29,16 +34,18 @@ class Servicios {
     required this.carpetas,
     required this.ajustes,
     required this.updater,
+    this.despensa,
     Lrclib? letras,
   }) : letras = letras ?? Lrclib(agente: 'NeoFy (android music player)'),
-       inicio = InicioStore(api),
+       inicio = InicioStore(api, despensa: despensa),
        gustos = GustosStore(api),
-       playlists = Paginador(api.misPlaylists),
-       albumes = Paginador(api.misAlbumes),
-       artistas = Paginador(api.misArtistas),
-       programas = Paginador(api.misProgramas) {
+       playlists = Paginador(api.misPlaylists, despensa: despensa, clave: 'playlists'),
+       albumes = Paginador(api.misAlbumes, despensa: despensa, clave: 'albumes'),
+       artistas = Paginador(api.misArtistas, despensa: despensa, clave: 'artistas'),
+       programas = Paginador(api.misProgramas, despensa: despensa, clave: 'programas') {
     motor.addListener(_alConectar);
     motor.addListener(_alMoverse);
+    api.clave?.addListener(_alCambiarClave);
   }
 
   /// Navegador de dentro del armazon: el reproductor abre ahi sus paginas.
@@ -82,8 +89,22 @@ class Servicios {
     }
   }
 
+  bool _conClave = false;
+
+  /// Con la API key recien puesta se vuelve a pedir lo que se ve.
+  void _alCambiarClave() {
+    if (api.conClave == _conClave) return;
+    _conClave = api.conClave;
+    if (!_conClave) return;
+    inicio.cargar(forzar: true);
+    for (final p in [playlists, albumes, artistas, programas]) {
+      if (p.error != null) p.reintentar();
+    }
+  }
+
   final Motor motor;
   final WebApi api;
+  final Despensa? despensa;
   final SpotifyAuth auth;
   final CarpetasStore carpetas;
   final Ajustes ajustes;
@@ -98,19 +119,29 @@ class Servicios {
   static Future<Servicios> crear() async {
     final motor = Motor()..escuchar();
     final dir = await motor.dirDatos();
+    final cache = await motor.dirCache();
     final ajustes = await Ajustes.abrir(dir, canalDeVersion(kVersion));
-    return Servicios(
+    final clave = await ClaveSpotify.abrir(dir);
+    Portadas.abrir(Directory('$cache/portadas'));
+    final s = Servicios(
       motor: motor,
-      api: WebApi(motor),
-      auth: SpotifyAuth(motor),
+      api: WebApi(motor, clave: clave, carpeta: Directory(cache)),
+      auth: SpotifyAuth(motor, clave: clave),
+      despensa: Despensa(Directory('$cache/listas')),
       carpetas: await CarpetasStore.abrir(dir),
       ajustes: ajustes,
       updater: Updater(motor: motor, canalInicial: ajustes.canal),
     );
+    s._conClave = clave.activa;
+    // Antes de la primera pantalla: que no abra en blanco.
+    await s.inicio.verGuardado();
+    return s;
   }
 
   /// Al cerrar sesion no queda nada de la cuenta anterior en memoria.
   void olvidarCuenta() {
+    despensa?.vaciar();
+    Portadas.vaciar();
     api.olvidarToken();
     olvidarBiblioteca();
     olvidarBuscar();

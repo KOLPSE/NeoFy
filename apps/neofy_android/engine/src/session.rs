@@ -32,6 +32,8 @@ use tokio::sync::Notify;
 
 /// Entrar en la cuenta no puede quedarse esperando para siempre.
 const LIMITE_CONEXION: Duration = Duration::from_secs(45);
+/// Pasado este rato nadie espera ya que suene lo que toco.
+const PEDIDA_VALE: Duration = Duration::from_secs(60);
 /// Mismo cliente OAuth que `SpotifyAuth.clientId` en Dart.
 const CLIENTE_KEYMASTER: &str = "65b708073fc0480ea92a077233ca87bd";
 
@@ -49,6 +51,8 @@ pub struct Motor {
     red: Notify,
     /// Hay que rehacer la sesion ya: cambio de red o de ajustes de audio.
     rehacer: Notify,
+    /// Lo que se pidio mientras la sesion entraba: suena en cuanto la haya.
+    pedida: Mutex<Option<(std::time::Instant, String, String)>>,
     dir: Mutex<Option<PathBuf>>,
 }
 
@@ -102,6 +106,7 @@ pub fn iniciar(vm: JavaVM, callback: GlobalRef) -> bool {
             cuenta: Mutex::new(None),
             red: Notify::new(),
             rehacer: Notify::new(),
+            pedida: Mutex::new(None),
             dir: Mutex::new(None),
         })
         .is_ok()
@@ -354,7 +359,12 @@ async fn ejecutar(
         }
     });
 
-    if m.reproduccion.lock().unwrap().seguir_solo() {
+    let pedida = m.pedida.lock().unwrap().take().filter(|(t, ..)| t.elapsed() < PEDIDA_VALE);
+    if let Some((_, cmd, arg)) = pedida {
+        if let Err(e) = comando(&cmd, &arg) {
+            emitir(m, json!({"t":"error","etapa":"sesion","m":e}));
+        }
+    } else if m.reproduccion.lock().unwrap().seguir_solo() {
         if let Err(e) = restaurar(m, &spirc) {
             emitir(m, json!({"t":"error","etapa":"sesion","m":e.to_string()}));
         }
@@ -489,6 +499,7 @@ pub fn desconectar() {
     let Some(m) = motor() else { return };
     *m.generacion.lock().unwrap() += 1;
     *m.dir.lock().unwrap() = None;
+    *m.pedida.lock().unwrap() = None;
     *m.reproduccion.lock().unwrap() = Reproduccion::default();
     desconectar_sin_evento(m);
     m.red.notify_waiters();
@@ -512,6 +523,14 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
         _ => {}
     }
     let Some(spirc) = m.spirc.lock().unwrap().clone() else {
+        if cmd == "pausa" {
+            *m.pedida.lock().unwrap() = None;
+        }
+        if cmd.starts_with("cargar") && m.dir.lock().unwrap().is_some() {
+            *m.pedida.lock().unwrap() = Some((std::time::Instant::now(), cmd.into(), arg.into()));
+            m.red.notify_waiters();
+            return Ok(());
+        }
         let mut r = m.reproduccion.lock().unwrap();
         if matches!(cmd, "play" | "alternar") && r.pendiente() {
             r.seguir_al_conectar();

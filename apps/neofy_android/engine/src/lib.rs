@@ -66,8 +66,6 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeInit(
     let (Ok(vm), Ok(cb)) = (env.get_java_vm(), env.new_global_ref(&this)) else {
         return JNI_FALSE;
     };
-    // La memoria nativa que se libera vuelve al sistema en el momento (M_DECAY_TIME).
-    ajustar_memoria(-100, 0);
     if session::iniciar(vm, cb) { JNI_TRUE } else { JNI_FALSE }
 }
 

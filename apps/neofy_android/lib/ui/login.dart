@@ -4,6 +4,7 @@ import '../core/auth.dart';
 import '../core/idioma.dart';
 import '../core/version.dart';
 import 'app.dart';
+import 'clave.dart';
 import 'tema.dart';
 
 class Login extends StatefulWidget {
@@ -17,14 +18,15 @@ class _LoginState extends State<Login> {
   bool _esperando = false;
   String? _error;
 
-  Future<void> _entrar() async {
+  /// Con la API key guardada, si la hay y no se pide lo contrario.
+  Future<void> _entrar({required bool conClave}) async {
     final s = ServiciosScope.de(context);
     setState(() {
       _esperando = true;
       _error = null;
     });
     try {
-      final token = await s.auth.iniciarSesion();
+      final token = await s.auth.iniciarSesion(clientId: conClave ? s.auth.clave?.clientId : null);
       await s.motor.conectar(token: token);
     } on AuthException catch (e) {
       if (mounted) setState(() => _error = e.mensaje);
@@ -35,9 +37,15 @@ class _LoginState extends State<Login> {
     }
   }
 
+  Future<void> _configurar() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PaginaClave()));
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = ServiciosScope.de(context);
+    final id = s.auth.clave?.clientId ?? '';
     final tema = Theme.of(context);
     final c = tema.colorScheme;
     final error = _error ?? s.motor.error;
@@ -69,27 +77,56 @@ class _LoginState extends State<Login> {
                   ),
                   const SizedBox(height: 20),
                   Text(
-                    tr('Tu música de Spotify en este móvil, sin la app oficial. Necesitas una cuenta Premium.'),
+                    tr('Tu música de Spotify en este móvil, sin la app oficial.'),
                     style: TextStyle(fontSize: 16, height: 1.4, color: c.onSurfaceVariant),
                   ),
                   const SizedBox(height: 36),
                   FilledButton(
-                    onPressed: _esperando ? null : _entrar,
+                    onPressed: _esperando ? null : id.isEmpty ? _configurar : () => _entrar(conClave: true),
                     style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(52),
                       shape: const StadiumBorder(),
                     ),
                     child: Text(
-                      tr(_esperando ? 'Esperando al navegador…' : 'Iniciar sesión con Spotify'),
+                      tr(
+                        _esperando
+                            ? 'Esperando al navegador…'
+                            : id.isEmpty
+                            ? 'Entrar con mi API key'
+                            : 'Iniciar sesión con Spotify',
+                      ),
                       style: const TextStyle(fontSize: 16),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    tr('Se abre el navegador para autorizar la cuenta. Al terminar, vuelve a NeoFy.'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13, height: 1.4, color: c.onSurfaceVariant),
-                  ),
+                  const SizedBox(height: 8),
+                  if (_esperando) ...[
+                    Text(
+                      tr('Se abre el navegador para autorizar la cuenta. Al terminar, vuelve a NeoFy.'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, height: 1.4, color: c.onSurfaceVariant),
+                    ),
+                    TextButton(onPressed: s.auth.cancelar, child: Text(tr('Cancelar'))),
+                  ] else ...[
+                    if (id.isNotEmpty)
+                      TextButton(
+                        onPressed: _configurar,
+                        child: Text(tr('Cambiar la API key ({id})', {'id': resumenDeClave(id)})),
+                      ),
+                    OutlinedButton(
+                      onPressed: () => _entrar(conClave: false),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                        shape: const StadiumBorder(),
+                      ),
+                      child: Text(tr('Entrar sin API key'), style: const TextStyle(fontSize: 16)),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      tr('Puedes entrar sin Premium y ver tu biblioteca. Para reproducir en este móvil, Spotify exige Premium.'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, height: 1.4, color: c.onSurfaceVariant),
+                    ),
+                  ],
                   if (error != null) ...[
                     const SizedBox(height: 20),
                     Container(

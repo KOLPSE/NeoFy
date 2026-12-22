@@ -1,12 +1,20 @@
 import 'package:flutter/foundation.dart';
 
+import 'despensa.dart';
 import 'web_api.dart';
 
 /// Lista paginada independiente de la vista: conserva lo cargado al cambiar de
 /// pestaña y pide la pagina siguiente solo cuando hace falta.
 class Paginador extends ChangeNotifier {
-  Paginador(this._pedir);
+  Paginador(this._pedir, {this.despensa, this.clave = ''});
   final Future<Pagina> Function(int desde) _pedir;
+
+  /// Donde se recuerda la primera pagina, con el nombre [clave].
+  final Despensa? despensa;
+  final String clave;
+
+  /// Se ve lo de la ultima vez mientras llega lo nuevo.
+  bool _guardado = false;
 
   final List<Item> items = [];
   bool cargando = false;
@@ -23,8 +31,16 @@ class Paginador extends ChangeNotifier {
     cargando = true;
     _avisar();
     try {
-      final p = await _pedir(_desde);
+      final pedido = _pedir(_desde);
+      if (_desde == 0 && items.isEmpty) {
+        pedido.ignore(); // si falla mientras se lee lo guardado, se ve abajo
+        await _verGuardado(gen);
+      }
+      final p = await pedido;
       if (gen != _generacion) return;
+      if (_guardado) items.clear();
+      _guardado = false;
+      if (_desde == 0) _guardar(p);
       // El desplazamiento cuenta lo que devolvio la API, no lo que se pinta:
       // hay entradas nulas o no disponibles.
       _desde += p.crudos;
@@ -41,6 +57,18 @@ class Paginador extends ChangeNotifier {
     }
   }
 
+  Future<void> _verGuardado(int gen) async {
+    final j = await despensa?.leer(clave);
+    if (j == null || gen != _generacion || items.isNotEmpty) return;
+    items.addAll(Pagina.desdeJson(j).items);
+    total = (j['total'] as num?)?.toInt();
+    _guardado = items.isNotEmpty;
+    _avisar();
+  }
+
+  void _guardar(Pagina p) =>
+      p.items.isEmpty ? despensa?.quitar(clave) : despensa?.poner(clave, p.toJson());
+
   /// Todas las paginas, para ordenar o filtrar la lista entera.
   Future<void> todo() async {
     final gen = _generacion;
@@ -55,6 +83,7 @@ class Paginador extends ChangeNotifier {
 
   void quitar(Item item) {
     if (!items.remove(item)) return;
+    despensa?.quitar(clave);
     // La posicion de lo que queda por pedir retrocede con la fila quitada.
     if (_desde > 0) _desde--;
     if (total != null) total = total! - 1;
@@ -73,6 +102,7 @@ class Paginador extends ChangeNotifier {
 
   void limpiar() {
     _generacion++;
+    _guardado = false;
     items.clear();
     _desde = 0;
     hayMas = true;

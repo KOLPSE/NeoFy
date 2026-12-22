@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show SocketException;
+import 'dart:io' show Directory, SocketException;
 
 import 'package:http/http.dart' as http;
 import 'package:neofy_core/models.dart';
 import 'package:neofy_core/spotify_pathfinder.dart';
 
+import 'clave.dart';
 import 'idioma.dart';
 import 'motor.dart';
+import 'red.dart';
 
 class ApiException implements Exception {
   ApiException(this.codigo, this.mensaje);
@@ -64,7 +66,22 @@ class Item {
     'subtitulo': subtitulo,
     'imagen': imagen,
     if (propietario != null) 'propietario': propietario,
+    if (albumId != null) 'albumId': albumId,
+    if (artistaId != null) 'artistaId': artistaId,
+    if (duracionMs > 0) 'ms': duracionMs,
+    if (fecha.isNotEmpty) 'fecha': fecha,
+    if (descripcion.isNotEmpty) 'descripcion': descripcion,
   };
+
+  /// Para enseñarla en el reproductor antes de que el motor la cargue.
+  Pista get comoPista => Pista(
+    uri: uri,
+    nombre: nombre,
+    artistas: subtitulo,
+    album: '',
+    duracionMs: duracionMs,
+    portada: imagen,
+  );
 
   Item conAlbum(String? album) => _con(imagen, album ?? albumId);
 
@@ -93,6 +110,11 @@ class Item {
     subtitulo: j['subtitulo'] as String? ?? '',
     imagen: j['imagen'] as String?,
     propietario: j['propietario'] as String?,
+    albumId: j['albumId'] as String?,
+    artistaId: j['artistaId'] as String?,
+    duracionMs: (j['ms'] as num?)?.toInt() ?? 0,
+    fecha: j['fecha'] as String? ?? '',
+    descripcion: j['descripcion'] as String? ?? '',
   );
 
   /// Convierte un objeto de la API web (track, album, artist o playlist).
@@ -238,14 +260,32 @@ class Pagina {
 
   /// Entradas que devolvio la API, incluidas las que no se pueden mostrar.
   final int crudos;
+
+  Map<String, dynamic> toJson() => {'items': items, 'total': total, 'siguiente': siguiente, 'crudos': crudos};
+
+  factory Pagina.desdeJson(Map<String, dynamic> j) => Pagina(
+    [for (final i in j['items'] as List) Item.desdeJson(i as Map<String, dynamic>)],
+    (j['total'] as num).toInt(),
+    j['siguiente'] == true,
+    crudos: (j['crudos'] as num).toInt(),
+  );
 }
 
-/// Catalogo y biblioteca. Primero la via interna de Spotify, la misma que usa el
-/// escritorio: la API publica reparte su cupo entre todos los clientes con este
-/// identificador y suele estar agotado, asi que queda de reserva. El token sale
-/// de la sesion nativa, que lo guarda y renueva; aqui solo se retiene unos minutos.
+/// Catalogo y biblioteca, por dos caminos:
+/// - Con API key propia, la API oficial: cupo para uno solo y sin esperar a que
+///   conecte la sesion de musica. Lo que no da a esa app sale por el otro.
+/// - Sin ella, la via interna de Spotify, la misma que usa el escritorio. Aqui la
+///   API oficial queda de reserva: su cupo se reparte entre todos los clientes con
+///   el identificador de la sesion y suele estar agotado.
 class WebApi {
-  WebApi(this.motor, {http.Client? cliente, this.conInterna = true}) : _http = cliente ?? http.Client();
+  WebApi(this.motor, {http.Client? cliente, this.conInterna = true, this.clave, this.carpeta})
+    : _http = cliente ?? crearCliente();
+
+  /// Donde recordar los identificadores de consulta que cambia Spotify.
+  final Directory? carpeta;
+
+  final ClaveSpotify? clave;
+  bool get conClave => clave?.activa ?? false;
 
   /// Falso solo en pruebas de la API oficial.
   final bool conInterna;
@@ -260,10 +300,12 @@ class WebApi {
     _tokenCliente = null;
     _perfiles.clear();
     _discos.clear();
+    _soloInternas.clear();
+    _enCola.clear();
   }
 
   String? _tokenCliente;
-  final _meta = SpotifyWebMetadata();
+  late final _meta = SpotifyWebMetadata(carpeta: carpeta == null ? null : () => carpeta!);
 
   late final _Via _mia = _Via(
     client: _http,
@@ -297,6 +339,9 @@ class WebApi {
   /// probar entonces con la API publica solo gasta su cupo: se avisa y la lista
   /// se vuelve a pedir sola al conectar.
   Future<void> _prepararInterna() async {
+    await _meta.cargarCacheDiscoSiExiste();
+    if (_tokenCliente != null && _token != null && DateTime.now().isBefore(_caduca)) return;
+    if (!motor.conectado && motor.conCuenta) await _esperarSesion();
     if (_tokenCliente != null) return;
     final t = await motor.tokenCliente();
     if (t.isNotEmpty) {
@@ -307,13 +352,43 @@ class WebApi {
     // Conectado y sin token de cliente: la propia via pide uno.
   }
 
+  /// La sesion guardada suele tardar uno o dos segundos en entrar: se espera a
+  /// eso en vez de dar un error que habria que reintentar.
+  Future<void> _esperarSesion() async {
+    final lista = Completer<void>();
+    void mirar() {
+      if (!lista.isCompleted && (motor.conectado || !motor.conCuenta)) lista.complete();
+    }
+
+    motor.addListener(mirar);
+    try {
+      await lista.future.timeout(const Duration(seconds: 12), onTimeout: () {});
+    } finally {
+      motor.removeListener(mirar);
+    }
+  }
+
   /// [publico]: lo puede ver cualquiera, asi que tambien vale sin la cuenta.
+  /// [propia]: con API key se pregunta antes a la API oficial.
+  /// [cambia]: modifica algo. Tras un fallo a medias no se repite por otra via.
   Future<T> _pedirA<T>(
     String que,
     Future<T> Function(_Via v) interna,
     Future<T> Function() oficial, {
     bool publico = false,
+    bool propia = true,
+    bool cambia = false,
   }) async {
+    ApiException? rechazo;
+    if (propia && conClave) {
+      try {
+        return await oficial();
+      } on ApiException catch (e) {
+        if (cambia && e.codigo >= 500) rethrow;
+        motor.anotar('$que: API propia ${e.codigo}');
+        rechazo = e;
+      }
+    }
     if (conInterna) {
       await _prepararInterna();
       for (final v in [_mia, if (publico) _publica]) {
@@ -331,7 +406,17 @@ class WebApi {
         }
       }
     }
+    if (rechazo != null) throw rechazo;
     return oficial();
+  }
+
+  Future<String> _tokenOficial({bool forzar = false}) async {
+    if (!conClave) return _obtenerToken(forzar: forzar);
+    try {
+      return await clave!.token(forzar: forzar);
+    } on ClaveRechazada {
+      throw ApiException(401, tr('Spotify ya no acepta tu API key. Vuelve a entrar con ella en Ajustes.'));
+    }
   }
 
   Future<String> _obtenerToken({bool forzar = false}) async {
@@ -354,18 +439,20 @@ class WebApi {
         _ => const {},
       };
 
-  DateTime _frenada = DateTime.fromMillisecondsSinceEpoch(0);
+  /// Hasta cuando no insistir. El cupo de la clave propia es otro.
+  final _frenadas = <bool, DateTime>{};
 
   ApiException _limitada() =>
       ApiException(429, tr('Spotify ha limitado las peticiones. Prueba en unos minutos.'));
 
   Future<Object?> _pedir(String metodo, String ruta, [Map<String, String>? q, Object? cuerpo]) async {
-    if (DateTime.now().isBefore(_frenada)) throw _limitada();
+    final mia = conClave;
+    if (_frenadas[mia] case final hasta? when DateTime.now().isBefore(hasta)) throw _limitada();
     final uri = Uri.https('api.spotify.com', '/v1$ruta', q);
     var caducado = false;
     for (var intento = 0; intento < 3; intento++) {
       final peticion = http.Request(metodo, uri)
-        ..headers['Authorization'] = 'Bearer ${await _obtenerToken(forzar: caducado)}'
+        ..headers['Authorization'] = 'Bearer ${await _tokenOficial(forzar: caducado)}'
         ..headers['Accept-Language'] = idioma.value;
       if (cuerpo != null) {
         peticion
@@ -392,9 +479,10 @@ class WebApi {
       }
       if (res.statusCode == 429) {
         final espera = int.tryParse(res.headers['retry-after'] ?? '') ?? 2;
-        if (espera > 10 || intento == 2) {
+        // Hay otra via: esperar aqui solo retrasa la respuesta.
+        if (espera > (conInterna ? 1 : 10) || intento == 2) {
           // Insistir antes de tiempo alarga el castigo.
-          _frenada = DateTime.now().add(Duration(seconds: espera));
+          _frenadas[mia] = DateTime.now().add(Duration(seconds: espera));
           motor.anotar('$ruta: API limitada $espera s');
           throw _limitada();
         }
@@ -453,12 +541,17 @@ class WebApi {
   );
 
   String? _cursorArtistas;
+  bool _cursorOficial = false;
 
   /// Artistas seguidos: la API pagina por el ultimo artista, no por posicion.
   Future<Pagina> misArtistas(int desde) => _pedirA(
     'misArtistas',
     (v) async {
-      if (desde == 0) _cursorArtistas = null;
+      if (desde == 0) {
+        _cursorArtistas = null;
+        _cursorOficial = false;
+      }
+      if (_cursorOficial) throw ApiException(0, tr('No se pudo completar la petición'));
       final r = await v.followedArtists(after: _cursorArtistas);
       _cursorArtistas = r.nextAfter;
       return Pagina(
@@ -472,7 +565,11 @@ class WebApi {
   );
 
   Future<Pagina> _artistasOficial(int desde) async {
-    if (desde == 0) _cursorArtistas = null;
+    if (desde == 0) {
+      _cursorArtistas = null;
+      _cursorOficial = true;
+    }
+    if (!_cursorOficial) throw ApiException(404, tr('No se pudo completar la petición'));
     final j = await _get('/me/following', {
       'type': 'artist',
       'limit': '50',
@@ -537,14 +634,25 @@ class WebApi {
     (v) async => _deApi((await v.playlistDetails(id, limit: 50, offset: desde)).tracks, desde),
     () => _playlistOficial(id, desde),
     publico: true,
+    propia: !_soloInternas.contains(id),
   );
+
+  /// A una app propia Spotify solo le abre las playlists de su dueño: las demas
+  /// se piden directamente por la otra via.
+  final _soloInternas = <String>{};
 
   Future<Pagina> _playlistOficial(String id, int desde) async {
     final q = {'limit': '50', 'offset': '$desde'};
     try {
-      return _pagina(await _get('/playlists/$id/items', q), tipo: 'track');
+      final p = _pagina(await _get('/playlists/$id/items', q), tipo: 'track');
+      if (conClave && desde == 0 && p.crudos == 0 && p.total > 0) throw ApiException(403, '');
+      return p;
     } on ApiException catch (e) {
       if (e.codigo != 403 && e.codigo != 404) rethrow;
+      if (conClave && conInterna) {
+        _soloInternas.add(id);
+        rethrow;
+      }
       return _pagina(await _get('/playlists/$id/tracks', q), tipo: 'track');
     }
   }
@@ -554,6 +662,7 @@ class WebApi {
     (v) async => _ficha((await _perfil(v, id)).artist),
     () async => Item.desdeApi(await _get('/artists/$id'), tipo: 'artist'),
     publico: true,
+    propia: false, // una sola consulta trae toda la pagina del artista
   );
 
   Future<Item?> album(String id) => _pedirA(
@@ -569,6 +678,7 @@ class WebApi {
     (v) async => (await _perfil(v, id)).topTracks.map(_item).toList(),
     () => _popularesOficial(id, discos: discos),
     publico: true,
+    propia: false,
   );
 
   Future<List<Item>> _popularesOficial(String id, {int discos = 4}) async {
@@ -604,6 +714,7 @@ class WebApi {
     },
     () => _discosOficial(id, grupos: grupos),
     publico: true,
+    propia: false,
   );
 
   Future<List<Item>> _discosOficial(String id, {String grupos = 'album,single'}) async {
@@ -627,6 +738,7 @@ class WebApi {
     (v) async => (await _perfil(v, id)).relacionados.map(_item).toList(),
     () => _parecidosOficial(id),
     publico: true,
+    propia: false,
   );
 
   Future<List<Item>> _parecidosOficial(String id) async {
@@ -700,6 +812,7 @@ class WebApi {
     ],
     () async => const [],
     publico: true,
+    propia: false,
   );
 
   // ---- playlists propias ----------------------------------------------
@@ -711,18 +824,21 @@ class WebApi {
     await _pedir('POST', '/me/playlists', null, {'name': nombre, 'public': false}) as Map<String, dynamic>?,
     tipo: 'playlist',
   ),
+    cambia: true,
   );
 
   Future<void> renombrarPlaylist(String id, String nombre) => _pedirA(
     'renombrarPlaylist',
     (v) => v.renombrarPlaylist(id, nombre),
     () => _pedir('PUT', '/playlists/$id', null, {'name': nombre}),
+    cambia: true,
   );
 
   Future<void> anadirAPlaylist(String id, List<String> uris) => _pedirA(
     'anadirAPlaylist',
     (v) => v.addToPlaylist(id, uris),
     () => _pedir('POST', '/playlists/$id/items', null, {'uris': uris}),
+    cambia: true,
   );
 
   Future<void> quitarDePlaylist(String id, String uri) => _pedirA(
@@ -733,6 +849,7 @@ class WebApi {
       {'uri': uri},
     ],
   }),
+    cambia: true,
   );
 
   // ---- dispositivos ----------------------------------------------------
@@ -766,8 +883,16 @@ class WebApi {
     id,
   );
 
-  /// Orden de reproduccion: por la API y, si no la acepta, por Connect.
+  bool get _oficialPrimero => conClave || !conInterna;
+
+  /// Orden de reproduccion: por Connect, o con API key por la API oficial, y si
+  /// uno no la acepta por el otro.
   Future<void> _oConnect(Future<Object?> Function() oficial, String orden, String arg) async {
+    if (!_oficialPrimero) {
+      if (await motor.comando(orden, arg) == null) return;
+      await oficial();
+      return;
+    }
     try {
       await oficial();
     } on ApiException {
@@ -778,17 +903,32 @@ class WebApi {
 
   /// Lo que viene despues, tal como lo ve Spotify en el dispositivo activo.
   Future<List<Item>> cola() async {
+    if (!_oficialPrimero) return await _colaConnect() ?? await _colaOficial();
     try {
-      final j = await _get('/me/player/queue');
-      return _pagina({'items': j['queue']}, tipo: 'track').items;
+      return await _colaOficial();
     } on ApiException {
-      final uris = (await _cuenta())['siguientes'] as List?;
-      if (uris == null) rethrow;
-      final fichas = await Future.wait([
-        for (final u in uris.take(15)) elemento('$u').then<Item?>((i) => i, onError: (_) => null),
-      ]);
-      return fichas.nonNulls.toList();
+      final otra = await _colaConnect();
+      if (otra == null) rethrow;
+      return otra;
     }
+  }
+
+  Future<List<Item>> _colaOficial() async =>
+      _pagina({'items': (await _get('/me/player/queue'))['queue']}, tipo: 'track').items;
+
+  final _enCola = <String, Item>{};
+
+  Future<List<Item>?> _colaConnect() async {
+    final uris = (await _cuenta())['siguientes'] as List?;
+    if (uris == null) return null;
+    if (_enCola.length > 100) _enCola.clear();
+    final fichas = await Future.wait([
+      for (final u in uris.take(15).cast<String>())
+        _enCola[u] != null
+            ? Future<Item?>.value(_enCola[u])
+            : elemento(u).then<Item?>((i) => i == null ? null : _enCola[u] = i, onError: (_) => null),
+    ]);
+    return fichas.nonNulls.toList();
   }
 
   /// Se dirige a este movil: nunca a otro dispositivo de la cuenta.
@@ -823,7 +963,7 @@ class WebApi {
     final id = uri.split(':').last;
     final yo = motor.usuario ?? '';
     return si ? v.followPlaylist(id, username: yo) : v.unfollowPlaylist(id, username: yo);
-  }, () => _guardarOficial(uri, si));
+  }, () => _guardarOficial(uri, si), cambia: true);
 
   Future<void> _guardarOficial(String uri, bool si) {
     final metodo = si ? 'PUT' : 'DELETE';

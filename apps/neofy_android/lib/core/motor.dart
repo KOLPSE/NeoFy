@@ -141,7 +141,15 @@ class Motor extends ChangeNotifier {
           'loading' => EstadoReproduccion.cargando,
           _ => EstadoReproduccion.parado,
         };
-        if (estado == EstadoReproduccion.sonando) aqui = true;
+        if (estado == EstadoReproduccion.sonando) {
+          aqui = true;
+          if (_espera.isRunning) {
+            anotar('canción: suena a los ${_espera.elapsedMilliseconds} ms');
+            _espera
+              ..stop()
+              ..reset();
+          }
+        }
         _fijarPosicion((e['pos'] as num?)?.toInt() ?? 0);
       case 'aleatorio':
         aleatorio = e['v'] == true;
@@ -178,6 +186,18 @@ class Motor extends ChangeNotifier {
 
   // ---- ordenes ---------------------------------------------------------
 
+  /// Desde que se pide una cancion hasta que suena, para Diagnostico.
+  final _espera = Stopwatch();
+
+  /// Se ve la cancion tocada al momento; el motor confirma cuando la carga.
+  void _adelantar(Pista? p) {
+    if (p == null) return;
+    pista = p;
+    estado = EstadoReproduccion.cargando;
+    _fijarPosicion(0);
+    notifyListeners();
+  }
+
   Future<String> version() async =>
       await _m.invokeMethod<String>('version') ?? '?';
   Future<String> versionApp() async =>
@@ -206,6 +226,11 @@ class Motor extends ChangeNotifier {
       _m.invokeMethod<void>('abrirUrl', {'url': url});
 
   Future<String?> comando(String cmd, [String arg = '', Map<String, Object?>? contexto]) async {
+    if (cmd.startsWith('cargar') || const {'siguiente', 'anterior', 'saltar'}.contains(cmd)) {
+      _espera
+        ..reset()
+        ..start();
+    }
     final r = await _m.invokeMethod<String>('comando', {
       'cmd': cmd,
       'arg': arg,
@@ -213,6 +238,7 @@ class Motor extends ChangeNotifier {
       if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
     });
     if (r != null && r.isNotEmpty) {
+      _espera.stop();
       error = '$cmd: $r';
       anotar(error!);
       notifyListeners();
@@ -243,15 +269,28 @@ class Motor extends ChangeNotifier {
   Future<void> instalarApk(String ruta) =>
       _m.invokeMethod<void>('instalarApk', {'ruta': ruta});
 
-  Future<void> reproducirContexto(String uri, {String? pista, String? nombre, bool aleatorio = false}) {
+  Future<void> reproducirContexto(String uri, {Pista? desde, String? nombre, bool aleatorio = false}) {
     inteligente = false;
     contextoUri = uri;
     contextoNombre = nombre;
-    return comando(
+    return _cargar(
       aleatorio ? 'cargarAleatorio' : 'cargar',
-      pista == null ? uri : '$uri#$pista',
+      desde == null ? uri : '$uri#${desde.uri}',
       {'uri': uri, 'nombre': nombre},
+      desde,
     );
+  }
+
+  Future<void> _cargar(String cmd, String arg, Map<String, Object?> contexto, Pista? primera) async {
+    final (antes, como, donde) = (pista, estado, posicionMs);
+    _adelantar(primera);
+    final fallo = await comando(cmd, arg, contexto);
+    if (fallo == null || primera == null || !identical(pista, primera)) return;
+    // No se pudo: vuelve a verse lo de antes.
+    pista = antes;
+    estado = como;
+    _fijarPosicion(donde);
+    notifyListeners();
   }
 
   /// Una lista suelta de canciones, empezando por la de la posicion `desde`.
@@ -263,14 +302,16 @@ class Motor extends ChangeNotifier {
     String? contexto,
     String? nombre,
     bool aleatorio = false,
+    Pista? primera,
   }) {
     inteligente = false;
     contextoUri = contexto;
     contextoNombre = nombre;
-    return comando(
+    return _cargar(
       aleatorio ? 'cargarPistasAleatorio' : 'cargarPistas',
       '${posicionMs > 0 ? '$desde@$posicionMs' : desde}|${uris.join(',')}',
       {'uri': contexto, 'nombre': nombre},
+      primera,
     );
   }
 

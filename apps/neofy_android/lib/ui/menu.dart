@@ -34,7 +34,7 @@ Future<void> anadirACola(BuildContext context, Item item) async {
   final s = ServiciosScope.de(context);
   // Sin nada sonando no hay cola a la que añadir: suena ya.
   if (s.motor.pista == null || s.motor.estado == EstadoReproduccion.parado) {
-    await s.motor.reproducirPistas([item.uri]);
+    await s.motor.reproducirPistas([item.uri], primera: item.comoPista);
     return;
   }
   await intentar(context, () => s.api.anadirACola(item.uri), hecho: tr('Añadida a la cola'));
@@ -224,7 +224,7 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
               if (s.motor.pista?.uri != item.uri)
                 accion(Icons.play_arrow_rounded, 'Reproducir', () {
                   if (item.suena) {
-                    s.motor.reproducirPistas([item.uri]);
+                    s.motor.reproducirPistas([item.uri], primera: item.comoPista);
                   } else {
                     reproducirColeccion(s, item);
                   }

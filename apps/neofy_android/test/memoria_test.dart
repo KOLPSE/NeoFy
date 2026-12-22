@@ -33,12 +33,12 @@ void main() {
 
   testWidgets('no molesta por debajo del tope y suelta antes de llegar a 150 MB', (t) async {
     final g = GuardaMemoria(motor);
-    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(seconds: 11));
     expect(limpiezas, 0);
     expect(topes, [24]);
 
     pssMb = kTopeMemoriaMb - 5;
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 10));
     await t.pump();
     expect(limpiezas, 1);
     expect(topes, [24, 0, 24]);
@@ -54,13 +54,30 @@ void main() {
   testWidgets('si limpiar no basta, se queda con lo minimo sin quitar las portadas', (t) async {
     pssMb = 200;
     final g = GuardaMemoria(motor);
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 10));
     await t.pump(const Duration(seconds: 3));
     await t.pump();
     expect(limpiezas, 2);
     expect(topes.last, 8);
-    expect(PaintingBinding.instance.imageCache.maximumSizeBytes, 1 << 20);
+    expect(PaintingBinding.instance.imageCache.maximumSizeBytes, 3 << 20);
     expect(modoRendimiento.value, isFalse);
+    g.dispose();
+  });
+
+  testWidgets('si ya no queda nada que soltar, deja de limpiar y no recarga las portadas en bucle', (t) async {
+    pssMb = 200;
+    final g = GuardaMemoria(motor);
+    for (var i = 0; i < 120; i++) {
+      await t.pump(const Duration(seconds: 5)); // diez minutos
+    }
+    expect(limpiezas, 3);
+
+    // Solo si vuelve a crecer de verdad.
+    pssMb = 230;
+    for (var i = 0; i < 12; i++) {
+      await t.pump(const Duration(seconds: 5));
+    }
+    expect(limpiezas, 4);
     g.dispose();
   });
 

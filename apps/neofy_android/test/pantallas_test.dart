@@ -7,14 +7,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:neofy_core/comprobar_client_id.dart';
 import 'package:neofy_core/lrclib.dart';
 import 'package:neofy_android/core/almacen.dart';
 import 'package:neofy_android/core/auth.dart';
 import 'package:neofy_android/core/canal.dart';
+import 'package:neofy_android/core/clave.dart';
 import 'package:neofy_android/core/motor.dart';
 import 'package:neofy_android/core/updater.dart';
 import 'package:neofy_android/core/web_api.dart';
 import 'package:neofy_android/ui/app.dart';
+import 'package:neofy_android/ui/clave.dart';
 import 'package:neofy_android/ui/reproductor.dart';
 import 'package:neofy_android/ui/tema.dart';
 import 'package:neofy_android/ui/widgets.dart';
@@ -151,7 +154,7 @@ Future<Servicios> _servicios(String dir) async {
   return Servicios(
     motor: motor,
     api: WebApi(motor, cliente: _ApiFalsa(), conInterna: false),
-    auth: SpotifyAuth(motor),
+    auth: SpotifyAuth(motor, clave: await ClaveSpotify.abrir(dir)),
     carpetas: await CarpetasStore.abrir(dir),
     ajustes: await Ajustes.abrir(dir, CanalActualizacion.preview),
     updater: Updater(motor: motor, cliente: _ApiFalsa()),
@@ -296,6 +299,52 @@ void main() {
     });
   });
   tearDownAll(() => _servidor.close(force: true));
+
+  testWidgets('entrar con API key o sin ella', (t) async {
+    final s = await _montar(t, conectar: false);
+    await _foto(t, '20-acceso');
+    expect(find.text('Entrar sin API key'), findsOneWidget);
+    await _comprobarContraste(t, 'acceso');
+    await t.tap(find.text('Entrar con mi API key'));
+    await _asentar(t);
+    expect(find.text('http://127.0.0.1:8898/callback'), findsOneWidget);
+    await _foto(t, '21-clave');
+
+    // Solo se puede seguir con un Client ID que Spotify reconozca.
+    final nav = t.state<NavigatorState>(find.byType(Navigator).first)..pop();
+    await _asentar(t);
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => PaginaClave(
+          comprobador: (id) async =>
+              id.startsWith('a') ? ResultadoClientId.reconocido : ResultadoClientId.desconocido,
+        ),
+      ),
+    );
+    await _asentar(t);
+    FilledButton boton() => t.widget(find.widgetWithText(FilledButton, 'Guardar y entrar', skipOffstage: false));
+    await t.scrollUntilVisible(find.text('Guardar y entrar'), 200, scrollable: find.byType(Scrollable).last);
+    await t.enterText(find.byType(TextField), 'b' * 32);
+    await _asentar(t);
+    expect(boton().onPressed, isNull);
+    expect(find.textContaining('no conoce este Client ID'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'a' * 32);
+    await _asentar(t);
+    expect(boton().onPressed, isNotNull);
+    await _foto(t, '22-clave-lista');
+    await _comprobarContraste(t, 'clave');
+
+    // Con la clave ya puesta, Ajustes dice cual es.
+    nav.pop();
+    await t.runAsync(() => s.auth.clave!.guardar('a' * 32, {'access_token': 'x', 'refresh_token': 'y'}));
+    _conectar(s);
+    await _asentar(t);
+    await t.tap(find.byTooltip('Ajustes'));
+    await _asentar(t);
+    expect(find.text('En uso: aaaa…aaaa'), findsOneWidget);
+    await _foto(t, '23-ajustes-clave');
+    await _desmontar(t);
+  });
 
   testWidgets('recorrido completo', (t) async {
     final s = await _montar(t);
@@ -665,6 +714,7 @@ void main() {
     await t.tap(find.byTooltip('Reproducir en aleatorio'));
     expect(_ordenes.last, ('cargarAleatorio', 'spotify:user:ana:collection'));
     expect(s.motor.contextoNombre, 'Canciones que te gustan');
+    await _asentar(t);
     await _desmontar(t);
   });
 

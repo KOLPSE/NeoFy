@@ -33,7 +33,7 @@ void abrirItem(BuildContext context, Item item) {
     case 'artist':
       abrirPagina(context, PaginaArtista(item: item));
     default:
-      ServiciosScope.de(context).motor.reproducirPistas([item.uri]);
+      ServiciosScope.de(context).motor.reproducirPistas([item.uri], primera: item.comoPista);
   }
 }
 
@@ -44,10 +44,10 @@ String contextoDe(Servicios s, Item item) =>
 /// Solo «Canciones que te gustan» se traduce: los nombres de Spotify son suyos.
 String nombreDe(Item i) => i.uri == kMeGustan.uri ? tr(i.nombre) : i.nombre;
 
-Future<void> reproducirColeccion(Servicios s, Item item, {String? pista, bool aleatorio = false}) =>
+Future<void> reproducirColeccion(Servicios s, Item item, {Item? pista, bool aleatorio = false}) =>
     s.motor.reproducirContexto(
       contextoDe(s, item),
-      pista: pista,
+      desde: pista?.comoPista,
       nombre: nombreDe(item),
       aleatorio: aleatorio,
     );
@@ -57,6 +57,7 @@ void reproducirDesde(BuildContext context, List<Item> items, int desde, {String?
     ServiciosScope.de(context).motor.reproducirPistas(
       [for (final i in items) i.uri],
       desde: desde,
+      primera: items[desde].comoPista,
       nombre: nombre,
     );
 
@@ -152,7 +153,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
   void initState() {
     super.initState();
     final api = ServiciosScope.de(context).api;
-    _pistas = Paginador(switch (item.tipo) {
+    _pistas = Paginador(despensa: ServiciosScope.de(context).despensa, clave: item.uri, switch (item.tipo) {
       'album' => (d) => api.pistasDeAlbum(item.id, d),
       'show' => (d) => api.episodiosDe(item.id, d),
       _ when _meGustan => api.meGustan,
@@ -223,7 +224,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
 
   void _reproducir(Servicios s, List<Item> visibles, int i) {
     if (!_tocada) {
-      reproducirColeccion(s, item, pista: visibles[i].uri);
+      reproducirColeccion(s, item, pista: visibles[i]);
       return;
     }
     // Con otro orden suena lo que se ve. La peticion tiene un tope de canciones.
@@ -232,6 +233,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
     s.motor.reproducirPistas(
       [for (final t in tramo) t.uri],
       desde: i - desde,
+      primera: visibles[i].comoPista,
       contexto: contextoDe(s, item),
       nombre: item.nombre,
     );

@@ -234,7 +234,7 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
           onTap: () {
             _recordar();
             if (lista[i].tipo == 'episode') {
-              ServiciosScope.de(context).motor.reproducirPistas([lista[i].uri]);
+              ServiciosScope.de(context).motor.reproducirPistas([lista[i].uri], primera: lista[i].comoPista);
             } else {
               reproducirDesde(context, lista, i);
             }

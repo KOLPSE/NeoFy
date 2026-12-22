@@ -213,3 +213,27 @@ index 0e48a47ad..8af4a1136 100644
          "android" | "ios" => SPOTIFY_MOBILE_VERSION.to_owned(),
          _ => SPOTIFY_SEMANTIC_VERSION.to_string(),
      }
+diff --git a/playback/src/player.rs b/playback/src/player.rs
+--- a/playback/src/player.rs
++++ b/playback/src/player.rs
+@@ -45,6 +45,8 @@
+ use crate::{NUM_CHANNELS, SAMPLE_RATE, SAMPLES_PER_SECOND};
+ 
+ const PRELOAD_NEXT_TRACK_BEFORE_END_DURATION_MS: u32 = 30000;
++// Ready early so that skipping starts at once, without filling up on quick skips.
++const PRELOAD_NEXT_TRACK_AFTER_MS: u32 = 4000;
+ 
+ const CROSSFADE_MAX: Duration = Duration::from_secs(12);
+ 
+@@ -1756,8 +1758,9 @@
+                 let track_id = track_id.clone();
+ 
+                 if (!*suggested_to_preload_next_track)
+-                    && ((duration_ms as i64 - stream_position_ms as i64)
+-                        < PRELOAD_NEXT_TRACK_BEFORE_END_DURATION_MS as i64)
++                    && (stream_position_ms > PRELOAD_NEXT_TRACK_AFTER_MS
++                        || (duration_ms as i64 - stream_position_ms as i64)
++                            < PRELOAD_NEXT_TRACK_BEFORE_END_DURATION_MS as i64)
+                     && stream_loader_controller.range_to_end_available()
+                 {
+                     *suggested_to_preload_next_track = true;

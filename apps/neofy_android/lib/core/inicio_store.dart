@@ -1,12 +1,14 @@
 import 'package:flutter/foundation.dart';
 
+import 'despensa.dart';
 import 'web_api.dart';
 
 /// Contenido de Inicio, con las mismas secciones que escritorio. Vive mientras
 /// viva la interfaz: volver a la pestaña no repite peticiones.
 class InicioStore extends ChangeNotifier {
-  InicioStore(this.api);
+  InicioStore(this.api, {this.despensa});
   final WebApi api;
+  final Despensa? despensa;
 
   List<Item> recientes = const [];
   List<Item> playlists = const [];
@@ -30,16 +32,41 @@ class InicioStore extends ChangeNotifier {
       novedades.isEmpty &&
       masEscuchadas.isEmpty;
 
+  static const _clave = 'inicio';
+
+  /// Lo que se vio la ultima vez, para no abrir en blanco.
+  Future<void> verGuardado() async {
+    final j = await despensa?.leer(_clave);
+    if (j == null || !vacio) return;
+    List<Item> de(Object? l) => [for (final i in l as List? ?? const []) Item.desdeJson(i as Map<String, dynamic>)];
+    secciones = [for (final s in j['secciones'] as List? ?? const []) (s['t'] as String, de(s['i']))];
+    playlists = de(j['playlists']);
+    albumes = de(j['albumes']);
+    recientes = de(j['recientes']);
+    notifyListeners();
+  }
+
+  Future<void> _guardar() async => despensa?.poner(_clave, {
+    'secciones': [
+      for (final (t, i) in secciones) {'t': t, 'i': i},
+    ],
+    'playlists': playlists,
+    'albumes': albumes,
+    'recientes': recientes,
+  });
+
   Future<void> cargar({bool forzar = false}) async {
     if (cargando || (_cargado && !forzar)) return;
     cargando = true;
     error = null;
     notifyListeners();
     Object? fallo;
+    var bien = false;
     // Cada seccion es independiente: si Spotify no da una, las demas se ven.
     Future<void> seccion<T>(Future<T> Function() pedir, void Function(T) poner) async {
       try {
         poner(await pedir());
+        bien = true;
         notifyListeners();
       } catch (e) {
         fallo ??= e;
@@ -47,23 +74,29 @@ class InicioStore extends ChangeNotifier {
     }
 
     await Future.wait([
-      seccion(api.secciones, (v) => secciones = v),
+      seccion(api.secciones, (v) {
+        if (v.isNotEmpty) secciones = v;
+      }),
+      // Con API key propia hay cupo para lo ultimo que se escucho.
+      if (api.conClave) seccion(api.recientes, (v) => recientes = v),
       seccion(() async => (await api.misPlaylists(0)).items, (v) => playlists = v),
       seccion(() async => (await api.misAlbumes(0)).items, (v) => albumes = v),
     ]);
     // Estas solo las da la API publica, que casi siempre esta limitada.
     if (secciones.isEmpty) {
       await Future.wait([
-        seccion(api.recientes, (v) => recientes = v),
+        if (!api.conClave) seccion(api.recientes, (v) => recientes = v),
         seccion(api.misArtistasTop, (v) => artistas = v),
         seccion(api.novedades, (v) => novedades = v),
         seccion(api.masEscuchadas, (v) => masEscuchadas = v),
       ]);
     }
     cargando = false;
-    _cargado = !vacio;
-    error = vacio && fallo != null ? '$fallo' : null;
+    _cargado = bien && !vacio;
+    // Aunque se vea lo guardado: al conectar se vuelve a pedir.
+    error = !_cargado && fallo != null ? '$fallo' : null;
     notifyListeners();
+    if (_cargado) await _guardar();
   }
 
   void limpiar() {

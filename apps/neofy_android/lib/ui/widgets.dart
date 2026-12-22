@@ -8,6 +8,7 @@ import '../core/almacen.dart';
 import '../core/idioma.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
+import '../core/portadas.dart';
 import '../core/web_api.dart';
 import 'app.dart';
 import 'tema.dart';
@@ -78,9 +79,8 @@ class Portada extends StatelessWidget {
         // Modo rendimiento, como en escritorio: color en lugar de la portada.
         child: u == null || modoRendimiento.value
             ? vacio
-            : Image.network(
-                u,
-                cacheWidth: cache,
+            : Image(
+                image: ResizeImage.resizeIfNeeded(cache, null, Portadas.de(u)),
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
                 excludeFromSemantics: true,
@@ -169,7 +169,7 @@ Color _normalizar(Color c) {
 Future<Color?> _extraerColor(String url) async {
   final listo = Completer<ui.Image?>();
   final flujo = ResizeImage(
-    NetworkImage(url),
+    Portadas.de(url),
     width: 8,
     height: 8,
   ).resolve(ImageConfiguration.empty);

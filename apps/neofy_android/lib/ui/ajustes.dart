@@ -10,6 +10,7 @@ import '../core/idioma.dart';
 import '../core/updater.dart';
 import '../core/version.dart';
 import 'app.dart';
+import 'clave.dart';
 import 'hoja.dart';
 import 'menu.dart' show confirmar;
 import 'tema.dart';
@@ -37,6 +38,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     final s = ServiciosScope.de(context);
     if (!await confirmar(context, tr('¿Cerrar la sesión de Spotify en este móvil?'), tr('Cerrar sesión'))) return;
     await s.motor.desconectar();
+    await s.auth.clave?.cerrar();
     // Olvida la sesion guardada en el movil: la proxima vez se pide autorizar.
     final dir = await s.motor.dirDatos();
     for (final sub in ['cred', 'vol', 'audio']) {
@@ -57,7 +59,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     return Scaffold(
       appBar: AppBar(title: Text(tr('Ajustes'))),
       body: ListenableBuilder(
-        listenable: Listenable.merge([s.motor, s.ajustes, s.updater]),
+        listenable: Listenable.merge([s.motor, s.ajustes, s.updater, ?s.auth.clave]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.fromLTRB(kMargen, 4, kMargen, 32),
           children: [
@@ -78,6 +80,21 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
                 ),
                 trailing: TextButton(onPressed: _cerrarSesion, child: Text(tr('Cerrar sesión'))),
               ),
+              if (s.auth.clave case final k?)
+                ListTile(
+                  title: Text(tr('Tu API key de Spotify')),
+                  subtitle: Text(
+                    k.activa
+                        ? tr('En uso: {id}', {'id': resumenDeClave(k.clientId)})
+                        : tr(
+                            k.rechazada
+                                ? 'Spotify ya no la acepta. Toca para volver a entrar.'
+                                : 'Carga tus listas sin compartir el límite de peticiones',
+                          ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PaginaClave())),
+                ),
             ]),
             _Bloque('Aspecto', [
               Padding(

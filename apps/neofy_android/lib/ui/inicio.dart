@@ -33,7 +33,8 @@ class _PestanaInicioState extends State<PestanaInicio> {
     if (!mounted) return;
     final s = ServiciosScope.de(context);
     _conexion.value = s.motor.reconectando;
-    if (s.motor.conectado && s.inicio.error == null) s.inicio.cargar();
+    // Con API key propia no hace falta esperar a la sesion de musica.
+    if ((s.motor.conectado || s.api.conClave) && s.inicio.error == null) s.inicio.cargar();
   }
 
   @override
