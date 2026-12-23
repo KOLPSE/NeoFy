@@ -1,10 +1,8 @@
 ## Features
 
-- En el Administrador de tareas de Windows, NeoFy aparece como **un solo grupo**: al desplegarlo se ven la app, el reproductor y los metadatos, y la memoria y la CPU salen sumadas.
-- En Linux, los monitores del sistema que agrupan por aplicación muestran juntos todos los procesos de NeoFy, también si abres el AppImage directamente.
-- En Android no cambia nada: NeoFy ya funcionaba en un único proceso.
+- En Android, el control de memoria trabaja por niveles: primero suelta lo que sobra y, si no basta, guarda menos portadas y a menor resolución. Las que estás viendo no desaparecen.
 
 ## Fixes
 
-- En Windows, si NeoFy se cierra de golpe, el reproductor se cierra con él y la música no se queda sonando.
-- En el mezclador de volumen de Windows, el sonido sale con el nombre de NeoFy.
+- En Android, si NeoFy sigue por encima de 150 MB después de limpiar, lo vuelve a intentar cada minuto. Antes dejaba de insistir.
+- En Android 14 o posterior, cada limpieza devuelve más memoria del motor de audio al sistema.
