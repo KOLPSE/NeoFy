@@ -1,8 +1,11 @@
 ## Features
 
-- En Android, el control de memoria trabaja por niveles: primero suelta lo que sobra y, si no basta, guarda menos portadas y a menor resolución. Las que estás viendo no desaparecen.
+- El diagnóstico de audio indica en Linux si PipeWire o PulseAudio responden.
 
 ## Fixes
 
-- En Android, si NeoFy sigue por encima de 150 MB después de limpiar, lo vuelve a intentar cada minuto. Antes dejaba de insistir.
-- En Android 14 o posterior, cada limpieza devuelve más memoria del motor de audio al sistema.
+- El reproductor ya no se queda en «cargando» cuando Spotify rechaza una canción. Pasa a la siguiente.
+- Si Spotify rechaza tres canciones seguidas, NeoFy cambia al motor alternativo. Les ocurre a algunas cuentas, también con Premium.
+- En Linux, si PipeWire o PulseAudio se cierran mientras suena la música, NeoFy la retoma cuando vuelven. Si tardan más de 10 segundos, avisa y pausa.
+- Con el motor alternativo, perder la salida de audio ya no hace saltar las canciones de la lista.
+- En Linux, el volumen responde también con el sistema en un idioma distinto del inglés.
