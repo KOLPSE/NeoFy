@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../core/almacen.dart';
 import '../core/idioma.dart';
+import '../core/memoria.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
 import '../core/portadas.dart';
@@ -63,12 +64,16 @@ class Portada extends StatelessWidget {
   /// Escucha el modo por su cuenta: lo que ya esta en pantalla cambia al momento.
   @override
   Widget build(BuildContext context) =>
-      ValueListenableBuilder(valueListenable: modoRendimiento, builder: (context, _, _) => _pintar(context));
+      ListenableBuilder(
+        listenable: Listenable.merge([modoRendimiento, portadasLigeras]),
+        builder: (context, _) => _pintar(context),
+      );
 
   Widget _pintar(BuildContext context) {
     final px = (tam * MediaQuery.devicePixelRatioOf(context)).round();
     // Las tarjetas no necesitan mas de 320 px; la vista grande, si.
-    final cache = tam <= 200 ? math.min(px, 320) : math.min(px, 640);
+    final tope = tam <= 200 ? 320 : 640;
+    final cache = math.min(px, portadasLigeras.value ? tope ~/ 2 : tope);
     final vacio = _mosaico(context);
     final u = url;
     final borde = BorderRadius.circular(circular ? tam / 2 : radio);

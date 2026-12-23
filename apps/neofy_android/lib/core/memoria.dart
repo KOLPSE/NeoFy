@@ -11,45 +11,56 @@ import 'motor.dart';
 const int kTopeMemoriaMb = 150;
 const int _avisoKb = (kTopeMemoriaMb - 10) * 1024;
 
-/// Mantiene la memoria de la app bajo [kTopeMemoriaMb]: limita las portadas y la
-/// memoria grafica, y suelta lo que sobra al acercarse al tope o al ocultarse.
+/// Las portadas se guardan a menor resolucion. Lo activa [GuardaMemoria] cuando
+/// lo demas no ha bastado para bajar del tope.
+final ValueNotifier<bool> portadasLigeras = ValueNotifier(false);
+
+/// Cuanto se permite guardar, de mas holgado a mas estricto.
+const _niveles = [
+  (portadasMb: 8, portadas: 60, graficaMb: 24),
+  (portadasMb: 3, portadas: 30, graficaMb: 8),
+  (portadasMb: 1, portadas: 20, graficaMb: 4),
+];
+
+/// Mantiene la memoria de la app bajo [kTopeMemoriaMb]. Al acercarse suelta lo
+/// que sobra; si no basta, baja de nivel, y en el ultimo insiste cada minuto
+/// mientras siga por encima. Nunca quita las portadas que se estan viendo.
 class GuardaMemoria {
   GuardaMemoria(this.motor) {
-    modoRendimiento.addListener(_limitar);
-    _limitar();
+    modoRendimiento.addListener(_alCambiarModo);
+    _alCambiarModo();
     _ciclo = AppLifecycleListener(onShow: _vigilar, onHide: _alOcultar);
     _vigilar();
   }
 
   static const _cada = Duration(seconds: 10);
 
-  /// Soltar no es gratis: hay que volver a cargar lo que siga en pantalla.
+  /// Comprobaciones que se saltan tras limpiar: hay que volver a cargar lo que
+  /// siga en pantalla, y en el ultimo nivel ya solo se insiste cada minuto.
   static const _descansoTrasLimpiar = 2;
+  static const _descansoAlInsistir = 5;
 
   final Motor motor;
   late final AppLifecycleListener _ciclo;
   Timer? _reloj;
-  int _descanso = 0; // comprobaciones que faltan para poder limpiar otra vez
+  int _descanso = 0;
+  bool _ocupado = false;
 
-  /// Limpiar no basto para bajar del tope en este movil: desde entonces se
-  /// guarda lo minimo, sin quitar nada de lo que se ve.
-  bool _apretado = false;
+  int _nivel = 0;
+  bool get _alMinimo => _nivel == _niveles.length - 1;
 
-  /// Desde donde se vuelve a limpiar. Si ya no queda nada que soltar, insistir
-  /// solo obligaria a cargar otra vez lo que se esta viendo.
-  int _limite = _avisoKb;
-  static const _margenKb = 25 * 1024;
-
-  bool get _minimo => _apretado || modoRendimiento.value;
-  int get _graficaMb => _minimo ? 8 : 24;
+  /// El modo rendimiento ya parte, como poco, del segundo nivel.
+  int get _graficaMb => _niveles[modoRendimiento.value && _nivel == 0 ? 1 : _nivel].graficaMb;
 
   void _limitarPortadas() {
+    final n = modoRendimiento.value ? _niveles.last : _niveles[_nivel];
     PaintingBinding.instance.imageCache
-      ..maximumSizeBytes = (modoRendimiento.value ? 1 : _apretado ? 3 : 8) << 20
-      ..maximumSize = modoRendimiento.value ? 20 : _apretado ? 30 : 60;
+      ..maximumSizeBytes = n.portadasMb << 20
+      ..maximumSize = n.portadas;
+    portadasLigeras.value = _alMinimo;
   }
 
-  void _limitar() {
+  void _alCambiarModo() {
     _limitarPortadas();
     if (modoRendimiento.value) {
       liberar();
@@ -71,46 +82,75 @@ class GuardaMemoria {
   }
 
   void _alOcultar() {
-    _limite = _avisoKb;
     _reloj?.cancel();
     _reloj = null;
     liberar();
   }
 
   Future<void> comprobar() async {
+    if (_ocupado) return;
     if (_descanso > 0) {
       _descanso--;
       return;
     }
-    final antes = await motor.memoriaKb();
-    if (antes <= _limite) return;
-    await liberar();
-    // Las texturas y lo recogido tardan un momento en volver al sistema.
-    await Future<void>.delayed(const Duration(seconds: 2));
-    final queda = await motor.memoriaKb();
-    motor.anotar('memoria: ${antes >> 10} → ${queda >> 10} MB${_apretado ? ' (al mínimo)' : ''}');
-    if (queda <= _avisoKb) return;
-    if (_apretado) {
-      _limite = queda + _margenKb;
-      return;
+    _ocupado = true;
+    try {
+      final antes = await motor.memoriaKb();
+      if (antes <= _avisoKb) return;
+      if (_alMinimo) {
+        await _insistir(antes);
+        return;
+      }
+      await liberar();
+      var queda = await _medirTrasLimpiar();
+      while (queda > _avisoKb && !_alMinimo) {
+        _nivel++;
+        _limitarPortadas();
+        await liberar();
+        queda = await _medirTrasLimpiar();
+      }
+      _anotar(antes, queda);
+    } finally {
+      _ocupado = false;
     }
-    _apretado = true;
-    _limitarPortadas();
-    await liberar();
+  }
+
+  /// Ya se guarda lo minimo: se recoge lo que no se usa, pero sin vaciar las
+  /// portadas, que obligaria a cargarlas otra vez cada minuto.
+  Future<void> _insistir(int antes) async {
+    await _soltarGrafica();
+    await motor.liberarMemoria();
+    _anotar(antes, await _medirTrasLimpiar());
+    _descanso = _descansoAlInsistir;
+  }
+
+  /// Las texturas y lo recogido tardan un momento en volver al sistema.
+  Future<int> _medirTrasLimpiar() async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    return motor.memoriaKb();
+  }
+
+  void _anotar(int antes, int queda) => motor.anotar(
+    'memoria: ${antes >> 10} → ${queda >> 10} MB${_nivel == 0 ? '' : ' (nivel ${_nivel + 1} de ${_niveles.length})'}',
+  );
+
+  /// Bajar el tope a cero obliga a soltar las texturas que no se esten usando.
+  Future<void> _soltarGrafica() async {
+    await _topeGrafico(0);
+    await _topeGrafico(_graficaMb);
   }
 
   Future<void> liberar() async {
     _descanso = _descansoTrasLimpiar;
     PaintingBinding.instance.imageCache.clear();
-    // Bajar el tope a cero obliga a soltar las texturas que no se esten usando.
-    await _topeGrafico(0);
-    await _topeGrafico(_graficaMb);
+    await _soltarGrafica();
     await motor.liberarMemoria();
   }
 
   void dispose() {
     _reloj?.cancel();
     _ciclo.dispose();
-    modoRendimiento.removeListener(_limitar);
+    modoRendimiento.removeListener(_alCambiarModo);
+    portadasLigeras.value = false;
   }
 }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,33 +52,70 @@ void main() {
     g.dispose();
   });
 
-  testWidgets('si limpiar no basta, se queda con lo minimo sin quitar las portadas', (t) async {
+  testWidgets('si limpiar no basta, baja hasta el ultimo nivel sin quitar las portadas', (t) async {
     pssMb = 200;
     final g = GuardaMemoria(motor);
+    await t.pumpWidget(const MaterialApp(home: Portada('https://i.scdn.co/image/x', semilla: 'x', tam: 200)));
+    int ancho() => (t.widget<Image>(find.byType(Image)).image as ResizeImage).width!;
+    expect(ancho(), 320);
+
     await t.pump(const Duration(seconds: 10));
-    await t.pump(const Duration(seconds: 3));
-    await t.pump();
-    expect(limpiezas, 2);
-    expect(topes.last, 8);
-    expect(PaintingBinding.instance.imageCache.maximumSizeBytes, 3 << 20);
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(seconds: 2));
+    }
+    expect(limpiezas, 3);
+    expect(topes.last, 4);
+    expect(PaintingBinding.instance.imageCache.maximumSizeBytes, 1 << 20);
+    expect(motor.registro.last, contains('nivel 3 de 3'));
+    // Siguen ahi, a menor resolucion.
     expect(modoRendimiento.value, isFalse);
+    expect(ancho(), 160);
     g.dispose();
   });
 
-  testWidgets('si ya no queda nada que soltar, deja de limpiar y no recarga las portadas en bucle', (t) async {
+  testWidgets('no baja mas niveles de los necesarios', (t) async {
+    pssMb = 145;
+    final g = GuardaMemoria(motor);
+    await t.pump(const Duration(seconds: 10));
+    await t.pump(const Duration(seconds: 1));
+    pssMb = 142; // la primera limpieza no llega
+    await t.pump(const Duration(seconds: 1));
+    pssMb = 120; // la segunda si
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(limpiezas, 2);
+    expect(topes.last, 8);
+    expect(portadasLigeras.value, isFalse);
+    g.dispose();
+  });
+
+  testWidgets('por encima del tope insiste cada minuto, sin vaciar las portadas', (t) async {
     pssMb = 200;
     final g = GuardaMemoria(motor);
-    for (var i = 0; i < 120; i++) {
-      await t.pump(const Duration(seconds: 5)); // diez minutos
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(seconds: 1));
     }
     expect(limpiezas, 3);
 
-    // Solo si vuelve a crecer de verdad.
-    pssMb = 230;
-    for (var i = 0; i < 12; i++) {
-      await t.pump(const Duration(seconds: 5));
+    // Una portada ya vista tiene que seguir guardada tras diez minutos.
+    final cache = PaintingBinding.instance.imageCache;
+    final imagen = await t.runAsync(() => createTestImage(width: 8, height: 8, cache: false));
+    cache.putIfAbsent('vista', () => OneFrameImageStreamCompleter(SynchronousFuture(ImageInfo(image: imagen!))));
+    await t.pump();
+    for (var i = 0; i < 600; i++) {
+      await t.pump(const Duration(seconds: 1));
     }
-    expect(limpiezas, 4);
+    expect(limpiezas, inInclusiveRange(11, 14));
+    expect(cache.containsKey('vista'), isTrue);
+
+    // En cuanto baja, deja de limpiar.
+    pssMb = 120;
+    await t.pump(const Duration(seconds: 3));
+    final antes = limpiezas;
+    for (var i = 0; i < 180; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(limpiezas, antes);
     g.dispose();
   });
 

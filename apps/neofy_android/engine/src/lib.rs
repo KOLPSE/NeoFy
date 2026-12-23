@@ -142,19 +142,25 @@ pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeToken(
 /// Devuelve al sistema la memoria que el motor ya libero. Bloquea unos ms.
 #[no_mangle]
 pub extern "system" fn Java_app_neofy_android_NativeEngine_nativeTrim(_env: JNIEnv, _this: JObject) {
-    ajustar_memoria(-101, 0); // M_PURGE
+    // M_PURGE_ALL recoge mas, pero solo existe desde Android 14.
+    if !ajustar_memoria(-104, 0) {
+        ajustar_memoria(-101, 0); // M_PURGE
+    }
 }
 
+/// `false` si este Android no conoce el ajuste.
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-fn ajustar_memoria(parametro: i32, valor: i32) {
+fn ajustar_memoria(parametro: i32, valor: i32) -> bool {
     #[cfg(target_os = "android")]
     {
         extern "C" {
             fn mallopt(param: i32, value: i32) -> i32;
         }
         // SAFETY: existe desde Android 8 y admite cualquier hilo.
-        unsafe { mallopt(parametro, valor) };
+        return unsafe { mallopt(parametro, valor) } != 0;
     }
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 /// Token de cliente que acompaña al de la sesion, o cadena vacia. Bloquea.
