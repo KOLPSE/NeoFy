@@ -1012,6 +1012,28 @@ fn ensure_sink(
     Ok(())
 }
 
+/// Escribe en la salida y, si se ha caído, la abre de nuevo una vez. Una
+/// conexión que falla no se recupera sola: conservarla dejaba mudas todas las
+/// pistas siguientes aunque el servidor de sonido hubiera vuelto.
+fn write_or_reopen(
+    sink: &mut Option<Box<dyn AudioSink>>,
+    output_rate: &mut u32,
+    samples: &[f32],
+    open: impl FnOnce() -> Result<Box<dyn AudioSink>, String>,
+) -> Result<(), String> {
+    if let Some(current) = sink.as_mut() {
+        if current.write_stereo_f32(samples).is_ok() {
+            return Ok(());
+        }
+        *sink = None;
+    }
+    let mut reopened = open()?;
+    reopened.write_stereo_f32(samples)?;
+    *output_rate = reopened.sample_rate().max(8_000);
+    *sink = Some(reopened);
+    Ok(())
+}
+
 fn run_loop(rx: Receiver<Command>) {
     emit_event(&OutEvent::Ready);
 
@@ -1379,7 +1401,9 @@ fn run_loop(rx: Receiver<Command>) {
             }
             cf.elapsed_frames += mix_frames as u64;
 
-            if let Err(msg) = sink.as_mut().unwrap().write_stereo_f32(&mixed) {
+            if let Err(msg) =
+                write_or_reopen(&mut sink, &mut output_rate, &mixed, open_default_sink)
+            {
                 emit_event(&OutEvent::Error {
                     track_id: cf.incoming.track_id.clone(),
                     code: "audio_device_error".to_string(),
@@ -1429,7 +1453,9 @@ fn run_loop(rx: Receiver<Command>) {
                 }
             }
 
-            if let Err(msg) = sink.as_mut().unwrap().write_stereo_f32(&scratch_a) {
+            if let Err(msg) =
+                write_or_reopen(&mut sink, &mut output_rate, &scratch_a, open_default_sink)
+            {
                 let tid = deck.track_id.clone();
                 active = None;
                 emit_event(&OutEvent::Error {
@@ -1601,6 +1627,46 @@ mod tests {
         let read_44 = deck.read_frames(882, &mut buf).expect("decode frames 44.1k");
         assert_eq!(read_44, 882);
         assert!((610..=630).contains(&deck.position_ms()));
+    }
+
+    struct FakeSink {
+        alive: bool,
+    }
+
+    impl AudioSink for FakeSink {
+        fn sample_rate(&self) -> u32 {
+            44_100
+        }
+
+        fn write_stereo_f32(&mut self, _samples: &[f32]) -> Result<(), String> {
+            self.alive.then_some(()).ok_or_else(|| "Connection terminated".to_string())
+        }
+    }
+
+    #[test]
+    fn a_dead_sink_is_reopened_and_never_kept() {
+        let mut rate = 48_000;
+        let mut sink: Option<Box<dyn AudioSink>> = Some(Box::new(FakeSink { alive: false }));
+
+        // Sin servidor de sonido: falla, pero suelta la conexión muerta.
+        let down = write_or_reopen(&mut sink, &mut rate, &[0.0; 4], || {
+            Err("Connection refused".to_string())
+        });
+        assert_eq!(down, Err("Connection refused".to_string()));
+        assert!(sink.is_none());
+
+        // El servidor vuelve: se abre de nuevo y se conserva.
+        let up = write_or_reopen(&mut sink, &mut rate, &[0.0; 4], || {
+            Ok(Box::new(FakeSink { alive: true }))
+        });
+        assert_eq!(up, Ok(()));
+        assert_eq!(rate, 44_100);
+        assert!(sink.is_some());
+
+        let healthy = write_or_reopen(&mut sink, &mut rate, &[0.0; 4], || {
+            panic!("no debe reabrir una salida que funciona")
+        });
+        assert_eq!(healthy, Ok(()));
     }
 
     #[test]

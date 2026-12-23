@@ -66,7 +66,8 @@ cat > "$appdir/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/lib:${LD_LIBRARY_PATH:-}"
+# Sin dos puntos al final: una entrada vacía es la carpeta actual.
+export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$HERE:${PATH:-}"
 exec "$HERE/neofy" "$@"
 EOF

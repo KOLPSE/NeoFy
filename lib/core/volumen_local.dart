@@ -54,7 +54,13 @@ class VolumenLocal {
   }
 
   static Future<String> _pactlReal(List<String> args) async {
-    final r = await Process.run('pactl', args);
+    // pactl traduce sus cabeceras («Entrada del destino #12»): sin fijar el
+    // idioma no se encuentra el audio de librespot y el volumen no responde.
+    final r = await Process.run(
+      'pactl',
+      args,
+      environment: const {'LC_ALL': 'C'},
+    );
     if (r.exitCode != 0) return '';
     return r.stdout as String? ?? '';
   }

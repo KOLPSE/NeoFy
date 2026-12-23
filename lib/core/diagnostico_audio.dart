@@ -14,6 +14,7 @@ class DatosDiagnosticoAudio {
     required this.estadoLibrespot,
     required this.log,
     this.mmcss,
+    this.servidorDeSonido,
     this.errorReproductor,
   });
 
@@ -27,6 +28,9 @@ class DatosDiagnosticoAudio {
   /// Estado del servicio «Programador de clases multimedia» de Windows
   /// (`RUNNING`, `STOPPED`, `DESACTIVADO`…); `null` fuera de Windows.
   final String? mmcss;
+
+  /// Si contesta PulseAudio o PipeWire; `null` fuera de Linux o si no se sabe.
+  final bool? servidorDeSonido;
   final String? errorReproductor;
 }
 
@@ -52,7 +56,15 @@ List<String> recomendacionesAudio(DatosDiagnosticoAudio d) {
   if (d.log.any(LibrespotManager.esClaveAudioRechazada)) {
     consejos.add(
       'Spotify rechazó la clave de descifrado directo de una pista. '
-      'Si no suena, vuelve a intentarlo o reinicia el audio en Ajustes.',
+      'Si pasa con todas, Spotify no las entrega a esta cuenta y reiniciar no '
+      'lo arregla: NeoFy cambia al motor alternativo tras varios rechazos '
+      'seguidos.',
+    );
+  }
+  if (d.servidorDeSonido == false) {
+    consejos.add(
+      'El servidor de sonido no responde: inicia PipeWire (con '
+      'pipewire-pulse) o PulseAudio y vuelve a reproducir.',
     );
   }
   if (texto.contains('underrun') || texto.contains('audclnt_e')) {
@@ -79,6 +91,11 @@ String textoDiagnosticoAudio(DatosDiagnosticoAudio d) {
     ..writeln('Modo rendimiento: ${d.modoRendimiento ? 'sí' : 'no'}')
     ..writeln('Motor de audio: ${d.estadoLibrespot.name}');
   if (d.mmcss != null) b.writeln('MMCSS: ${d.mmcss}');
+  if (d.servidorDeSonido != null) {
+    b.writeln(
+      'Servidor de sonido: ${d.servidorDeSonido! ? 'responde' : 'no responde'}',
+    );
+  }
   if (d.errorReproductor != null) {
     b.writeln('Último error: ${_sinSecretos(d.errorReproductor!)}');
   }

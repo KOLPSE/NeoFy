@@ -109,6 +109,17 @@ class LibrespotManager extends ChangeNotifier {
   void Function(String linea)? onFalloDeAudio;
   void Function(String linea)? onCuentaSinPremium;
 
+  /// Varias pistas seguidas sin clave y ninguna cargada entre medias: Spotify
+  /// no se las da a esta cuenta y reintentar no sirve.
+  void Function()? onClavesRechazadas;
+
+  /// librespot ha vuelto a abrir la salida tras caerse el servidor de sonido.
+  void Function()? onSalidaReabierta;
+
+  static const kRechazosDeClaveSeguidos = 3;
+  int _pistasSinClave = 0;
+  bool _claveRechazada = false;
+
   static bool esErrorSinPremium(String linea) {
     final lower = linea.toLowerCase();
     return lower.contains('premiumaccountrequired') ||
@@ -335,9 +346,33 @@ class LibrespotManager extends ChangeNotifier {
 
     // Una clave puede ser de la pista que se está precargando. Conservar
     // el diagnóstico sin detener el audio actual ni cambiar de cuenta.
-    if (esClaveAudioRechazada(line)) return;
+    if (esClaveAudioRechazada(line)) {
+      _claveRechazada = true;
+      return;
+    }
+    _contarPistasSinClave(line);
+    if (line.contains('Reconnected to the sound server')) {
+      onSalidaReabierta?.call();
+    }
     if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
+  }
+
+  @visibleForTesting
+  void procesarLineaDeLog(String linea) => _onLogLine(linea);
+
+  void _contarPistasSinClave(String linea) {
+    if (linea.contains(' ms) loaded')) {
+      _pistasSinClave = 0;
+      _claveRechazada = false;
+      return;
+    }
+    // Solo sale con la pista en curso; la que se precarga no lo escribe.
+    if (!_claveRechazada || !linea.contains('unable to load track')) return;
+    _claveRechazada = false;
+    if (++_pistasSinClave < kRechazosDeClaveSeguidos) return;
+    _pistasSinClave = 0;
+    onClavesRechazadas?.call();
   }
 
   Future<void> _onExit(Process proc, int code) async {

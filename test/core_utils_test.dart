@@ -9,6 +9,7 @@ import 'package:neofy/core/idiomas_spotify.dart';
 import 'package:neofy/core/librespot.dart';
 import 'package:neofy/core/metadata_sidecar.dart';
 import 'package:neofy/core/models.dart';
+import 'package:neofy/core/servidor_sonido.dart';
 import 'package:neofy/core/updater.dart';
 import 'package:neofy/core/volumen_local.dart';
 import 'package:neofy/ui/artist_screen.dart';
@@ -40,6 +41,51 @@ Sink Input #21
       );
       expect(entradasDeLibrespot(''), isEmpty);
     });
+  });
+
+  group('servidor de sonido de Linux', () {
+    test('usa el mismo socket que libpulse', () {
+      expect(
+        rutaDelServidorDeSonido({'XDG_RUNTIME_DIR': '/run/user/1000'}),
+        '/run/user/1000/pulse/native',
+      );
+      expect(
+        rutaDelServidorDeSonido({
+          'PULSE_RUNTIME_PATH': '/tmp/pulse',
+          'XDG_RUNTIME_DIR': '/run/user/1000',
+        }),
+        '/tmp/pulse/native',
+      );
+      expect(
+        rutaDelServidorDeSonido({'PULSE_SERVER': 'unix:/tmp/otro'}),
+        '/tmp/otro',
+      );
+    });
+
+    test('un servidor remoto o sin carpeta de ejecución no se puede saber', () {
+      expect(
+        rutaDelServidorDeSonido({
+          'PULSE_SERVER': 'tcp:192.168.1.5',
+          'XDG_RUNTIME_DIR': '/run/user/1000',
+        }),
+        isNull,
+      );
+      expect(rutaDelServidorDeSonido({}), isNull);
+    });
+
+    test('nota si el servidor se cae y si vuelve', () async {
+      final dir = await Directory.systemTemp.createTemp('neofy_pulse_');
+      addTearDown(() => dir.delete(recursive: true));
+      final entorno = {'PULSE_SERVER': 'unix:${dir.path}/native'};
+      expect(await servidorDeSonidoResponde(entorno: entorno), isFalse);
+      final servidor = await ServerSocket.bind(
+        InternetAddress('${dir.path}/native', type: InternetAddressType.unix),
+        0,
+      );
+      expect(await servidorDeSonidoResponde(entorno: entorno), isTrue);
+      await servidor.close();
+      expect(await servidorDeSonidoResponde(entorno: entorno), isFalse);
+    }, skip: Platform.isLinux ? false : 'solo en Linux');
   });
 
   group('idiomas de Spotify', () {

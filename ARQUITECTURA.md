@@ -834,6 +834,17 @@ en tres de los cuatro casos **la solución de Linux es mejor que la de Windows**
   librespot con el backend de **PulseAudio** y PipeWire mueve el flujo solo al cambiar de
   dispositivo. Se conservan las otras dos vías por si acaso: el log (`esFalloDeAudio()`
   reconoce también `pulseaudio` y `alsa`) y el botón de Ajustes.
+- **El servidor de sonido se puede morir, y en distros sin systemd (Void) nadie lo levanta.**
+  Una conexión de libpulse que falla no vuelve a funcionar nunca: hay que soltarla y abrir
+  otra. El parche de librespot espera 10 s a que vuelva y, si no, pausa sin cerrarse (antes
+  `stop()` fallaba al vaciar y el reproductor hacía `exit(1)`). Entonces la app avisa, vigila el
+  socket (`core/servidor_sonido.dart`) durante un minuto y sigue sola. El motor alternativo
+  suelta la salida y `LocalFallbackBackend` reintenta la misma pista: `audio_device_error` es
+  un fallo del equipo, no de la canción, y no debe saltar a la siguiente.
+- **`error audio key 0 1` no es un fallo de audio.** Spotify niega las claves a algunas cuentas
+  (librespot #1649) y no hay reintento que valga; `0 2` es pasajero y se repite hasta tres
+  veces. Un rechazo suelto no cambia nada, pero tres pistas seguidas sin que cargue ninguna
+  pasan al motor alternativo.
 - **Matar sidecars huérfanos va por fichero de PID** (`core/procesos.dart`), no por nombre.
   ⚠️ La traducción obvia de `taskkill /F /IM` sería `pkill librespot`, y **sería un error
   grave**: mataría el `spotifyd` del usuario o cualquier otro librespot del sistema. Se anota

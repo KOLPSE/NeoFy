@@ -1,5 +1,5 @@
 diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
-index 3f9a06f..ae5206e 100644
+index 3f9a06f..b9c44fd 100644
 --- a/connect/src/spirc.rs
 +++ b/connect/src/spirc.rs
 @@ -18,7 +18,9 @@ use crate::{
@@ -24,7 +24,7 @@ index 3f9a06f..ae5206e 100644
  
  #[derive(Debug, Error)]
  enum SpircError {
-@@ -100,6 +105,10 @@ struct SpircTask {
+@@ -100,6 +105,14 @@ struct SpircTask {
      /// is set when transferring, and used after resolving the contexts to finish the transfer
      pub transfer_state: Option<TransferState>,
  
@@ -32,10 +32,14 @@ index 3f9a06f..ae5206e 100644
 +    /// transfer can continue the list instead of ending after the current track
 +    foreign_tracks: Vec<ContextTrack>,
 +
++    /// NeoFy: current track that could not be loaded before its context was resolved, it is
++    /// skipped as soon as the context tells which track is next
++    skip_when_resolved: Option<String>,
++
      /// when set to true, it will update the volume after [VOLUME_UPDATE_DELAY],
      /// when no other future resolves, otherwise resets the delay
      update_volume: bool,
-@@ -136,9 +145,56 @@ enum SpircCommand {
+@@ -136,9 +149,56 @@ enum SpircCommand {
  
  const CONTEXT_FETCH_THRESHOLD: usize = 2;
  
@@ -92,15 +96,16 @@ index 3f9a06f..ae5206e 100644
  const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
  
  /// The spotify connect handle
-@@ -251,6 +307,7 @@ impl Spirc {
+@@ -251,6 +311,8 @@ impl Spirc {
              session,
  
              transfer_state: None,
 +            foreign_tracks: Vec::new(),
++            skip_when_resolved: None,
              update_volume: false,
              update_state: false,
  
-@@ -433,9 +490,16 @@ impl SpircTask {
+@@ -433,9 +495,16 @@ impl SpircTask {
              };
          }
  
@@ -120,7 +125,7 @@ index 3f9a06f..ae5206e 100644
          }
  
          while !self.session.is_invalid() && !self.shutdown {
-@@ -560,6 +624,9 @@ impl SpircTask {
+@@ -560,6 +629,9 @@ impl SpircTask {
                          }
                      }
                  },
@@ -130,7 +135,57 @@ index 3f9a06f..ae5206e 100644
                  else => break
              }
          }
-@@ -840,6 +907,7 @@ impl SpircTask {
+@@ -585,6 +657,10 @@ impl SpircTask {
+                 self.context_resolver.mark_next_unavailable();
+                 self.context_resolver.remove_used_and_invalid();
+                 error!("{why}");
++                if !self.context_resolver.has_next() && self.skip_when_resolved.take().is_some() {
++                    self.handle_stop();
++                    return true;
++                }
+                 return false;
+             }
+             Ok(ctx) => ctx,
+@@ -617,6 +693,18 @@ impl SpircTask {
+         };
+ 
+         self.context_resolver.remove_used_and_invalid();
++
++        if update_state {
++            if let Some(uri) = self.skip_when_resolved.take() {
++                if self.connect_state.current_track(|t| t.uri == uri) {
++                    if let Err(why) = self.handle_next(None) {
++                        error!("couldn't skip the unavailable track: {why}");
++                        self.handle_stop();
++                    }
++                }
++            }
++        }
++
+         update_state
+     }
+ 
+@@ -805,8 +893,17 @@ impl SpircTask {
+                 return Ok(());
+             }
+             PlayerEvent::Unavailable { track_id, .. } => {
+-                self.handle_unavailable(&track_id)?;
+-                if self.connect_state.current_track(|t| &t.uri) == &track_id.to_uri()? {
++                let uri = track_id.to_uri()?;
++                let is_current = self.connect_state.current_track(|t| t.uri == uri);
++                if let Err(why) = self.handle_unavailable(&track_id) {
++                    if !is_current || !self.context_resolver.has_next() {
++                        return Err(why);
++                    }
++                    debug!("skipping <{uri}> once its context is resolved");
++                    self.skip_when_resolved = Some(uri);
++                    return Ok(());
++                }
++                if is_current {
+                     self.handle_next(None)?
+                 }
+             }
+@@ -840,6 +937,7 @@ impl SpircTask {
          );
  
          self.connect_established = true;
@@ -138,7 +193,7 @@ index 3f9a06f..ae5206e 100644
  
          let same_session = cluster.player_state.session_id == self.session.session_id()
              || cluster.player_state.session_id.is_empty();
-@@ -915,6 +983,15 @@ impl SpircTask {
+@@ -915,6 +1013,15 @@ impl SpircTask {
          }
      }
  
@@ -154,7 +209,7 @@ index 3f9a06f..ae5206e 100644
      async fn handle_cluster_update(
          &mut self,
          mut cluster_update: ClusterUpdate,
-@@ -928,6 +1005,7 @@ impl SpircTask {
+@@ -928,6 +1035,7 @@ impl SpircTask {
          );
  
          if let Some(cluster) = cluster_update.cluster.take() {
@@ -162,7 +217,7 @@ index 3f9a06f..ae5206e 100644
              let became_inactive = self.connect_state.is_active()
                  && cluster.active_device_id != self.session.device_id();
              if became_inactive {
-@@ -1094,7 +1172,8 @@ impl SpircTask {
+@@ -1094,7 +1202,8 @@ impl SpircTask {
          let mut ctx_uri = match transfer.current_session.context.uri {
              None => Err(SpircError::NoUri("transfer context"))?,
              // can apparently happen when a state is transferred and was started with "uris" via the api
@@ -172,7 +227,7 @@ index 3f9a06f..ae5206e 100644
              Some(ref uri) => Some(uri.clone()),
          };
  
-@@ -1131,7 +1210,7 @@ impl SpircTask {
+@@ -1131,7 +1240,7 @@ impl SpircTask {
                  ));
              }
              None => {
@@ -181,7 +236,7 @@ index 3f9a06f..ae5206e 100644
                      .current_session
                      .context
                      .pages
-@@ -1139,9 +1218,12 @@ impl SpircTask {
+@@ -1139,9 +1248,12 @@ impl SpircTask {
                      .cloned()
                      .flat_map(|p| p.tracks)
                      .collect::<Vec<_>>();
@@ -194,7 +249,7 @@ index 3f9a06f..ae5206e 100644
                  } else {
                      warn!(
                          "tried to transfer with an invalid state, using fallback as ctx_uri ({fallback})"
-@@ -1420,7 +1502,6 @@ impl SpircTask {
+@@ -1420,7 +1532,6 @@ impl SpircTask {
      }
  
      fn load_context_from_tracks(&mut self, tracks: impl Into<ContextPage>) -> Result<(), Error> {
@@ -202,7 +257,7 @@ index 3f9a06f..ae5206e 100644
          let ctx = Context {
              // by providing values for uri/url the player in the official client's isn't frozen
              uri: Some(WEB_API_URI.into()),
-@@ -1561,8 +1642,14 @@ impl SpircTask {
+@@ -1561,8 +1672,14 @@ impl SpircTask {
              _ => (),
          }
  
@@ -217,7 +272,15 @@ index 3f9a06f..ae5206e 100644
          }
      }
  
-@@ -1788,6 +1875,19 @@ impl SpircTask {
+@@ -1771,6 +1888,7 @@ impl SpircTask {
+             return Ok(());
+         }
+ 
++        self.skip_when_resolved = None;
+         let current_uri = self.connect_state.current_track(|t| &t.uri);
+         let id = SpotifyUri::from_uri(current_uri)?;
+         self.player.load(id, start_playing, position_ms);
+@@ -1788,6 +1906,19 @@ impl SpircTask {
      }
  
      async fn notify(&mut self) -> Result<(), Error> {
@@ -237,7 +300,7 @@ index 3f9a06f..ae5206e 100644
          self.connect_state.set_status(&self.play_status);
  
          if self.connect_state.is_playing() {
-@@ -1828,3 +1928,58 @@ impl Drop for SpircTask {
+@@ -1828,3 +1959,58 @@ impl Drop for SpircTask {
          debug!("drop Spirc[{}]", self.spirc_id);
      }
  }
@@ -296,6 +359,92 @@ index 3f9a06f..ae5206e 100644
 +        assert!(tracks_of(&player("spotify:playlist:x")).is_empty());
 +    }
 +}
+diff --git a/core/src/audio_key.rs b/core/src/audio_key.rs
+index 42cad43..dcb1e1b 100644
+--- a/core/src/audio_key.rs
++++ b/core/src/audio_key.rs
+@@ -12,8 +12,8 @@ pub struct AudioKey(pub [u8; 16]);
+ 
+ #[derive(Debug, Error)]
+ pub enum AudioKeyError {
+-    #[error("audio key error")]
+-    AesKey,
++    #[error("audio key error {0:#06x}")]
++    AesKey(u16),
+     #[error("other end of channel disconnected")]
+     Channel,
+     #[error("unexpected packet type {0}")]
+@@ -27,7 +27,7 @@ pub enum AudioKeyError {
+ impl From<AudioKeyError> for Error {
+     fn from(err: AudioKeyError) -> Self {
+         match err {
+-            AudioKeyError::AesKey => Error::unavailable(err),
++            AudioKeyError::AesKey(_) => Error::unavailable(err),
+             AudioKeyError::Channel => Error::aborted(err),
+             AudioKeyError::Sequence(_) => Error::aborted(err),
+             AudioKeyError::Packet(_) => Error::unimplemented(err),
+@@ -36,10 +36,16 @@ impl From<AudioKeyError> for Error {
+     }
+ }
+ 
++// NeoFy: Spotify denies some requests with this code and grants the same request moments
++// later. Any other code is permanent, see librespot issue 1649.
++const AUDIO_KEY_ERROR_TRANSIENT: u16 = 0x0002;
++const AUDIO_KEY_ATTEMPTS: u32 = 3;
++const AUDIO_KEY_RETRY_DELAY: Duration = Duration::from_secs(1);
++
+ component! {
+     AudioKeyManager : AudioKeyManagerInner {
+         sequence: SeqGenerator<u32> = SeqGenerator::new(0),
+-        pending: HashMap<u32, oneshot::Sender<Result<AudioKey, Error>>> = HashMap::new(),
++        pending: HashMap<u32, oneshot::Sender<Result<AudioKey, AudioKeyError>>> = HashMap::new(),
+     }
+ }
+ 
+@@ -66,7 +72,7 @@ impl AudioKeyManager {
+                     data.as_ref()[1]
+                 );
+                 sender
+-                    .send(Err(AudioKeyError::AesKey.into()))
++                    .send(Err(AudioKeyError::AesKey(BigEndian::read_u16(data.as_ref()))))
+                     .map_err(|_| AudioKeyError::Channel)?
+             }
+             _ => {
+@@ -79,6 +85,25 @@ impl AudioKeyManager {
+     }
+ 
+     pub async fn request(&self, track: SpotifyId, file: FileId) -> Result<AudioKey, Error> {
++        let mut attempt = 1;
++        loop {
++            match self.request_once(track, file).await? {
++                Err(AudioKeyError::AesKey(AUDIO_KEY_ERROR_TRANSIENT))
++                    if attempt < AUDIO_KEY_ATTEMPTS =>
++                {
++                    attempt += 1;
++                    tokio::time::sleep(AUDIO_KEY_RETRY_DELAY).await;
++                }
++                key => return key.map_err(Error::from),
++            }
++        }
++    }
++
++    async fn request_once(
++        &self,
++        track: SpotifyId,
++        file: FileId,
++    ) -> Result<Result<AudioKey, AudioKeyError>, Error> {
+         let (tx, rx) = oneshot::channel();
+ 
+         let seq = self.lock(move |inner| {
+@@ -94,7 +119,7 @@ impl AudioKeyManager {
+                 error!("Audio key response timeout");
+                 Err(AudioKeyError::Timeout.into())
+             }
+-            Ok(k) => k?,
++            Ok(k) => Ok(k?),
+         }
+     }
+ 
 diff --git a/core/src/http_client.rs b/core/src/http_client.rs
 index bbd6383..e74c7aa 100644
 --- a/core/src/http_client.rs
@@ -335,6 +484,174 @@ index bbd6383..e74c7aa 100644
      }
  
      pub fn request_stream(&self, req: Request<Bytes>) -> Result<IntoStream<ResponseFuture>, Error> {
+diff --git a/playback/src/audio_backend/pulseaudio.rs b/playback/src/audio_backend/pulseaudio.rs
+index 0cc0850..e99557a 100644
+--- a/playback/src/audio_backend/pulseaudio.rs
++++ b/playback/src/audio_backend/pulseaudio.rs
+@@ -5,9 +5,16 @@ use crate::decoder::AudioPacket;
+ use crate::{NUM_CHANNELS, SAMPLE_RATE};
+ use libpulse_binding::{self as pulse, error::PAErr, stream::Direction};
+ use libpulse_simple_binding::Simple;
+-use std::env;
++use std::{
++    env, thread,
++    time::{Duration, Instant},
++};
+ use thiserror::Error;
+ 
++// NeoFy: how long to wait for a sound server that went away while playing.
++const RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
++const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
++
+ #[derive(Debug, Error)]
+ enum PulseError {
+     #[error(
+@@ -81,55 +88,20 @@ impl Open for PulseAudioSink {
+ impl Sink for PulseAudioSink {
+     fn start(&mut self) -> SinkResult<()> {
+         if self.sink.is_none() {
+-            // PulseAudio calls S24 and S24_3 different from the rest of the world
+-            let pulse_format = match self.format {
+-                AudioFormat::F32 => pulse::sample::Format::FLOAT32NE,
+-                AudioFormat::S32 => pulse::sample::Format::S32NE,
+-                AudioFormat::S24 => pulse::sample::Format::S24_32NE,
+-                AudioFormat::S24_3 => pulse::sample::Format::S24NE,
+-                AudioFormat::S16 => pulse::sample::Format::S16NE,
+-                _ => unreachable!(),
+-            };
+-
+-            let sample_spec = pulse::sample::Spec {
+-                format: pulse_format,
+-                channels: NUM_CHANNELS,
+-                rate: SAMPLE_RATE,
+-            };
+-
+-            if !sample_spec.is_valid() {
+-                let pulse_error = PulseError::InvalidSampleSpec {
+-                    pulse_format,
+-                    format: self.format,
+-                    channels: NUM_CHANNELS,
+-                    rate: SAMPLE_RATE,
+-                };
+-
+-                return Err(SinkError::from(pulse_error));
+-            }
+-
+-            let sink = Simple::new(
+-                None,                   // Use the default server.
+-                &self.app_name,         // Our application's name.
+-                Direction::Playback,    // Direction.
+-                self.device.as_deref(), // Our device (sink) name.
+-                &self.stream_desc,      // Description of our stream.
+-                &sample_spec,           // Our sample format.
+-                None,                   // Use default channel map.
+-                None,                   // Use default buffering attributes.
+-            )
+-            .map_err(PulseError::ConnectionRefused)?;
+-
+-            self.sink = Some(sink);
++            self.sink = Some(self.connect()?);
+         }
+ 
+         Ok(())
+     }
+ 
+     fn stop(&mut self) -> SinkResult<()> {
+-        let sink = self.sink.take().ok_or(PulseError::NotConnected)?;
+-
+-        sink.drain().map_err(PulseError::DrainFailure)?;
++        // NeoFy: the player exits when a sink can't be stopped. Without a sound server
++        // there is nothing left to drain, and the next start opens a new connection.
++        if let Some(sink) = self.sink.take() {
++            if let Err(e) = sink.drain() {
++                warn!("{}", PulseError::DrainFailure(e));
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -139,9 +111,17 @@ impl Sink for PulseAudioSink {
+ impl SinkAsBytes for PulseAudioSink {
+     #[inline]
+     fn write_bytes(&mut self, data: &[u8]) -> SinkResult<()> {
+-        let sink = self.sink.as_mut().ok_or(PulseError::NotConnected)?;
+-
+-        sink.write(data).map_err(PulseError::OnWrite)?;
++        let sink = self.sink.as_ref().ok_or(PulseError::NotConnected)?;
++
++        if let Err(e) = sink.write(data) {
++            // NeoFy: a connection that failed once never works again.
++            self.sink = None;
++            warn!("<PulseAudioSink> {e}, waiting for the sound server");
++            let sink = self.reconnect().ok_or(PulseError::OnWrite(e))?;
++            info!("<PulseAudioSink> Reconnected to the sound server");
++            sink.write(data).map_err(PulseError::OnWrite)?;
++            self.sink = Some(sink);
++        }
+ 
+         Ok(())
+     }
+@@ -149,4 +129,60 @@ impl SinkAsBytes for PulseAudioSink {
+ 
+ impl PulseAudioSink {
+     pub const NAME: &'static str = "pulseaudio";
++
++    fn connect(&self) -> SinkResult<Simple> {
++        // PulseAudio calls S24 and S24_3 different from the rest of the world
++        let pulse_format = match self.format {
++            AudioFormat::F32 => pulse::sample::Format::FLOAT32NE,
++            AudioFormat::S32 => pulse::sample::Format::S32NE,
++            AudioFormat::S24 => pulse::sample::Format::S24_32NE,
++            AudioFormat::S24_3 => pulse::sample::Format::S24NE,
++            AudioFormat::S16 => pulse::sample::Format::S16NE,
++            _ => unreachable!(),
++        };
++
++        let sample_spec = pulse::sample::Spec {
++            format: pulse_format,
++            channels: NUM_CHANNELS,
++            rate: SAMPLE_RATE,
++        };
++
++        if !sample_spec.is_valid() {
++            let pulse_error = PulseError::InvalidSampleSpec {
++                pulse_format,
++                format: self.format,
++                channels: NUM_CHANNELS,
++                rate: SAMPLE_RATE,
++            };
++
++            return Err(SinkError::from(pulse_error));
++        }
++
++        let sink = Simple::new(
++            None,                   // Use the default server.
++            &self.app_name,         // Our application's name.
++            Direction::Playback,    // Direction.
++            self.device.as_deref(), // Our device (sink) name.
++            &self.stream_desc,      // Description of our stream.
++            &sample_spec,           // Our sample format.
++            None,                   // Use default channel map.
++            None,                   // Use default buffering attributes.
++        )
++        .map_err(PulseError::ConnectionRefused)?;
++
++        Ok(sink)
++    }
++
++    fn reconnect(&self) -> Option<Simple> {
++        let start = Instant::now();
++        loop {
++            if let Ok(sink) = self.connect() {
++                return Some(sink);
++            }
++            if start.elapsed() >= RECONNECT_TIMEOUT {
++                return None;
++            }
++            thread::sleep(RECONNECT_INTERVAL);
++        }
++    }
+ }
 diff --git a/playback/src/config.rs b/playback/src/config.rs
 index 95d4871..46e34f7 100644
 --- a/playback/src/config.rs

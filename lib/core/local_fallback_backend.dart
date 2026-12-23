@@ -37,6 +37,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   final AudioStreamResolver _streamResolver;
   final AudioSidecarClient _sidecar;
   final FallbackStateSink _onEstado;
+  /// Aviso para la barra de reproducción; vacío lo quita.
   final void Function(String message) _onError;
   final void Function(Track track)? onTrackStarted;
 
@@ -79,6 +80,14 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   int _reintentosCuracion = 0;
   int _fallosResolucionConsecutivos = 0;
+
+  /// Esperas entre intentos de recuperar la salida de audio: un minuto en
+  /// total, suficiente para que vuelva el servidor de sonido.
+  static const kEsperasSalida = [1, 2, 3, 5, 5, 10, 10, 10, 15];
+  int _intentosSalida = 0;
+  int? _posicionAlPerderSalida;
+  Timer? _reintentoSalida;
+
   // La preparación pertenece a una única pista de la cola y generación.
   String? _preparandoId;
   ({MatchEntry match, ResolvedAudioStream stream})? _preparada;
@@ -302,7 +311,9 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
 
-    if (_currentTrack != null && _sidecar.isRunning) {
+    if (_currentTrack != null &&
+        _sidecar.isRunning &&
+        _posicionAlPerderSalida == null) {
       await _sidecar.resume();
       _isPlaying = true;
       _emitirEstado();
@@ -319,6 +330,7 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   @override
   Future<void> pause() async {
+    _reintentoSalida?.cancel();
     if (!_isPlaying) return;
     await _sidecar.pause();
     _isPlaying = false;
@@ -488,6 +500,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   @override
   Future<void> detener() async {
     _playGeneration++;
+    _reintentoSalida?.cancel();
     _isPlaying = false;
     _activeVideoId = null;
     await _sidecar.stopPlayback();
@@ -497,6 +510,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   @override
   void dispose() {
     _playGeneration++;
+    _reintentoSalida?.cancel();
     unawaited(_sub.cancel());
     unawaited(_sidecar.stop());
   }
@@ -758,6 +772,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     final track = _currentTrack;
     if (track == null) return;
 
+    _reintentoSalida?.cancel();
     _reintentosCuracion = 0;
     _preparandoId = null;
     _preparada = null;
@@ -956,6 +971,14 @@ class LocalFallbackBackend implements PlaybackBackend {
         if (track == null || ev.trackId != track.id) return;
         _isPlaying = ev.status == 'playing';
         _positionMs = ev.positionMs;
+        final perdida = _posicionAlPerderSalida;
+        if (_isPlaying &&
+            perdida != null &&
+            (_positionMs - perdida).abs() > 1000) {
+          _posicionAlPerderSalida = null;
+          _intentosSalida = 0;
+          _onError('');
+        }
         if (_isPlaying && _positionMs > 0 && _activeClientName != null) {
           _streamResolver.reportarReproduccionExitosa(_activeClientName!);
         }
@@ -994,8 +1017,40 @@ class LocalFallbackBackend implements PlaybackBackend {
       case AudioErrorEvent():
         if (track == null) return;
         if (ev.trackId.isNotEmpty && ev.trackId != track.id) return;
+        if (ev.code == 'audio_device_error') {
+          _alPerderSalida();
+          return;
+        }
         unawaited(_manejarErrorDeAudio(ev, track));
     }
+  }
+
+  /// Sin salida de audio no falla la pista, falla el equipo: saltar a la
+  /// siguiente recorría la lista entera en silencio. Se queda en su sitio y
+  /// sigue desde ahí cuando el servidor de sonido vuelve.
+  void _alPerderSalida() {
+    _posicionAlPerderSalida = _positionMs;
+    _isPlaying = false;
+    _reintentoSalida?.cancel();
+    _emitirEstado();
+    if (_intentosSalida >= kEsperasSalida.length) {
+      _intentosSalida = 0;
+      _onError(
+        'No hay salida de audio. Revisa el sonido del sistema y pulsa reproducir.',
+      );
+      return;
+    }
+    _onError('Se perdió la salida de audio. Reintentando…');
+    final gen = _playGeneration;
+    _reintentoSalida = Timer(
+      Duration(seconds: kEsperasSalida[_intentosSalida++]),
+      () {
+        if (gen != _playGeneration || _isPlaying) return;
+        unawaited(
+          _reproducirPistaActual(startMs: _positionMs, gen: ++_playGeneration),
+        );
+      },
+    );
   }
 
   Future<void> _manejarErrorDeAudio(AudioErrorEvent ev, Track track) async {

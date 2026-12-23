@@ -8,6 +8,7 @@ import '../core/app_config.dart';
 import '../core/diagnostico_audio.dart';
 import '../core/librespot.dart';
 import '../core/resource_monitor.dart';
+import '../core/servidor_sonido.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 import '../core/updater.dart';
@@ -406,6 +407,7 @@ class _DiagnosticoDeAudioState extends State<DiagnosticoDeAudio> {
         log: widget.librespot.logTail.reversed.take(60).toList().reversed
             .toList(),
         mmcss: await estadoMmcss(),
+        servidorDeSonido: await servidorDeSonidoResponde(),
         errorReproductor: widget.errorReproductor,
       );
       await Clipboard.setData(

@@ -958,6 +958,47 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(sidecar.ultimoCrossfadeMs, 3000);
       expect(sidecar.comandos.where((c) => c.startsWith('crossfade:')), hasLength(2));
+
+      // Se cae el servidor de sonido: ni salta de pista ni gasta la cola, y
+      // sigue desde donde estaba.
+      AudioStateEvent suena(int ms) => AudioStateEvent(
+        status: 'playing',
+        trackId: 'sp_2',
+        positionMs: ms,
+        durationMs: 205000,
+        crossfadeActive: false,
+      );
+      const sinSalida = AudioErrorEvent(
+        trackId: 'sp_2',
+        code: 'audio_device_error',
+        message: 'PulseAudio fallo: Connection refused',
+      );
+      await backend.addToQueue(t1.uri, pista: t1);
+      sidecar.emit(suena(5000));
+      sidecar.emit(sinSalida);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(player.state.isPlaying, isFalse);
+      expect(player.colaFallback.map((t) => t.id), ['sp_1']);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(sidecar.comandos.last, 'play:sp_2@5000');
+
+      // Reproducir a mano vuelve a abrir la salida; «resume» no haría nada
+      // porque el motor ya soltó la pista.
+      sidecar.emit(suena(8000));
+      sidecar.emit(sinSalida);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await player.togglePlay();
+      expect(sidecar.comandos.last, 'play:sp_2@8000');
+      expect(sidecar.comandos, isNot(contains('resume')));
+
+      // Pausar mientras espera cancela el reintento.
+      sidecar.emit(suena(12000));
+      sidecar.emit(sinSalida);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await player.pause();
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(sidecar.comandos.last, 'play:sp_2@8000');
+      expect(player.state.isPlaying, isFalse);
     });
 
     group('posición y duración que ven las letras', () {

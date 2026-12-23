@@ -373,6 +373,74 @@ void main() {
     );
   });
 
+  test('al quedarse sin salida deja de figurar como sonando', () {
+    final config = AppConfig();
+    final http204 = MockClient((_) async => http.Response('', 204));
+    final tmp = Directory.systemTemp.createTempSync('neofy_salida_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final player = PlayerController(
+      SpotifyApi(
+        SpotifyAuth(config, cliente: http204, directorio: tmp),
+        cliente: http204,
+      ),
+      config,
+    );
+    addTearDown(player.dispose);
+    player.state = player.state.copyWith(isPlaying: true, progressMs: 5000);
+    player.marcarPausadoSinSalida();
+    expect(player.state.isPlaying, isFalse);
+  });
+
+  group('pistas seguidas sin clave de audio', () {
+    const rechazo = '[ERROR librespot_core::audio_key] error audio key 0 1';
+    const salto =
+        '[ERROR librespot_playback::player] Skipping to next track, unable to load track <SpotifyUri("spotify:track:x")>: ()';
+    const cargada = '[INFO  librespot_playback::player] <Tema> (180000 ms) loaded';
+
+    (LibrespotManager, List<int>) crear() {
+      final avisos = <int>[];
+      final motor = LibrespotManager(AppConfig())
+        ..onClavesRechazadas = () => avisos.add(1);
+      return (motor, avisos);
+    }
+
+    test('tres rechazos seguidos avisan una vez', () {
+      final (motor, avisos) = crear();
+      for (var i = 0; i < 2; i++) {
+        motor
+          ..procesarLineaDeLog(rechazo)
+          ..procesarLineaDeLog(salto);
+      }
+      expect(avisos, isEmpty);
+      motor
+        ..procesarLineaDeLog(rechazo)
+        ..procesarLineaDeLog(salto);
+      expect(avisos, hasLength(1));
+    });
+
+    test('una pista que carga entre medias reinicia la cuenta', () {
+      final (motor, avisos) = crear();
+      for (final linea in [
+        rechazo, salto, rechazo, salto, cargada, rechazo, salto, rechazo, salto,
+      ]) {
+        motor.procesarLineaDeLog(linea);
+      }
+      expect(avisos, isEmpty);
+    });
+
+    test('la precarga rechazada y otros fallos no cuentan', () {
+      final (motor, avisos) = crear();
+      for (var i = 0; i < 5; i++) {
+        motor.procesarLineaDeLog(rechazo);
+      }
+      for (var i = 0; i < 5; i++) {
+        motor.procesarLineaDeLog(cargada);
+        motor.procesarLineaDeLog(salto);
+      }
+      expect(avisos, isEmpty);
+    });
+  });
+
   test('playContext arranca tras la primera página e hidrata el resto en segundo plano', () async {
     final tmp = Directory.systemTemp.createTempSync('neofy_fast_ctx_');
     addTearDown(() => tmp.deleteSync(recursive: true));

@@ -30,6 +30,7 @@ import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
 import 'core/resource_monitor.dart';
+import 'core/servidor_sonido.dart';
 import 'core/settings.dart';
 import 'core/smtc.dart';
 import 'core/spotify_api.dart';
@@ -189,7 +190,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {
-      _player.lastError = msg;
+      _player.lastError = msg.isEmpty ? null : msg;
       _player.notificar();
     },
   );
@@ -357,8 +358,23 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         ),
       );
     };
-    _librespot.onFalloDeAudio = (linea) =>
-        unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
+    _librespot.onClavesRechazadas = () {
+      unawaited(
+        _player.activarModoFallback(
+          motivo:
+              'Spotify no entrega el audio a tu cuenta · Reproduciendo con el motor alternativo',
+          autoPlay: true,
+        ),
+      );
+    };
+    _librespot.onSalidaReabierta = _player.reaplicarVolumen;
+    _librespot.onFalloDeAudio = (linea) {
+      if (Platform.isLinux) {
+        unawaited(_esperarServidorDeSonido());
+        return;
+      }
+      unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
+    };
     _ram.start();
     unawaited(_updater.buscar());
     _aplicarTechoDeMemoria(_settings.performanceMode);
@@ -529,6 +545,41 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     }
     _player.start();
     await _waitForDevice(generacion);
+  }
+
+  bool _esperandoSonido = false;
+  DateTime _ultimaVueltaDelSonido = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// En Linux librespot abre la salida cada vez que reproduce, así que
+  /// reiniciarlo no aporta nada si PipeWire o PulseAudio se han caído: se avisa,
+  /// se espera a que vuelvan y se sigue si estaba sonando.
+  Future<void> _esperarServidorDeSonido() async {
+    if (_esperandoSonido || !_sessionStarted || _player.enModoFallback) return;
+    _esperandoSonido = true;
+    // Si acaba de volver y falla otra vez, el servidor contesta pero no
+    // funciona: insistir solo repetiría el error cada pocos segundos.
+    final seguir = _player.state.isPlaying &&
+        DateTime.now().difference(_ultimaVueltaDelSonido) >
+            _pausaEntreReinicios;
+    _player.marcarPausadoSinSalida();
+    try {
+      for (var i = 0; i < 30; i++) {
+        _player.lastError =
+            'El servidor de sonido no responde. Inicia PipeWire o PulseAudio.';
+        _player.notificar();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted || _player.enModoFallback) return;
+        if (await servidorDeSonidoResponde() == false) continue;
+        if (!mounted) return;
+        _ultimaVueltaDelSonido = DateTime.now();
+        _player.lastError = null;
+        _player.notificar();
+        if (seguir) await _reproducirSiEstaParado();
+        return;
+      }
+    } finally {
+      _esperandoSonido = false;
+    }
   }
 
   Future<void> _reiniciarAudio({bool porElUsuario = false, String motivo = '?'}) async {

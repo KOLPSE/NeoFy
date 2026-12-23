@@ -1366,6 +1366,25 @@ class PlayerController extends ChangeNotifier {
     }));
   }
 
+  /// librespot se ha pausado solo por falta de salida. El sondeo puede tardar
+  /// hasta 30 s en verlo y, mientras, reproducir no haría nada.
+  void marcarPausadoSinSalida() {
+    if (_disposed || !isPremium || !state.isPlaying) return;
+    final posicion = posicionActualMs;
+    state = state.copyWith(isPlaying: false);
+    _liberarConfirmacionReloj();
+    _fijarPosicion(posicion);
+    _actualizarTickTimer();
+    notifyListeners();
+  }
+
+  /// La salida se ha abierto de nuevo y el sistema puede haberla puesto al
+  /// 100 %: se le devuelve el volumen que muestra NeoFy.
+  void reaplicarVolumen() {
+    if (_disposed || !isPremium) return;
+    _aplicarVolumenAlAudio(muteado ? 0 : volumeShown);
+  }
+
   /// Solo el audio, sin hablar con Spotify. El arrastre del slider lo usa
   /// para no disparar un PUT por cada pixel (eso acaba en 429).
   void previsualizarVolumen(int percent) {
