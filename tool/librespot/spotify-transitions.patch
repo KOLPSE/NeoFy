@@ -485,10 +485,10 @@ index bbd6383..e74c7aa 100644
  
      pub fn request_stream(&self, req: Request<Bytes>) -> Result<IntoStream<ResponseFuture>, Error> {
 diff --git a/playback/src/audio_backend/pulseaudio.rs b/playback/src/audio_backend/pulseaudio.rs
-index 0cc0850..e99557a 100644
+index 0cc0850..bf86944 100644
 --- a/playback/src/audio_backend/pulseaudio.rs
 +++ b/playback/src/audio_backend/pulseaudio.rs
-@@ -5,9 +5,16 @@ use crate::decoder::AudioPacket;
+@@ -5,9 +5,21 @@ use crate::decoder::AudioPacket;
  use crate::{NUM_CHANNELS, SAMPLE_RATE};
  use libpulse_binding::{self as pulse, error::PAErr, stream::Direction};
  use libpulse_simple_binding::Simple;
@@ -502,11 +502,16 @@ index 0cc0850..e99557a 100644
 +// NeoFy: how long to wait for a sound server that went away while playing.
 +const RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 +const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
++// NeoFy: explicit PulseAudio/PipeWire buffer targets so pipewire-pulse does not
++// default to a tiny latency buffer that underruns under normal desktop load.
++const BUFFER_TLENGTH_MS: u64 = 250;
++const BUFFER_PREBUF_MS: u64 = 80;
++const BUFFER_MINREQ_MS: u64 = 40;
 +
  #[derive(Debug, Error)]
  enum PulseError {
      #[error(
-@@ -81,55 +88,20 @@ impl Open for PulseAudioSink {
+@@ -81,55 +93,20 @@ impl Open for PulseAudioSink {
  impl Sink for PulseAudioSink {
      fn start(&mut self) -> SinkResult<()> {
          if self.sink.is_none() {
@@ -570,7 +575,7 @@ index 0cc0850..e99557a 100644
          Ok(())
      }
  
-@@ -139,9 +111,17 @@ impl Sink for PulseAudioSink {
+@@ -139,9 +116,17 @@ impl Sink for PulseAudioSink {
  impl SinkAsBytes for PulseAudioSink {
      #[inline]
      fn write_bytes(&mut self, data: &[u8]) -> SinkResult<()> {
@@ -591,7 +596,7 @@ index 0cc0850..e99557a 100644
  
          Ok(())
      }
-@@ -149,4 +129,60 @@ impl SinkAsBytes for PulseAudioSink {
+@@ -149,4 +134,72 @@ impl SinkAsBytes for PulseAudioSink {
  
  impl PulseAudioSink {
      pub const NAME: &'static str = "pulseaudio";
@@ -624,6 +629,18 @@ index 0cc0850..e99557a 100644
 +            return Err(SinkError::from(pulse_error));
 +        }
 +
++        let frame_bytes = sample_spec.frame_size().max(1) as u64;
++        let bytes_for_ms = |ms: u64| {
++            ((u64::from(SAMPLE_RATE) * ms / 1000).max(1) * frame_bytes).min(u32::MAX as u64) as u32
++        };
++        let buffer_attr = pulse::def::BufferAttr {
++            maxlength: u32::MAX,
++            tlength: bytes_for_ms(BUFFER_TLENGTH_MS),
++            prebuf: bytes_for_ms(BUFFER_PREBUF_MS),
++            minreq: bytes_for_ms(BUFFER_MINREQ_MS),
++            fragsize: u32::MAX,
++        };
++
 +        let sink = Simple::new(
 +            None,                   // Use the default server.
 +            &self.app_name,         // Our application's name.
@@ -632,7 +649,7 @@ index 0cc0850..e99557a 100644
 +            &self.stream_desc,      // Description of our stream.
 +            &sample_spec,           // Our sample format.
 +            None,                   // Use default channel map.
-+            None,                   // Use default buffering attributes.
++            Some(&buffer_attr),     // NeoFy: stable PipeWire/PulseAudio cushion.
 +        )
 +        .map_err(PulseError::ConnectionRefused)?;
 +

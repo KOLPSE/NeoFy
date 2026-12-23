@@ -91,6 +91,10 @@ class AudioStreamResolver {
       <String, Future<ResolvedAudioStream?>>{};
   final Map<String, DateTime> _clientesEnCooldown = <String, DateTime>{};
   final Map<String, int> _fallos403Consecutivos = <String, int>{};
+  final Map<String, DateTime> _clientesInnertubeEnCooldown =
+      <String, DateTime>{};
+  final Map<String, int> _fallosInnertubeConsecutivos = <String, int>{};
+  String? _clientePreferido;
 
   String? _visitorData;
   Future<void>? _visitorFuture;
@@ -103,6 +107,8 @@ class AudioStreamResolver {
   static const int _kMaxCacheEntries = 64;
   static const Duration kCooldownCliente403 = Duration(minutes: 10);
   static const int kFallosParaCooldownSesion = 2;
+  static const Duration kCooldownClienteInnertube = Duration(minutes: 5);
+  static const int kFallosInnertubeParaCooldown = 2;
 
   static const List<_InnertubePlayerClient> _clientes = <_InnertubePlayerClient>[
     _InnertubePlayerClient(
@@ -189,6 +195,9 @@ class AudioStreamResolver {
       _cache.remove(videoId);
     }
     if (clientName.isEmpty) return;
+    if (_clientePreferido == clientName) {
+      _clientePreferido = null;
+    }
     final cuenta = (_fallos403Consecutivos[clientName] ?? 0) + 1;
     _fallos403Consecutivos[clientName] = cuenta;
     if (cuenta >= kFallosParaCooldownSesion) {
@@ -202,6 +211,11 @@ class AudioStreamResolver {
     if (clientName.isEmpty) return;
     _fallos403Consecutivos.remove(clientName);
     _clientesEnCooldown.remove(clientName);
+    _fallosInnertubeConsecutivos.remove(clientName);
+    _clientesInnertubeEnCooldown.remove(clientName);
+    if (_clientes.any((c) => c.name == clientName)) {
+      _clientePreferido = clientName;
+    }
   }
 
   bool estaEnCooldown(String clientName) {
@@ -213,6 +227,49 @@ class AudioStreamResolver {
       return false;
     }
     return true;
+  }
+
+  bool _estaEnCooldownInnertube(String clientName) {
+    final hasta = _clientesInnertubeEnCooldown[clientName];
+    if (hasta == null) return false;
+    if (!_clock().isBefore(hasta)) {
+      _clientesInnertubeEnCooldown.remove(clientName);
+      _fallosInnertubeConsecutivos.remove(clientName);
+      return false;
+    }
+    return true;
+  }
+
+  void _registrarFalloInnertube(String clientName) {
+    if (_clientePreferido == clientName) {
+      _clientePreferido = null;
+    }
+    final cuenta = (_fallosInnertubeConsecutivos[clientName] ?? 0) + 1;
+    _fallosInnertubeConsecutivos[clientName] = cuenta;
+    if (cuenta >= kFallosInnertubeParaCooldown) {
+      _clientesInnertubeEnCooldown[clientName] =
+          _clock().add(kCooldownClienteInnertube);
+    }
+  }
+
+  void _registrarExitoInnertube(String clientName) {
+    _fallosInnertubeConsecutivos.remove(clientName);
+    _clientesInnertubeEnCooldown.remove(clientName);
+    if (!estaEnCooldown(clientName)) {
+      _clientePreferido = clientName;
+    }
+  }
+
+  List<_InnertubePlayerClient> _clientesOrdenados() {
+    final preferido = _clientePreferido;
+    if (preferido == null) return _clientes;
+    final idx = _clientes.indexWhere((c) => c.name == preferido);
+    if (idx <= 0) return _clientes;
+    return <_InnertubePlayerClient>[
+      _clientes[idx],
+      for (var i = 0; i < _clientes.length; i++)
+        if (i != idx) _clientes[i],
+    ];
   }
 
   void precache(String videoId) {
@@ -279,9 +336,10 @@ class AudioStreamResolver {
     var bloqueosBot = 0;
 
     final diferidos = <_InnertubePlayerClient>[];
-    for (final cliente in _clientes) {
+    for (final cliente in _clientesOrdenados()) {
       if (excluirClientes.contains(cliente.name)) continue;
-      if (estaEnCooldown(cliente.name)) {
+      if (estaEnCooldown(cliente.name) ||
+          _estaEnCooldownInnertube(cliente.name)) {
         diferidos.add(cliente);
         continue;
       }
@@ -289,9 +347,11 @@ class AudioStreamResolver {
       final res = await _consultarClienteConEstado(videoId, cliente);
       if (res.stream != null) {
         _ultimoBloqueoBot = false;
+        _registrarExitoInnertube(cliente.name);
         _guardarEnCache(res.stream!);
         return res.stream;
       }
+      _registrarFalloInnertube(cliente.name);
       if (res.bloqueoBot) bloqueosBot++;
     }
 
@@ -315,6 +375,7 @@ class AudioStreamResolver {
       final res = await _consultarClienteConEstado(videoId, cliente);
       if (res.stream != null) {
         _ultimoBloqueoBot = false;
+        _registrarExitoInnertube(cliente.name);
         _guardarEnCache(res.stream!);
         return res.stream;
       }

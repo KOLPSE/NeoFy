@@ -1,7 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::FRAC_PI_2;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,16 +21,43 @@ use symphonia::core::units::Time;
 const DEFAULT_OUTPUT_SAMPLE_RATE: u32 = 48_000;
 const OUTPUT_CHANNELS: usize = 2;
 const CHUNK_SIZE: usize = 128 * 1024;
-const MAX_CACHED_CHUNKS: usize = 12;
+const FETCH_SPAN_CHUNKS: u64 = 2; // 256 KiB por petición secuencial
+const PREFETCH_AHEAD_CHUNKS: u64 = 4; // hasta ~512 KiB (~32 s a 128 kbps) por delante
+const MAX_CACHED_CHUNKS: usize = 16; // techo ~2 MiB en RAM
+const STREAM_READ_SLICE: usize = 8 * 1024; // despierta al decodificador cada 8 KiB
+const MAX_TRANSIENT_RETRIES: u32 = 2;
 const FRAME_BLOCK_FRAMES: usize = 960; // ~20 ms a 48 kHz
+const PULSE_TLENGTH_MS: u32 = 240;
+const PULSE_PREBUF_MS: u32 = 80;
+const PULSE_MINREQ_MS: u32 = 40;
+const PULSE_RING_MS: usize = 320;
+const PULSE_LATENCY_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+
+/// Ordena las direcciones DNS poniendo IPv4 delante de IPv6 y conservando ambas.
+/// En sistemas Linux con IPv6 anunciado pero sin salida exterior evita esperar
+/// el timeout entero de conexión antes de caer a IPv4.
+fn order_socket_addrs(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+    addrs
+}
+
+struct Ipv4FirstResolver;
+
+impl ureq::Resolver for Ipv4FirstResolver {
+    fn resolve(&self, netloc: &str) -> io::Result<Vec<SocketAddr>> {
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        Ok(order_socket_addrs(addrs))
+    }
+}
 
 fn shared_http_agent() -> ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT
         .get_or_init(|| {
             ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(6))
-                .timeout_read(Duration::from_secs(12))
+                .resolver(Ipv4FirstResolver)
+                .timeout_connect(Duration::from_secs(4))
+                .timeout_read(Duration::from_secs(10))
                 .build()
         })
         .clone()
@@ -155,51 +185,62 @@ impl StreamOpenError {
     }
 }
 
-/// Fuente HTTP seekable basada en peticiones `Range` de 256 KiB con cache LRU
-/// acotada en memoria (~4 MiB maximo) para evitar descargas completas en RAM.
-struct HttpRangeSource {
-    agent: ureq::Agent,
-    url: String,
-    user_agent: String,
-    pos: u64,
-    total_len: Option<u64>,
-    seekable: bool,
+struct SharedRangeState {
     chunks: HashMap<u64, Vec<u8>>,
     lru: VecDeque<u64>,
+    /// Bloque descargándose progresivamente para entregar los primeros bytes sin
+    /// esperar a completar todo el rango HTTP.
+    streaming_idx: Option<u64>,
+    streaming_data: Vec<u8>,
+    total_len: Option<u64>,
+    seekable: bool,
+    wanted_idx: u64,
+    initial_result: Option<Result<(), StreamOpenError>>,
+    fatal_error: Option<(u64, StreamOpenError)>,
+    closed: bool,
 }
 
-impl HttpRangeSource {
-    fn open(url: String, user_agent: String) -> Result<Self, StreamOpenError> {
-        let agent = shared_http_agent();
-        let mut source = Self {
-            agent,
-            url,
-            user_agent,
-            pos: 0,
-            total_len: None,
-            seekable: true,
+impl SharedRangeState {
+    fn new() -> Self {
+        Self {
             chunks: HashMap::with_capacity(MAX_CACHED_CHUNKS),
             lru: VecDeque::with_capacity(MAX_CACHED_CHUNKS),
-        };
-        // Precalentar el primer bloque (cabeceras M4A/moov y longitud total).
-        source.fetch_chunk(0)?;
-        Ok(source)
+            streaming_idx: None,
+            streaming_data: Vec::new(),
+            total_len: None,
+            seekable: true,
+            wanted_idx: 0,
+            initial_result: None,
+            fatal_error: None,
+            closed: false,
+        }
     }
 
     fn insert_chunk(&mut self, idx: u64, data: Vec<u8>) {
         if !self.chunks.contains_key(&idx) {
             if self.chunks.len() >= MAX_CACHED_CHUNKS {
-                while let Some(evict) = self.lru.pop_front() {
-                    if evict == 0 {
-                        // Mantener chunk 0 ayuda a probes/seeks rapidos en MP4.
-                        self.lru.push_back(evict);
-                        if self.lru.len() == 1 {
-                            break;
-                        }
+                let win_start = self.wanted_idx;
+                let win_end = self.wanted_idx.saturating_add(PREFETCH_AHEAD_CHUNKS);
+                let mut evicted = false;
+                for pos in 0..self.lru.len() {
+                    let candidate = self.lru[pos];
+                    if candidate == 0 || (candidate >= win_start && candidate <= win_end) {
                         continue;
                     }
-                    self.chunks.remove(&evict);
+                    self.lru.remove(pos);
+                    self.chunks.remove(&candidate);
+                    evicted = true;
                     break;
+                }
+                if !evicted {
+                    for pos in 0..self.lru.len() {
+                        let candidate = self.lru[pos];
+                        if candidate != 0 && candidate != self.wanted_idx {
+                            self.lru.remove(pos);
+                            self.chunks.remove(&candidate);
+                            break;
+                        }
+                    }
                 }
             }
             self.lru.push_back(idx);
@@ -207,26 +248,144 @@ impl HttpRangeSource {
         self.chunks.insert(idx, data);
     }
 
-    fn fetch_chunk(&mut self, idx: u64) -> Result<(), StreamOpenError> {
-        if self.chunks.contains_key(&idx) {
-            return Ok(());
+    fn next_chunk_to_fetch(&self) -> Option<(u64, u64)> {
+        if self.closed || self.total_len == Some(0) {
+            return None;
         }
-        let start = idx * CHUNK_SIZE as u64;
-        if let Some(total) = self.total_len {
-            if start >= total {
-                return Ok(());
+        let max_chunk = self
+            .total_len
+            .map(|len| len.saturating_sub(1) / CHUNK_SIZE as u64);
+        let start = self.wanted_idx;
+        let mut limit = start.saturating_add(PREFETCH_AHEAD_CHUNKS);
+        if let Some(m) = max_chunk {
+            limit = limit.min(m);
+        }
+
+        let mut first_missing = None;
+        for idx in start..=limit {
+            if !self.chunks.contains_key(&idx) {
+                first_missing = Some(idx);
+                break;
             }
         }
-        let end = match self.total_len {
-            Some(total) => (start + CHUNK_SIZE as u64 - 1).min(total.saturating_sub(1)),
-            None => start + CHUNK_SIZE as u64 - 1,
+        let idx = first_missing?;
+
+        // Si el reproductor salta al final (por ejemplo, sonda del átomo moov),
+        // pedir un solo bloque ahorra bytes innecesarios.
+        if max_chunk.is_some_and(|m| idx > 0 && idx == start && idx >= m) {
+            return Some((idx, 1));
+        }
+
+        let mut span = 1u64;
+        while span < FETCH_SPAN_CHUNKS {
+            let next_idx = idx + span;
+            if next_idx > limit || self.chunks.contains_key(&next_idx) {
+                break;
+            }
+            span += 1;
+        }
+        Some((idx, span))
+    }
+}
+
+fn prefetch_worker(
+    shared: Arc<(Mutex<SharedRangeState>, Condvar)>,
+    agent: ureq::Agent,
+    url: String,
+    user_agent: String,
+) {
+    let (lock, cvar) = &*shared;
+    loop {
+        let (target_idx, span, total_len) = {
+            let mut state = match lock.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some((idx, span)) = state.next_chunk_to_fetch() {
+                    if state
+                        .fatal_error
+                        .as_ref()
+                        .is_some_and(|(err_idx, _)| *err_idx == idx)
+                    {
+                        let (next_state, _) = match cvar
+                            .wait_timeout(state, Duration::from_millis(200))
+                        {
+                            Ok(r) => r,
+                            Err(_) => return,
+                        };
+                        state = next_state;
+                        continue;
+                    }
+                    break (idx, span, state.total_len);
+                }
+                state = match cvar.wait(state) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
         };
 
-        let range_hdr = format!("bytes={start}-{end}");
-        let resp = self
-            .agent
-            .get(&self.url)
-            .set("User-Agent", &self.user_agent)
+        fetch_range_into_shared(
+            &shared,
+            &agent,
+            &url,
+            &user_agent,
+            target_idx,
+            span,
+            total_len,
+        );
+    }
+}
+
+fn fetch_range_into_shared(
+    shared: &Arc<(Mutex<SharedRangeState>, Condvar)>,
+    agent: &ureq::Agent,
+    url: &str,
+    user_agent: &str,
+    mut start_idx: u64,
+    mut span: u64,
+    mut total_len_hint: Option<u64>,
+) {
+    let (lock, cvar) = &**shared;
+
+    for attempt in 0..=MAX_TRANSIENT_RETRIES {
+        {
+            let Ok(state) = lock.lock() else {
+                return;
+            };
+            if state.closed {
+                return;
+            }
+            total_len_hint = state.total_len.or(total_len_hint);
+        }
+
+        let range_start = start_idx * CHUNK_SIZE as u64;
+        if let Some(total) = total_len_hint {
+            if range_start >= total {
+                if let Ok(mut state) = lock.lock() {
+                    state.insert_chunk(start_idx, Vec::new());
+                    if state.initial_result.is_none() {
+                        state.initial_result = Some(Ok(()));
+                    }
+                    cvar.notify_all();
+                }
+                return;
+            }
+        }
+        let range_end = match total_len_hint {
+            Some(total) => (range_start + span * CHUNK_SIZE as u64 - 1)
+                .min(total.saturating_sub(1)),
+            None => range_start + span * CHUNK_SIZE as u64 - 1,
+        };
+        let range_hdr = format!("bytes={range_start}-{range_end}");
+
+        let resp = agent
+            .get(url)
+            .set("User-Agent", user_agent)
             .set("Range", &range_hdr)
             .set("Accept", "*/*")
             .set("Accept-Encoding", "identity")
@@ -235,48 +394,264 @@ impl HttpRangeSource {
         let response = match resp {
             Ok(r) => r,
             Err(ureq::Error::Status(416, _)) => {
-                // Fin de stream o rango fuera de tamano real.
-                return Ok(());
+                if let Ok(mut state) = lock.lock() {
+                    state.insert_chunk(start_idx, Vec::new());
+                    if state.initial_result.is_none() {
+                        state.initial_result = Some(Ok(()));
+                    }
+                    cvar.notify_all();
+                }
+                return;
             }
             Err(ureq::Error::Status(code, r)) => {
-                let msg = r.status_text().to_string();
-                return Err(StreamOpenError::HttpStatus(code, msg));
+                let err = StreamOpenError::HttpStatus(code, r.status_text().to_string());
+                if code >= 500 && attempt < MAX_TRANSIENT_RETRIES {
+                    thread::sleep(Duration::from_millis(150 * u64::from(attempt + 1)));
+                    continue;
+                }
+                record_range_error(shared, start_idx, err, code == 403);
+                return;
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(StreamOpenError::Io(t.to_string()));
+                let err = StreamOpenError::Io(t.to_string());
+                if attempt < MAX_TRANSIENT_RETRIES {
+                    thread::sleep(Duration::from_millis(150 * u64::from(attempt + 1)));
+                    continue;
+                }
+                record_range_error(shared, start_idx, err, false);
+                return;
             }
         };
 
         let status = response.status();
-        if let Some(cr) = response.header("Content-Range") {
-            if let Some(total) = parse_content_range_total(cr) {
-                self.total_len = Some(total);
+        let header_total = response
+            .header("Content-Range")
+            .and_then(parse_content_range_total)
+            .or_else(|| {
+                if status == 200 {
+                    response
+                        .header("Content-Length")
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                } else {
+                    None
+                }
+            });
+
+        let mut skip_bytes = if status == 200 && start_idx > 0 {
+            start_idx * CHUNK_SIZE as u64
+        } else {
+            0
+        };
+        let end_idx = if status == 200 && start_idx == 0 {
+            u64::MAX
+        } else {
+            start_idx + span - 1
+        };
+
+        {
+            let Ok(mut state) = lock.lock() else {
+                return;
+            };
+            if state.closed {
+                return;
             }
-        } else if status == 200 {
-            if let Some(cl) = response
-                .header("Content-Length")
-                .and_then(|s| s.trim().parse::<u64>().ok())
-            {
-                self.total_len = Some(cl);
+            if let Some(total) = header_total {
+                state.total_len = Some(total);
             }
+            if status == 200 && start_idx > 0 {
+                state.seekable = false;
+            } else if status == 200 && start_idx == 0 {
+                state.seekable = state.total_len.is_some();
+            }
+            state.streaming_idx = Some(start_idx);
+            state.streaming_data.clear();
+            if state.initial_result.is_none() {
+                state.initial_result = Some(Ok(()));
+            }
+            cvar.notify_all();
         }
 
-        let mut data = Vec::with_capacity(CHUNK_SIZE.min(262_144));
-        if let Err(e) = response.into_reader().take((CHUNK_SIZE * 4) as u64).read_to_end(&mut data) {
-            return Err(StreamOpenError::Io(e.to_string()));
-        }
+        let mut reader = response.into_reader();
+        let mut buf = [0u8; STREAM_READ_SLICE];
+        let mut cur_idx = start_idx;
 
-        if status == 200 && idx == 0 && data.len() > CHUNK_SIZE {
-            // El servidor ignoro Range y devolvio multiples chunks: troceamos todo lo leido.
-            self.seekable = self.total_len.is_some();
-            for (offset_idx, slice) in data.chunks(CHUNK_SIZE).enumerate() {
-                self.insert_chunk(offset_idx as u64, slice.to_vec());
+        let read_failed: Option<String> = loop {
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    if let Ok(mut state) = lock.lock() {
+                        if !state.streaming_data.is_empty() || cur_idx == start_idx {
+                            let finished = std::mem::take(&mut state.streaming_data);
+                            let fin_len = finished.len() as u64;
+                            state.insert_chunk(cur_idx, finished);
+                            if status == 200 && start_idx == 0 && state.total_len.is_none() {
+                                state.total_len = Some(cur_idx * CHUNK_SIZE as u64 + fin_len);
+                            }
+                        }
+                        state.streaming_idx = None;
+                        cvar.notify_all();
+                    }
+                    return;
+                }
+                Ok(n) => {
+                    let slice = if skip_bytes > 0 {
+                        if (n as u64) <= skip_bytes {
+                            skip_bytes -= n as u64;
+                            continue;
+                        }
+                        let off = skip_bytes as usize;
+                        skip_bytes = 0;
+                        &buf[off..n]
+                    } else {
+                        &buf[..n]
+                    };
+
+                    let Ok(mut state) = lock.lock() else {
+                        return;
+                    };
+                    if state.closed {
+                        state.streaming_idx = None;
+                        state.streaming_data.clear();
+                        return;
+                    }
+                    state.streaming_data.extend_from_slice(slice);
+                    while state.streaming_data.len() >= CHUNK_SIZE {
+                        let rest = state.streaming_data.split_off(CHUNK_SIZE);
+                        let full = std::mem::replace(&mut state.streaming_data, rest);
+                        state.insert_chunk(cur_idx, full);
+                        cur_idx += 1;
+                        state.streaming_idx = Some(cur_idx);
+                    }
+                    cvar.notify_all();
+
+                    // Si el lector saltó lejos (seek o sonda al final del MP4),
+                    // abandonamos este tramo y atendemos de inmediato el bloque pedido.
+                    let wanted = state.wanted_idx;
+                    if (wanted < cur_idx || wanted > end_idx) && !state.chunks.contains_key(&wanted)
+                    {
+                        state.streaming_idx = None;
+                        state.streaming_data.clear();
+                        return;
+                    }
+
+                    // En servidores sin Range (200 OK continuo), frenamos el ritmo
+                    // para no superar el techo de caché en RAM.
+                    if status == 200 && start_idx == 0 {
+                        while !state.closed && cur_idx > state.wanted_idx + PREFETCH_AHEAD_CHUNKS {
+                            state = match cvar.wait(state) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                    }
+                }
+                Err(e) => break Some(e.to_string()),
             }
-            return Ok(());
+        };
+
+        if let Ok(mut state) = lock.lock() {
+            state.streaming_idx = None;
+            state.streaming_data.clear();
+            cvar.notify_all();
+        }
+        if let Some(msg) = read_failed {
+            if attempt < MAX_TRANSIENT_RETRIES {
+                start_idx = cur_idx;
+                span = 1;
+                thread::sleep(Duration::from_millis(150 * u64::from(attempt + 1)));
+                continue;
+            }
+            record_range_error(shared, cur_idx, StreamOpenError::Io(msg), false);
+            return;
+        }
+    }
+}
+
+fn record_range_error(
+    shared: &Arc<(Mutex<SharedRangeState>, Condvar)>,
+    failed_idx: u64,
+    err: StreamOpenError,
+    always_fatal: bool,
+) {
+    let (lock, cvar) = &**shared;
+    if let Ok(mut state) = lock.lock() {
+        if state.initial_result.is_none() {
+            state.initial_result = Some(Err(err.clone()));
+        }
+        if always_fatal || state.wanted_idx == failed_idx {
+            state.fatal_error = Some((failed_idx, err));
+            cvar.notify_all();
+            return;
+        }
+    }
+    // Fallo transitorio en un bloque especulativo futuro: no cortamos la pista
+    // que ya suena; esperamos un momento antes de reintentarlo.
+    thread::sleep(Duration::from_millis(250));
+}
+
+/// Fuente HTTP seekable con descarga progresiva y precarga en segundo plano
+/// (hasta ~512 KiB por delante, caché LRU acotada a ~2 MiB en RAM).
+///
+/// Desacopla la red del hilo de audio para que las peticiones `Range` nunca
+/// vacíen el búfer de PulseAudio/PipeWire ni bloqueen el arranque de la pista.
+struct HttpRangeSource {
+    shared: Arc<(Mutex<SharedRangeState>, Condvar)>,
+    pos: u64,
+}
+
+impl HttpRangeSource {
+    fn open(url: String, user_agent: String) -> Result<Self, StreamOpenError> {
+        let agent = shared_http_agent();
+        let shared = Arc::new((Mutex::new(SharedRangeState::new()), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let _ = thread::Builder::new()
+            .name("neofy-http-prefetch".to_string())
+            .spawn(move || prefetch_worker(worker_shared, agent, url, user_agent));
+
+        let (lock, cvar) = &*shared;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut state = lock
+            .lock()
+            .map_err(|_| StreamOpenError::Io("Estado HTTP bloqueado".to_string()))?;
+        while state.initial_result.is_none() && !state.closed {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                state.closed = true;
+                cvar.notify_all();
+                return Err(StreamOpenError::Io(
+                    "Tiempo agotado abriendo el stream de audio".to_string(),
+                ));
+            };
+            let (next_state, _) = cvar
+                .wait_timeout(state, rem.min(Duration::from_millis(250)))
+                .map_err(|_| StreamOpenError::Io("Estado HTTP bloqueado".to_string()))?;
+            state = next_state;
         }
 
-        self.insert_chunk(idx, data);
-        Ok(())
+        match state.initial_result.clone() {
+            Some(Ok(())) => {
+                drop(state);
+                Ok(Self { shared, pos: 0 })
+            }
+            Some(Err(err)) => {
+                state.closed = true;
+                cvar.notify_all();
+                Err(err)
+            }
+            None => {
+                state.closed = true;
+                cvar.notify_all();
+                Err(StreamOpenError::Io("Stream cerrado antes de abrir".to_string()))
+            }
+        }
+    }
+}
+
+impl Drop for HttpRangeSource {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.closed = true;
+            cvar.notify_all();
+        }
     }
 }
 
@@ -295,40 +670,93 @@ impl Read for HttpRangeSource {
         if buf.is_empty() {
             return Ok(0);
         }
-        if let Some(total) = self.total_len {
+        let (lock, cvar) = &*self.shared;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut state = lock
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "Estado HTTP bloqueado"))?;
+
+        if let Some(total) = state.total_len {
             if self.pos >= total {
                 return Ok(0);
             }
         }
 
         let chunk_idx = self.pos / CHUNK_SIZE as u64;
-        if let Err(e) = self.fetch_chunk(chunk_idx) {
-            return Err(io::Error::new(io::ErrorKind::Other, e.message()));
-        }
-
-        let Some(chunk) = self.chunks.get(&chunk_idx) else {
-            return Ok(0);
-        };
         let within = (self.pos % CHUNK_SIZE as u64) as usize;
-        if within >= chunk.len() {
-            return Ok(0);
+        if state.wanted_idx != chunk_idx {
+            state.wanted_idx = chunk_idx;
+            if state
+                .fatal_error
+                .as_ref()
+                .is_some_and(|(idx, _)| *idx != chunk_idx)
+            {
+                state.fatal_error = None;
+            }
+            cvar.notify_all();
         }
 
-        let avail = &chunk[within..];
-        let to_copy = avail.len().min(buf.len());
-        buf[..to_copy].copy_from_slice(&avail[..to_copy]);
-        self.pos += to_copy as u64;
-        Ok(to_copy)
+        loop {
+            if let Some(chunk) = state.chunks.get(&chunk_idx) {
+                if within >= chunk.len() {
+                    return Ok(0);
+                }
+                let avail = &chunk[within..];
+                let to_copy = avail.len().min(buf.len());
+                buf[..to_copy].copy_from_slice(&avail[..to_copy]);
+                self.pos += to_copy as u64;
+                return Ok(to_copy);
+            }
+            if state.streaming_idx == Some(chunk_idx) && within < state.streaming_data.len() {
+                let avail = &state.streaming_data[within..];
+                let to_copy = avail.len().min(buf.len());
+                buf[..to_copy].copy_from_slice(&avail[..to_copy]);
+                self.pos += to_copy as u64;
+                return Ok(to_copy);
+            }
+            if let Some(total) = state.total_len {
+                if self.pos >= total {
+                    return Ok(0);
+                }
+            }
+            if let Some((err_idx, err)) = &state.fatal_error {
+                if *err_idx == chunk_idx {
+                    return Err(io::Error::new(io::ErrorKind::Other, err.message()));
+                }
+            }
+            if state.closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Stream HTTP cerrado",
+                ));
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Tiempo agotado esperando datos de audio",
+                ));
+            };
+            let (next_state, _) = cvar
+                .wait_timeout(state, rem.min(Duration::from_millis(250)))
+                .map_err(|_| io::Error::new(io::ErrorKind::Other, "Estado HTTP bloqueado"))?;
+            state = next_state;
+        }
     }
 }
 
 impl Seek for HttpRangeSource {
     fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let total_len = self
+            .shared
+            .0
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "Estado HTTP bloqueado"))?
+            .total_len;
         let next_pos: i64 = match style {
             SeekFrom::Start(offset) => offset as i64,
             SeekFrom::Current(delta) => self.pos as i64 + delta,
             SeekFrom::End(delta) => {
-                let total = self.total_len.ok_or_else(|| {
+                let total = total_len.ok_or_else(|| {
                     io::Error::new(io::ErrorKind::Unsupported, "Longitud desconocida")
                 })?;
                 total as i64 + delta
@@ -341,17 +769,24 @@ impl Seek for HttpRangeSource {
             ));
         }
         self.pos = next_pos as u64;
+        if let Ok(mut state) = self.shared.0.lock() {
+            let chunk_idx = self.pos / CHUNK_SIZE as u64;
+            if state.wanted_idx != chunk_idx {
+                state.wanted_idx = chunk_idx;
+                self.shared.1.notify_all();
+            }
+        }
         Ok(self.pos)
     }
 }
 
 impl MediaSource for HttpRangeSource {
     fn is_seekable(&self) -> bool {
-        self.seekable
+        self.shared.0.lock().map(|s| s.seekable).unwrap_or(false)
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.total_len
+        self.shared.0.lock().ok().and_then(|s| s.total_len)
     }
 }
 
@@ -696,16 +1131,53 @@ trait AudioSink {
     fn sample_rate(&self) -> u32;
     fn write_stereo_f32(&mut self, samples: &[f32]) -> Result<(), String>;
 
+    /// Ajusta la ganancia de salida en caliente sin esperar a que se vacíe el anillo.
+    fn set_gain(&self, _gain: f32) {}
+
+    /// Pausa o reanuda el vaciado hacia el dispositivo de salida.
+    fn set_paused(&mut self, _paused: bool) {}
+
+    /// Descarta el audio pendiente en el dispositivo (y en el anillo si `clear_ring`).
+    fn flush(&mut self, _clear_ring: bool) {}
+
+    /// Indica si la cola interna acepta otro bloque sin bloquear el hilo de control.
+    fn has_space(&self) -> bool {
+        true
+    }
+
+    /// Milisegundos todavía en cola local pendientes de entregarse al servidor de audio.
+    fn pending_ring_ms(&self) -> u64 {
+        0
+    }
+
     /// Latencia estimada entre escribir una muestra y que suene.
     fn output_latency_ms(&self) -> u64 {
         0
     }
 }
 
+/// Calcula bytes alineados a un frame completo para los atributos de búfer de PulseAudio/PipeWire.
+fn pulse_buffer_bytes(sample_rate: u32, channels: usize, bytes_per_sample: usize, ms: u32) -> u32 {
+    let frame_bytes = (channels * bytes_per_sample).max(1) as u64;
+    let frames = (u64::from(sample_rate) * u64::from(ms) / 1000).max(1);
+    (frames * frame_bytes).min(u32::MAX as u64) as u32
+}
+
+#[cfg(target_os = "linux")]
+struct PulseOutState {
+    ring: VecDeque<f32>,
+    paused: bool,
+    flush_requested: bool,
+    shutdown: bool,
+    write_error: Option<String>,
+}
+
 #[cfg(target_os = "linux")]
 struct LinuxPulseSink {
-    simple: libpulse_simple_binding::Simple,
-    byte_scratch: Vec<u8>,
+    state: Arc<(Mutex<PulseOutState>, Condvar)>,
+    gain_bits: Arc<AtomicU32>,
+    pulse_latency_ms: Arc<AtomicU64>,
+    max_ring_samples: usize,
 }
 
 #[cfg(target_os = "linux")]
@@ -717,6 +1189,28 @@ impl LinuxPulseSink {
             channels: OUTPUT_CHANNELS as u8,
             rate: DEFAULT_OUTPUT_SAMPLE_RATE,
         };
+        let attr = pulse::def::BufferAttr {
+            maxlength: u32::MAX,
+            tlength: pulse_buffer_bytes(
+                DEFAULT_OUTPUT_SAMPLE_RATE,
+                OUTPUT_CHANNELS,
+                4,
+                PULSE_TLENGTH_MS,
+            ),
+            prebuf: pulse_buffer_bytes(
+                DEFAULT_OUTPUT_SAMPLE_RATE,
+                OUTPUT_CHANNELS,
+                4,
+                PULSE_PREBUF_MS,
+            ),
+            minreq: pulse_buffer_bytes(
+                DEFAULT_OUTPUT_SAMPLE_RATE,
+                OUTPUT_CHANNELS,
+                4,
+                PULSE_MINREQ_MS,
+            ),
+            fragsize: u32::MAX,
+        };
         let simple = libpulse_simple_binding::Simple::new(
             None,
             "NeoFy",
@@ -725,13 +1219,124 @@ impl LinuxPulseSink {
             "Reproduccion",
             &spec,
             None,
-            None,
+            Some(&attr),
         )
         .map_err(|e| format!("PulseAudio fallo: {e}"))?;
+
+        let max_ring_samples =
+            (DEFAULT_OUTPUT_SAMPLE_RATE as usize * OUTPUT_CHANNELS * PULSE_RING_MS) / 1000;
+        let state = Arc::new((
+            Mutex::new(PulseOutState {
+                ring: VecDeque::with_capacity(max_ring_samples + FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS),
+                paused: false,
+                flush_requested: false,
+                shutdown: false,
+                write_error: None,
+            }),
+            Condvar::new(),
+        ));
+        let gain_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let pulse_latency_ms = Arc::new(AtomicU64::new(0));
+
+        let worker_state = Arc::clone(&state);
+        let worker_gain = Arc::clone(&gain_bits);
+        let worker_latency = Arc::clone(&pulse_latency_ms);
+        let _ = thread::Builder::new()
+            .name("neofy-pulse-out".to_string())
+            .spawn(move || {
+                pulse_writer_thread(simple, worker_state, worker_gain, worker_latency);
+            });
+
         Ok(Self {
-            simple,
-            byte_scratch: Vec::with_capacity(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS * 4),
+            state,
+            gain_bits,
+            pulse_latency_ms,
+            max_ring_samples,
         })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pulse_writer_thread(
+    simple: libpulse_simple_binding::Simple,
+    shared: Arc<(Mutex<PulseOutState>, Condvar)>,
+    gain_bits: Arc<AtomicU32>,
+    pulse_latency_ms: Arc<AtomicU64>,
+) {
+    let (lock, cvar) = &*shared;
+    let block_samples = FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS;
+    let mut chunk_scratch = Vec::with_capacity(block_samples);
+    let mut byte_scratch = Vec::with_capacity(block_samples * 4);
+    let mut last_latency = Instant::now() - PULSE_LATENCY_POLL_INTERVAL;
+
+    loop {
+        chunk_scratch.clear();
+        let do_flush = {
+            let mut st = match lock.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            loop {
+                if st.shutdown {
+                    drop(st);
+                    let _ = simple.flush();
+                    return;
+                }
+                if st.flush_requested {
+                    st.flush_requested = false;
+                    break true;
+                }
+                if !st.paused && !st.ring.is_empty() {
+                    let take = st.ring.len().min(block_samples);
+                    chunk_scratch.extend(st.ring.drain(..take));
+                    cvar.notify_all();
+                    break false;
+                }
+                st = match cvar.wait(st) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+        };
+
+        if do_flush {
+            let _ = simple.flush();
+            pulse_latency_ms.store(0, Ordering::Relaxed);
+            continue;
+        }
+
+        let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
+        byte_scratch.clear();
+        for &s in &chunk_scratch {
+            let scaled = (s * gain).clamp(-1.0, 1.0);
+            byte_scratch.extend_from_slice(&scaled.to_le_bytes());
+        }
+
+        if let Err(e) = simple.write(&byte_scratch) {
+            if let Ok(mut st) = lock.lock() {
+                st.write_error = Some(format!("PulseAudio write fallo: {e}"));
+                cvar.notify_all();
+            }
+            return;
+        }
+
+        if last_latency.elapsed() >= PULSE_LATENCY_POLL_INTERVAL {
+            last_latency = Instant::now();
+            if let Ok(lat) = simple.get_latency() {
+                pulse_latency_ms.store((lat.0 / 1000).min(2000), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxPulseSink {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut st) = lock.lock() {
+            st.shutdown = true;
+            cvar.notify_all();
+        }
     }
 }
 
@@ -742,33 +1347,79 @@ impl AudioSink for LinuxPulseSink {
     }
 
     fn write_stereo_f32(&mut self, samples: &[f32]) -> Result<(), String> {
-        self.byte_scratch.clear();
-        self.byte_scratch.reserve(samples.len() * 4);
-        for &s in samples {
-            self.byte_scratch.extend_from_slice(&s.to_le_bytes());
+        let (lock, cvar) = &*self.state;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut st = lock
+            .lock()
+            .map_err(|_| "Ring de audio PulseAudio bloqueado".to_string())?;
+        loop {
+            if let Some(err) = st.write_error.clone() {
+                return Err(err);
+            }
+            if st.ring.len() <= self.max_ring_samples {
+                st.ring.extend(samples.iter().copied());
+                cvar.notify_all();
+                return Ok(());
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("Salida de audio PulseAudio no responde".to_string());
+            };
+            let (next_st, _) = cvar
+                .wait_timeout(st, rem.min(Duration::from_millis(20)))
+                .map_err(|_| "Ring de audio PulseAudio bloqueado".to_string())?;
+            st = next_st;
         }
-        self.simple
-            .write(&self.byte_scratch)
-            .map_err(|e| format!("PulseAudio write fallo: {e}"))
+    }
+
+    fn set_gain(&self, gain: f32) {
+        self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut st) = lock.lock() {
+            st.paused = paused;
+            cvar.notify_all();
+        }
+    }
+
+    fn flush(&mut self, clear_ring: bool) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut st) = lock.lock() {
+            if clear_ring {
+                st.ring.clear();
+            }
+            st.flush_requested = true;
+            cvar.notify_all();
+        }
+    }
+
+    fn has_space(&self) -> bool {
+        self.state
+            .0
+            .lock()
+            .map(|st| st.write_error.is_some() || st.ring.len() < self.max_ring_samples)
+            .unwrap_or(true)
+    }
+
+    fn pending_ring_ms(&self) -> u64 {
+        let pendientes = self.state.0.lock().map(|st| st.ring.len()).unwrap_or(0);
+        (pendientes as u64 * 1000) / (DEFAULT_OUTPUT_SAMPLE_RATE as u64 * OUTPUT_CHANNELS as u64)
     }
 
     fn output_latency_ms(&self) -> u64 {
-        self.simple
-            .get_latency()
-            .map(|l| l.0 / 1000)
-            .unwrap_or(0)
+        (self.pending_ring_ms() + self.pulse_latency_ms.load(Ordering::Relaxed)).min(2000)
     }
 }
 
 #[allow(dead_code)]
 fn push_stereo_to_ring(
-    ring: &std::sync::Mutex<VecDeque<f32>>,
+    ring: &Mutex<VecDeque<f32>>,
     max_ring_samples: usize,
-    disconnected: &std::sync::atomic::AtomicBool,
+    disconnected: &AtomicBool,
     samples: &[f32],
     timeout: Duration,
 ) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
     let deadline = Instant::now() + timeout;
     loop {
         if disconnected.load(Ordering::Relaxed) {
@@ -791,8 +1442,10 @@ fn push_stereo_to_ring(
 #[cfg(not(target_os = "linux"))]
 struct CpalAudioSink {
     _stream: cpal::Stream,
-    ring: std::sync::Arc<std::sync::Mutex<VecDeque<f32>>>,
-    disconnected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ring: Arc<Mutex<VecDeque<f32>>>,
+    disconnected: Arc<AtomicBool>,
+    gain_bits: Arc<AtomicU32>,
+    paused: Arc<AtomicBool>,
     max_ring_samples: usize,
     sample_rate: u32,
 }
@@ -801,8 +1454,6 @@ struct CpalAudioSink {
 impl CpalAudioSink {
     fn open() -> Result<Self, String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -816,8 +1467,12 @@ impl CpalAudioSink {
             sample_rate as usize * OUTPUT_CHANNELS,
         )));
         let disconnected = Arc::new(AtomicBool::new(false));
+        let gain_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let paused = Arc::new(AtomicBool::new(false));
         let ring_cb = ring.clone();
         let disconnected_cb = disconnected.clone();
+        let gain_cb = gain_bits.clone();
+        let paused_cb = paused.clone();
         let config: cpal::StreamConfig = default_cfg.clone().into();
         let err_fn = move |err| {
             disconnected_cb.store(true, Ordering::Relaxed);
@@ -827,10 +1482,15 @@ impl CpalAudioSink {
             cpal::SampleFormat::F32 => device.build_output_stream(
                 &config,
                 move |data: &mut [f32], _| {
+                    if paused_cb.load(Ordering::Relaxed) {
+                        data.fill(0.0);
+                        return;
+                    }
+                    let gain = f32::from_bits(gain_cb.load(Ordering::Relaxed));
                     if let Ok(mut guard) = ring_cb.lock() {
                         for frame in data.chunks_mut(channels) {
-                            let l = guard.pop_front().unwrap_or(0.0);
-                            let r = guard.pop_front().unwrap_or(l);
+                            let l = (guard.pop_front().unwrap_or(0.0) * gain).clamp(-1.0, 1.0);
+                            let r = (guard.pop_front().unwrap_or(l) * gain).clamp(-1.0, 1.0);
                             if channels == 1 {
                                 frame[0] = (l + r) * 0.5;
                             } else {
@@ -849,12 +1509,17 @@ impl CpalAudioSink {
             cpal::SampleFormat::I16 => device.build_output_stream(
                 &config,
                 move |data: &mut [i16], _| {
+                    if paused_cb.load(Ordering::Relaxed) {
+                        data.fill(0);
+                        return;
+                    }
+                    let gain = f32::from_bits(gain_cb.load(Ordering::Relaxed));
                     if let Ok(mut guard) = ring_cb.lock() {
                         for frame in data.chunks_mut(channels) {
-                            let l = (guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0)
-                                as i16;
-                            let r = (guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0)
-                                as i16;
+                            let l = ((guard.pop_front().unwrap_or(0.0) * gain).clamp(-1.0, 1.0)
+                                * 32767.0) as i16;
+                            let r = ((guard.pop_front().unwrap_or(0.0) * gain).clamp(-1.0, 1.0)
+                                * 32767.0) as i16;
                             if channels == 1 {
                                 frame[0] = ((l as i32 + r as i32) / 2) as i16;
                             } else {
@@ -884,7 +1549,9 @@ impl CpalAudioSink {
             _stream: stream,
             ring,
             disconnected,
-            max_ring_samples: sample_rate as usize * OUTPUT_CHANNELS / 5,
+            gain_bits,
+            paused,
+            max_ring_samples: (sample_rate as usize * OUTPUT_CHANNELS * 4) / 10,
             sample_rate,
         })
     }
@@ -906,10 +1573,39 @@ impl AudioSink for CpalAudioSink {
         )
     }
 
-    fn output_latency_ms(&self) -> u64 {
-        // Lo que espera en el anillo aún no ha llegado al dispositivo.
+    fn set_gain(&self, gain: f32) {
+        self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    fn flush(&mut self, clear_ring: bool) {
+        if clear_ring {
+            if let Ok(mut guard) = self.ring.lock() {
+                guard.clear();
+            }
+        }
+    }
+
+    fn has_space(&self) -> bool {
+        if self.disconnected.load(Ordering::Relaxed) {
+            return true;
+        }
+        self.ring
+            .lock()
+            .map(|g| g.len() < self.max_ring_samples)
+            .unwrap_or(true)
+    }
+
+    fn pending_ring_ms(&self) -> u64 {
         let pendientes = self.ring.lock().map(|g| g.len()).unwrap_or(0);
         (pendientes as u64 * 1000) / (self.sample_rate as u64 * OUTPUT_CHANNELS as u64).max(1)
+    }
+
+    fn output_latency_ms(&self) -> u64 {
+        self.pending_ring_ms()
     }
 }
 
@@ -1000,14 +1696,23 @@ fn overlap_frames(outgoing: &AudioDeck, incoming: &AudioDeck, fade_ms: u32) -> u
     (ms * u64::from(outgoing.output_sample_rate) / 1000).max(1)
 }
 
+fn open_sink_with_gain(gain: f32) -> Result<Box<dyn AudioSink>, String> {
+    let opened = open_default_sink()?;
+    opened.set_gain(gain);
+    Ok(opened)
+}
+
 fn ensure_sink(
     sink: &mut Option<Box<dyn AudioSink>>,
     output_rate: &mut u32,
+    gain: f32,
 ) -> Result<(), String> {
     if sink.is_none() {
-        let opened = open_default_sink()?;
+        let opened = open_sink_with_gain(gain)?;
         *output_rate = opened.sample_rate().max(8_000);
         *sink = Some(opened);
+    } else if let Some(current) = sink.as_ref() {
+        current.set_gain(gain);
     }
     Ok(())
 }
@@ -1034,14 +1739,25 @@ fn write_or_reopen(
     Ok(())
 }
 
+struct OpenDeckResult {
+    gen: u64,
+    track_id: String,
+    result: Result<AudioDeck, StreamOpenError>,
+}
+
 fn run_loop(rx: Receiver<Command>) {
     emit_event(&OutEvent::Ready);
 
+    let (open_tx, open_rx) = mpsc::channel::<OpenDeckResult>();
     let mut sink: Option<Box<dyn AudioSink>> = None;
     let mut output_rate: u32 = DEFAULT_OUTPUT_SAMPLE_RATE;
     let mut active: Option<AudioDeck> = None;
     let mut crossfade: Option<CrossfadeMix> = None;
     let mut prepared: Option<PreparedDeck> = None;
+    let mut play_gen: u64 = 0;
+    let mut opening: Option<(u64, String)> = None;
+    let mut pending_seek_ms: Option<u64> = None;
+    let mut draining_eof_track: Option<String> = None;
     let mut paused = false;
     let mut volume_pct: u8 = 100;
     let mut muted = false;
@@ -1053,39 +1769,123 @@ fn run_loop(rx: Receiver<Command>) {
     let mut last_emit = Instant::now();
 
     loop {
+        // Recoger aperturas asíncronas completadas antes de drenar stdin.
+        while let Ok(done) = open_rx.try_recv() {
+            if done.gen != play_gen {
+                continue;
+            }
+            opening = None;
+            match done.result {
+                Ok(mut deck) => {
+                    if let Some(seek_ms) = pending_seek_ms.take() {
+                        let _ = deck.seek(seek_ms);
+                    }
+                    let dur = deck.duration_ms;
+                    let pos = deck.position_ms();
+                    let tid = deck.track_id.clone();
+                    active = Some(deck);
+                    if let Some(s) = sink.as_mut() {
+                        s.set_paused(paused);
+                    }
+                    emit_event(&OutEvent::State {
+                        status: if paused { "paused" } else { "playing" },
+                        track_id: tid,
+                        position_ms: pos,
+                        duration_ms: dur,
+                        crossfade_active: false,
+                        output_latency_ms: 0,
+                    });
+                    last_emit = Instant::now();
+                }
+                Err(err) => {
+                    pending_seek_ms = None;
+                    active = None;
+                    emit_event(&OutEvent::Error {
+                        track_id: done.track_id,
+                        code: err.code(),
+                        message: err.message(),
+                    });
+                }
+            }
+        }
+
+        // Si acabamos de terminar de decodificar una pista, esperamos a que el
+        // anillo local entregue sus últimos milisegundos antes de emitir Ended.
+        if !paused {
+            if let Some(ref tid) = draining_eof_track {
+                let pending = sink.as_ref().map(|s| s.pending_ring_ms()).unwrap_or(0);
+                if pending == 0 {
+                    let finished_id = tid.clone();
+                    draining_eof_track = None;
+                    emit_event(&OutEvent::Ended {
+                        track_id: finished_id,
+                    });
+                }
+            }
+        }
+
         // Drenar comandos pendientes antes de procesar el siguiente bloque de audio.
+        let mut waited_once = false;
         loop {
-            let cmd = if active.is_some() && !paused {
+            let need_active_poll = (active.is_some() && !paused)
+                || opening.is_some()
+                || (draining_eof_track.is_some() && !paused);
+            let sink_full = active.is_some()
+                && !paused
+                && sink.as_ref().is_some_and(|s| !s.has_space());
+
+            let cmd = if !need_active_poll {
+                match rx.recv() {
+                    Ok(c) => c,
+                    Err(_) => return,
+                }
+            } else if !waited_once
+                && (sink_full || (active.is_none() && (opening.is_some() || draining_eof_track.is_some())))
+            {
+                waited_once = true;
+                match rx.recv_timeout(Duration::from_millis(15)) {
+                    Ok(c) => c,
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
                 match rx.try_recv() {
                     Ok(c) => c,
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
-                }
-            } else {
-                match rx.recv() {
-                    Ok(c) => c,
-                    Err(_) => return,
                 }
             };
 
             match cmd {
                 Command::Quit => return,
                 Command::Stop => {
+                    play_gen += 1;
+                    opening = None;
+                    pending_seek_ms = None;
+                    draining_eof_track = None;
                     prepared = None;
                     active = None;
                     crossfade = None;
                     paused = false;
+                    if let Some(s) = sink.as_mut() {
+                        s.set_paused(false);
+                        s.flush(true);
+                    }
                     emit_event(&OutEvent::State {
                         status: "stopped",
                         track_id: String::new(),
                         position_ms: 0,
                         duration_ms: 0,
                         crossfade_active: false,
-                    output_latency_ms: 0,
+                        output_latency_ms: 0,
                     });
                 }
                 Command::Pause => {
                     paused = true;
+                    if let Some(s) = sink.as_mut() {
+                        s.set_paused(true);
+                        s.flush(false);
+                    }
                     if let Some(cf) = crossfade.as_ref() {
                         emit_event(&OutEvent::State {
                             status: "paused",
@@ -1093,7 +1893,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: cf.incoming.position_ms(),
                             duration_ms: cf.incoming.duration_ms,
                             crossfade_active: true,
-                    output_latency_ms: 0,
+                            output_latency_ms: 0,
                         });
                     } else if let Some(deck) = active.as_ref() {
                         emit_event(&OutEvent::State {
@@ -1102,12 +1902,15 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: deck.position_ms(),
                             duration_ms: deck.duration_ms,
                             crossfade_active: false,
-                    output_latency_ms: 0,
+                            output_latency_ms: 0,
                         });
                     }
                 }
                 Command::Resume => {
                     paused = false;
+                    if let Some(s) = sink.as_mut() {
+                        s.set_paused(false);
+                    }
                     if let Some(cf) = crossfade.as_ref() {
                         emit_event(&OutEvent::State {
                             status: "playing",
@@ -1115,7 +1918,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: cf.incoming.position_ms(),
                             duration_ms: cf.incoming.duration_ms,
                             crossfade_active: true,
-                    output_latency_ms: 0,
+                            output_latency_ms: 0,
                         });
                     } else if let Some(deck) = active.as_ref() {
                         emit_event(&OutEvent::State {
@@ -1124,7 +1927,7 @@ fn run_loop(rx: Receiver<Command>) {
                             position_ms: deck.position_ms(),
                             duration_ms: deck.duration_ms,
                             crossfade_active: false,
-                    output_latency_ms: 0,
+                            output_latency_ms: 0,
                         });
                     }
                 }
@@ -1134,6 +1937,10 @@ fn run_loop(rx: Receiver<Command>) {
                 } => {
                     volume_pct = volume.min(100);
                     muted = is_muted;
+                    let gain = perceptual_volume_gain(volume_pct, muted);
+                    if let Some(s) = sink.as_ref() {
+                        s.set_gain(gain);
+                    }
                 }
                 Command::SetCrossfade {
                     enabled,
@@ -1145,9 +1952,15 @@ fn run_loop(rx: Receiver<Command>) {
                     }
                 }
                 Command::Seek { position_ms } => {
-                    if let Some(mut cf) = crossfade.take() {
+                    draining_eof_track = None;
+                    if opening.is_some() {
+                        pending_seek_ms = Some(position_ms);
+                    } else if let Some(mut cf) = crossfade.take() {
                         match cf.incoming.seek(position_ms) {
                             Ok(()) => {
+                                if let Some(s) = sink.as_mut() {
+                                    s.flush(true);
+                                }
                                 let tid = cf.incoming.track_id.clone();
                                 let pos = cf.incoming.position_ms();
                                 let dur = cf.incoming.duration_ms;
@@ -1158,7 +1971,7 @@ fn run_loop(rx: Receiver<Command>) {
                                     position_ms: pos,
                                     duration_ms: dur,
                                     crossfade_active: false,
-                    output_latency_ms: 0,
+                                    output_latency_ms: 0,
                                 });
                             }
                             Err(msg) => {
@@ -1172,14 +1985,19 @@ fn run_loop(rx: Receiver<Command>) {
                         }
                     } else if let Some(deck) = active.as_mut() {
                         match deck.seek(position_ms) {
-                            Ok(()) => emit_event(&OutEvent::State {
-                                status: if paused { "paused" } else { "playing" },
-                                track_id: deck.track_id.clone(),
-                                position_ms: deck.position_ms(),
-                                duration_ms: deck.duration_ms,
-                                crossfade_active: false,
-                    output_latency_ms: 0,
-                            }),
+                            Ok(()) => {
+                                if let Some(s) = sink.as_mut() {
+                                    s.flush(true);
+                                }
+                                emit_event(&OutEvent::State {
+                                    status: if paused { "paused" } else { "playing" },
+                                    track_id: deck.track_id.clone(),
+                                    position_ms: deck.position_ms(),
+                                    duration_ms: deck.duration_ms,
+                                    crossfade_active: false,
+                                    output_latency_ms: 0,
+                                });
+                            }
                             Err(msg) => emit_event(&OutEvent::Error {
                                 track_id: deck.track_id.clone(),
                                 code: "seek_error".to_string(),
@@ -1216,19 +2034,33 @@ fn run_loop(rx: Receiver<Command>) {
                     user_agent,
                     mime_type,
                 } => {
-                    prepared = None;
+                    let had_active_or_pending = active.is_some()
+                        || opening.is_some()
+                        || draining_eof_track.is_some();
+                    play_gen += 1;
+                    opening = None;
+                    pending_seek_ms = None;
+                    draining_eof_track = None;
                     crossfade = None;
+                    active = None;
                     paused = false;
-                    emit_event(&OutEvent::State {
-                        status: "buffering",
-                        track_id: track_id.clone(),
-                        position_ms: start_ms,
-                        duration_ms: 0,
-                        crossfade_active: false,
-                    output_latency_ms: 0,
-                    });
-                    if let Err(msg) = ensure_sink(&mut sink, &mut output_rate) {
-                        active = None;
+
+                    let gain = perceptual_volume_gain(volume_pct, muted);
+                    let cached = prepared
+                        .take()
+                        .filter(|p| p.track_id == track_id && p.url == url && start_ms == 0)
+                        .and_then(|p| p.receiver.try_recv().ok());
+
+                    if had_active_or_pending {
+                        if let Some(s) = sink.as_mut() {
+                            s.flush(true);
+                        }
+                    }
+                    if let Some(s) = sink.as_mut() {
+                        s.set_paused(false);
+                    }
+
+                    if let Err(msg) = ensure_sink(&mut sink, &mut output_rate, gain) {
                         emit_event(&OutEvent::Error {
                             track_id,
                             code: "audio_device_error".to_string(),
@@ -1236,37 +2068,61 @@ fn run_loop(rx: Receiver<Command>) {
                         });
                         continue;
                     }
-                    match open_http_deck(
-                        track_id.clone(),
-                        url,
-                        start_ms,
-                        user_agent,
-                        mime_type,
-                        output_rate,
-                    ) {
-                        Ok(deck) => {
-                            let dur = deck.duration_ms;
-                            let pos = deck.position_ms();
-                            active = Some(deck);
-                            emit_event(&OutEvent::State {
-                                status: "playing",
-                                track_id,
-                                position_ms: pos,
-                                duration_ms: dur,
-                                crossfade_active: false,
-                    output_latency_ms: 0,
-                            });
-                            last_emit = Instant::now();
-                        }
-                        Err(err) => {
-                            active = None;
-                            emit_event(&OutEvent::Error {
-                                track_id,
-                                code: err.code(),
-                                message: err.message(),
-                            });
-                        }
+
+                    if let Some(deck) = cached {
+                        let dur = deck.duration_ms;
+                        let pos = deck.position_ms();
+                        active = Some(deck);
+                        emit_event(&OutEvent::State {
+                            status: "playing",
+                            track_id,
+                            position_ms: pos,
+                            duration_ms: dur,
+                            crossfade_active: false,
+                            output_latency_ms: 0,
+                        });
+                        last_emit = Instant::now();
+                        continue;
                     }
+
+                    emit_event(&OutEvent::State {
+                        status: "buffering",
+                        track_id: track_id.clone(),
+                        position_ms: start_ms,
+                        duration_ms: 0,
+                        crossfade_active: false,
+                        output_latency_ms: 0,
+                    });
+                    let my_gen = play_gen;
+                    let rate_copy = output_rate;
+                    let tx_clone = open_tx.clone();
+                    opening = Some((my_gen, track_id.clone()));
+                    thread::spawn(move || {
+                        let result = open_http_deck(
+                            track_id.clone(),
+                            url,
+                            start_ms,
+                            user_agent,
+                            mime_type,
+                            rate_copy,
+                        )
+                        .and_then(|mut deck| {
+                            deck.decode_until(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS)
+                                .map_err(|msg| {
+                                    if StreamOpenError::es_http_403(&msg) {
+                                        StreamOpenError::HttpStatus(403, msg)
+                                    } else {
+                                        StreamOpenError::Decode(msg)
+                                    }
+                                })?;
+                            Ok(deck)
+                        });
+                        let _ = tx_clone.send(OpenDeckResult {
+                            gen: my_gen,
+                            track_id,
+                            result,
+                        });
+                    });
                 }
                 Command::Crossfade {
                     url,
@@ -1279,7 +2135,8 @@ fn run_loop(rx: Receiver<Command>) {
                     } else {
                         default_crossfade_ms
                     };
-                    if let Err(msg) = ensure_sink(&mut sink, &mut output_rate) {
+                    let gain = perceptual_volume_gain(volume_pct, muted);
+                    if let Err(msg) = ensure_sink(&mut sink, &mut output_rate, gain) {
                         emit_event(&OutEvent::Error {
                             track_id,
                             code: "audio_device_error".to_string(),
@@ -1299,6 +2156,7 @@ fn run_loop(rx: Receiver<Command>) {
                         });
                         continue;
                     };
+                    draining_eof_track = None;
                     let pos = incoming.position_ms();
                     let dur = incoming.duration_ms;
                     if let Some(deck) = active.as_ref().filter(|_| fade_ms > 0) {
@@ -1328,8 +2186,12 @@ fn run_loop(rx: Receiver<Command>) {
         if paused || active.is_none() {
             continue;
         }
+        if sink.as_ref().is_some_and(|s| !s.has_space()) {
+            continue;
+        }
 
-        if let Err(msg) = ensure_sink(&mut sink, &mut output_rate) {
+        let master_gain = perceptual_volume_gain(volume_pct, muted);
+        if let Err(msg) = ensure_sink(&mut sink, &mut output_rate, master_gain) {
             let tid = active.as_ref().map(|d| d.track_id.clone()).unwrap_or_default();
             active = None;
             crossfade = None;
@@ -1367,8 +2229,6 @@ fn run_loop(rx: Receiver<Command>) {
             }
         };
 
-        let master_gain = perceptual_volume_gain(volume_pct, muted);
-
         if let Some(cf) = crossfade.as_mut() {
             let read_b = cf
                 .incoming
@@ -1379,9 +2239,13 @@ fn run_loop(rx: Receiver<Command>) {
                 let incoming_done = cf.incoming.track_id.clone();
                 active = None;
                 crossfade = None;
-                emit_event(&OutEvent::Ended {
-                    track_id: incoming_done,
-                });
+                if sink.as_ref().is_some_and(|s| s.pending_ring_ms() > 0) {
+                    draining_eof_track = Some(incoming_done);
+                } else {
+                    emit_event(&OutEvent::Ended {
+                        track_id: incoming_done,
+                    });
+                }
                 continue;
             }
 
@@ -1396,14 +2260,17 @@ fn run_loop(rx: Receiver<Command>) {
                 let ar = if f < read_a { scratch_a[idx + 1] } else { 0.0 };
                 let bl = if f < read_b { scratch_b[idx] } else { 0.0 };
                 let br = if f < read_b { scratch_b[idx + 1] } else { 0.0 };
-                mixed.push(((al * g_out + bl * g_in) * master_gain).clamp(-1.0, 1.0));
-                mixed.push(((ar * g_out + br * g_in) * master_gain).clamp(-1.0, 1.0));
+                mixed.push((al * g_out + bl * g_in).clamp(-1.0, 1.0));
+                mixed.push((ar * g_out + br * g_in).clamp(-1.0, 1.0));
             }
             cf.elapsed_frames += mix_frames as u64;
 
-            if let Err(msg) =
-                write_or_reopen(&mut sink, &mut output_rate, &mixed, open_default_sink)
-            {
+            if let Err(msg) = write_or_reopen(
+                &mut sink,
+                &mut output_rate,
+                &mixed,
+                || open_sink_with_gain(master_gain),
+            ) {
                 emit_event(&OutEvent::Error {
                     track_id: cf.incoming.track_id.clone(),
                     code: "audio_device_error".to_string(),
@@ -1441,21 +2308,22 @@ fn run_loop(rx: Receiver<Command>) {
             if read_a == 0 {
                 let finished_id = deck.track_id.clone();
                 active = None;
-                emit_event(&OutEvent::Ended {
-                    track_id: finished_id,
-                });
+                if sink.as_ref().is_some_and(|s| s.pending_ring_ms() > 0) {
+                    draining_eof_track = Some(finished_id);
+                } else {
+                    emit_event(&OutEvent::Ended {
+                        track_id: finished_id,
+                    });
+                }
                 continue;
             }
 
-            if (master_gain - 1.0).abs() > 1e-4 {
-                for s in &mut scratch_a {
-                    *s = (*s * master_gain).clamp(-1.0, 1.0);
-                }
-            }
-
-            if let Err(msg) =
-                write_or_reopen(&mut sink, &mut output_rate, &scratch_a, open_default_sink)
-            {
+            if let Err(msg) = write_or_reopen(
+                &mut sink,
+                &mut output_rate,
+                &scratch_a,
+                || open_sink_with_gain(master_gain),
+            ) {
                 let tid = deck.track_id.clone();
                 active = None;
                 emit_event(&OutEvent::Error {
@@ -1724,5 +2592,158 @@ mod tests {
             &symphonia::core::errors::Error::Unsupported("formato desconocido"),
         );
         assert_eq!(decode_other.code(), "decode_error");
+    }
+
+    #[test]
+    fn order_socket_addrs_prefers_ipv4_while_keeping_ipv6() {
+        let v6_a: SocketAddr = "[2607:f8b0::1]:443".parse().unwrap();
+        let v4_a: SocketAddr = "142.250.1.1:443".parse().unwrap();
+        let v6_b: SocketAddr = "[2607:f8b0::2]:443".parse().unwrap();
+        let v4_b: SocketAddr = "142.250.1.2:443".parse().unwrap();
+        let ordered = order_socket_addrs(vec![v6_a, v4_a, v6_b, v4_b]);
+        assert_eq!(ordered, vec![v4_a, v4_b, v6_a, v6_b]);
+    }
+
+    #[test]
+    fn pulse_buffer_bytes_aligns_to_frame_size() {
+        // 48 kHz stereo f32 = 8 bytes/frame, 384 bytes/ms
+        let tlength = pulse_buffer_bytes(48_000, 2, 4, PULSE_TLENGTH_MS);
+        let prebuf = pulse_buffer_bytes(48_000, 2, 4, PULSE_PREBUF_MS);
+        let minreq = pulse_buffer_bytes(48_000, 2, 4, PULSE_MINREQ_MS);
+        assert_eq!(tlength % 8, 0);
+        assert_eq!(prebuf % 8, 0);
+        assert_eq!(minreq % 8, 0);
+        assert!(tlength > prebuf && prebuf > minreq);
+    }
+
+    #[test]
+    fn http_range_source_prefetches_ahead_and_streams_early() {
+        use std::net::TcpListener;
+
+        let total_size = CHUNK_SIZE * 3 + 4096;
+        let payload: Vec<u8> = (0..total_size).map(|i| (i % 251) as u8).collect();
+        let payload_srv = Arc::new(payload.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        let srv = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let data = Arc::clone(&payload_srv);
+                        thread::spawn(move || {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut req = [0u8; 2048];
+                            let n = stream.read(&mut req).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&req[..n]);
+                            let mut start = 0usize;
+                            let mut end = data.len() - 1;
+                            for line in text.lines() {
+                                if let Some(r) = line.strip_prefix("Range: bytes=") {
+                                    let parts: Vec<&str> = r.trim().split('-').collect();
+                                    if parts.len() == 2 {
+                                        start = parts[0].parse().unwrap_or(0);
+                                        end = parts[1]
+                                            .parse()
+                                            .unwrap_or(data.len() - 1)
+                                            .min(data.len() - 1);
+                                    }
+                                }
+                            }
+                            if start >= data.len() {
+                                let _ = stream.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                return;
+                            }
+                            let slice = &data[start..=end];
+                            let header = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                                slice.len(),
+                                start,
+                                end,
+                                data.len()
+                            );
+                            if stream.write_all(header.as_bytes()).is_err() {
+                                return;
+                            }
+                            // Entrega progresiva: primeros 16 KiB al instante y el resto en pasos.
+                            let head = slice.len().min(16 * 1024);
+                            let _ = stream.write_all(&slice[..head]);
+                            let _ = stream.flush();
+                            for part in slice[head..].chunks(32 * 1024) {
+                                thread::sleep(Duration::from_millis(5));
+                                if stream.write_all(part).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/audio.m4a");
+        let mut src = HttpRangeSource::open(url, "NeoFyTest/1.0".to_string()).unwrap();
+        assert_eq!(src.byte_len(), Some(total_size as u64));
+
+        // Leer los primeros 8 KiB llega de inmediato por streaming.
+        let mut head = vec![0u8; 8192];
+        src.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..], &payload[..8192]);
+
+        // Esperar un instante para que el hilo en segundo plano precargue bloques siguientes.
+        thread::sleep(Duration::from_millis(120));
+        {
+            let st = src.shared.0.lock().unwrap();
+            assert!(
+                st.chunks.contains_key(&1),
+                "El bloque 1 debería haberse precargado en segundo plano"
+            );
+        }
+
+        // Verificar lectura completa hasta el final y seek al principio.
+        let mut rest = Vec::new();
+        src.read_to_end(&mut rest).unwrap();
+        assert_eq!(head.len() + rest.len(), total_size);
+        assert_eq!(&rest[..], &payload[8192..]);
+
+        src.seek(SeekFrom::Start(CHUNK_SIZE as u64 + 17)).unwrap();
+        let mut probe = [0u8; 64];
+        src.read_exact(&mut probe).unwrap();
+        assert_eq!(&probe[..], &payload[CHUNK_SIZE + 17..CHUNK_SIZE + 17 + 64]);
+
+        drop(src);
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn http_range_source_surfaces_http_403_immediately() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let url = format!("http://{addr}/blocked.m4a");
+        let err = HttpRangeSource::open(url, "NeoFyTest/1.0".to_string())
+            .err()
+            .expect("debe devolver error 403");
+        assert_eq!(err.code(), "http_403");
+        let _ = srv.join();
     }
 }

@@ -366,30 +366,54 @@ class TrackMatcher {
   }
 
   Future<MatchEntry?> _resolverInterno(Track track) async {
-    // 1. Busqueda por ISRC si la API devolvio `external_ids.isrc`.
+    final consulta = _construirConsulta(track);
     final isrc = track.isrc?.trim();
+
+    // 1. Busqueda por ISRC si la API devolvio `external_ids.isrc`.
+    // Si tarda mas de 120 ms en red, adelantamos en paralelo la busqueda por
+    // titulo+artista para no pagar dos viajes completos cuando el ISRC no
+    // aparece en YouTube Music.
+    Future<MatchEntry?>? cancionesAdelantada;
     if (isrc != null && isrc.isNotEmpty) {
-      final porIsrc = await _buscarYValorar(
-        track,
-        '"$isrc"',
-        params: null,
-        esIsrc: true,
-      );
+      Timer? adelanto;
+      if (consulta.isNotEmpty) {
+        adelanto = Timer(const Duration(milliseconds: 120), () {
+          cancionesAdelantada = _buscarYValorar(
+            track,
+            consulta,
+            params: kInnertubeSearchSongsParams,
+          );
+        });
+      }
+      final MatchEntry? porIsrc;
+      try {
+        porIsrc = await _buscarYValorar(
+          track,
+          '"$isrc"',
+          params: null,
+          esIsrc: true,
+        );
+      } finally {
+        adelanto?.cancel();
+      }
       if (porIsrc != null) {
+        if (cancionesAdelantada != null) {
+          unawaited(cancionesAdelantada!.catchError((_) => null));
+        }
         await _guardarSiTieneId(track, porIsrc);
         return porIsrc;
       }
     }
 
-    final consulta = _construirConsulta(track);
     if (consulta.isEmpty) return null;
 
     // 2. Filtro especifico Songs en WEB_REMIX.
-    final enCanciones = await _buscarYValorar(
-      track,
-      consulta,
-      params: kInnertubeSearchSongsParams,
-    );
+    final enCanciones = await (cancionesAdelantada ??
+        _buscarYValorar(
+          track,
+          consulta,
+          params: kInnertubeSearchSongsParams,
+        ));
     if (enCanciones != null && enCanciones.confidence >= 45) {
       await _guardarSiTieneId(track, enCanciones);
       return enCanciones;
@@ -501,7 +525,7 @@ class TrackMatcher {
               if (params != null && params.isNotEmpty) 'params': params,
             }),
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 4));
       if (resp.statusCode != 200) return null;
       final decoded = jsonDecode(resp.body);
       return decoded is Map<String, dynamic>

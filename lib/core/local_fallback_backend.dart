@@ -96,7 +96,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       ? 0
       : min(_config.crossfadeSegundos * 1000, _durationMs ~/ 2);
 
-  String? _prefetchedTrackId;
+  final Set<String> _prefetchedTrackIds = <String>{};
 
   @override
   PlaybackMode get modo => PlaybackMode.fallback;
@@ -753,6 +753,33 @@ class LocalFallbackBackend implements PlaybackBackend {
     return null;
   }
 
+  List<Track> _peekProximas(int cantidad) {
+    final salida = <Track>[];
+    final vistas = <String>{};
+    void agregar(Track t) {
+      if (salida.length >= cantidad || t.id.isEmpty) return;
+      if (vistas.add(t.id)) salida.add(t);
+    }
+
+    for (final t in _userUpNext) {
+      agregar(t);
+      if (salida.length >= cantidad) return salida;
+    }
+    if (_contextTracks.isNotEmpty) {
+      var idx = _contextIndex + 1;
+      while (idx < _contextTracks.length && salida.length < cantidad) {
+        agregar(_contextTracks[idx++]);
+      }
+      if (_repeat == 'context') {
+        var envuelta = 0;
+        while (envuelta < _contextTracks.length && salida.length < cantidad) {
+          agregar(_contextTracks[envuelta++]);
+        }
+      }
+    }
+    return salida;
+  }
+
   Future<void> _reproducirPistaActual({
     required int startMs,
     required int gen,
@@ -772,11 +799,18 @@ class LocalFallbackBackend implements PlaybackBackend {
     final track = _currentTrack;
     if (track == null) return;
 
+    final yaPreparada = (startMs == 0 &&
+            _preparandoId == track.id &&
+            _preparada != null &&
+            !_preparada!.stream.isExpired)
+        ? _preparada
+        : null;
+
     _reintentoSalida?.cancel();
     _reintentosCuracion = 0;
     _preparandoId = null;
     _preparada = null;
-    _prefetchedTrackId = null;
+    _prefetchedTrackIds.clear();
     _activeVideoId = null;
     _activeClientName = null;
     _clientesExcluidosPista.clear();
@@ -795,7 +829,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     final preparada =
         (preResuelta != null && preResueltaTrackId == track.id)
             ? await preResuelta
-            : await _resolverPistaYStream(track);
+            : (yaPreparada ?? await _resolverPistaYStream(track));
     if (gen != _playGeneration) return;
     if (preparada == null) {
       if (_streamResolver.ultimoBloqueoBot) {
@@ -900,25 +934,32 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   void _precargarSiguienteSiExiste() {
-    final sig = _peekSiguiente();
-    if (sig == null || sig.id == _prefetchedTrackId) return;
-    _prefetchedTrackId = sig.id;
-    unawaited(() async {
-      final match = await _matcher.resolveTrack(sig);
-      if (match != null) {
-        _streamResolver.precache(match.videoId);
+    for (final sig in _peekProximas(2)) {
+      if (!_prefetchedTrackIds.add(sig.id)) continue;
+      if (_prefetchedTrackIds.length > 6) {
+        _prefetchedTrackIds.remove(_prefetchedTrackIds.first);
       }
-    }());
+      unawaited(() async {
+        final match = await _matcher.resolveTrack(sig);
+        if (match != null) {
+          _streamResolver.precache(match.videoId);
+        }
+      }());
+    }
   }
 
-  Future<void> _prepararMezcla(Track siguiente, int gen) async {
+  Future<void> _prepararSiguiente(
+    Track siguiente,
+    int gen, {
+    required bool paraMezcla,
+  }) async {
     _preparandoId = siguiente.id;
     _preparada = null;
     bool vigente() =>
         gen == _playGeneration &&
         _preparandoId == siguiente.id &&
         _peekSiguiente()?.uri == siguiente.uri &&
-        _crossfadeMs > 0;
+        (!paraMezcla || _crossfadeMs > 0);
     try {
       final audio = await _resolverPistaYStream(siguiente);
       if (audio == null || !vigente()) return;
@@ -930,7 +971,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       );
       if (!lista || !vigente()) return;
       _preparada = audio;
-      _intentarMezcla();
+      if (paraMezcla) _intentarMezcla();
     } catch (_) {
       // Si falla la precarga, la pista sigue hasta el final y next reintenta.
     }
@@ -940,12 +981,24 @@ class LocalFallbackBackend implements PlaybackBackend {
     final fade = _crossfadeMs;
     final restante = _durationMs - _positionMs;
     final siguiente = _peekSiguiente();
-    if (!_isPlaying || _repeat == 'track' || siguiente == null ||
-        fade < 200 || restante < 200 || restante > 25000) {
+    if (!_isPlaying || _repeat == 'track' || siguiente == null || restante < 200) {
       return;
     }
+    if (fade < 200) {
+      // Sin crossfade, preabrir el siguiente tramo 15 s antes del final hace
+      // que el salto al acabar sea instantáneo sin esperar a red ni probe.
+      if (restante <= 15000 && _preparandoId != siguiente.id) {
+        unawaited(
+          _prepararSiguiente(siguiente, _playGeneration, paraMezcla: false),
+        );
+      }
+      return;
+    }
+    if (restante > 25000) return;
     if (_preparandoId != siguiente.id) {
-      unawaited(_prepararMezcla(siguiente, _playGeneration));
+      unawaited(
+        _prepararSiguiente(siguiente, _playGeneration, paraMezcla: true),
+      );
       return;
     }
     final audio = _preparada;

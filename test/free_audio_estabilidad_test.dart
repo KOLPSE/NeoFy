@@ -725,4 +725,175 @@ void main() {
     expect(player.state.isPlaying, isTrue);
     expect(player.colaFallback.map((t) => t.id), contains('hap'));
   });
+
+  test('AudioStreamResolver recuerda el cliente que funciona y enfría los que fallan en Innertube', () async {
+    var ahora = DateTime(2026, 12, 23, 19, 0);
+    final intentos = <String>[];
+    final resolver = AudioStreamResolver(
+      clock: () => ahora,
+      enableYtDlpFallback: false,
+      playerPostFn: (videoId, clientName, body, headers, timeout) async {
+        intentos.add('$videoId:$clientName');
+        if (clientName == 'ANDROID_VR') {
+          return {'playabilityStatus': {'status': 'UNPLAYABLE'}};
+        }
+        return {
+          'playabilityStatus': {'status': 'OK'},
+          'streamingData': {
+            'expiresInSeconds': '21600',
+            'adaptiveFormats': [
+              {
+                'url': 'https://cdn.test/$clientName/$videoId.m4a',
+                'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                'bitrate': 128000,
+              },
+            ],
+          },
+        };
+      },
+    );
+    addTearDown(resolver.dispose);
+
+    // Primera pista: ANDROID_VR falla y cae a VISIONOS.
+    final s1 = await resolver.resolve('v1');
+    expect(s1?.clientName, 'VISIONOS');
+    expect(intentos, ['v1:ANDROID_VR', 'v1:VISIONOS']);
+
+    // Segunda pista: va directo a VISIONOS sin perder tiempo en ANDROID_VR.
+    intentos.clear();
+    final s2 = await resolver.resolve('v2');
+    expect(s2?.clientName, 'VISIONOS');
+    expect(intentos, ['v2:VISIONOS']);
+
+    // Si VISIONOS falla después y ANDROID_VR vuelve a fallar una 2ª vez, entra en enfriamiento.
+    ahora = ahora.add(const Duration(seconds: 1));
+    resolver.reportarErrorHttp403('VISIONOS', videoId: 'v2');
+    intentos.clear();
+    final s3 = await resolver.resolve(
+      'v3',
+      excluirClientes: const {'VISIONOS'},
+    );
+    expect(s3?.clientName, 'ANDROID');
+    expect(intentos, ['v3:ANDROID_VR', 'v3:ANDROID']);
+
+    // Cuarta pista sin excluir VISIONOS: ANDROID va primero por preferido y
+    // ANDROID_VR está en enfriamiento Innertube (no se reintenta primero).
+    intentos.clear();
+    final s4 = await resolver.resolve('v4');
+    expect(s4?.clientName, 'ANDROID');
+    expect(intentos, ['v4:ANDROID']);
+  });
+
+  test('LocalFallbackBackend precarga las 2 siguientes pistas y preabre la próxima al final sin crossfade', () async {
+    final tmp = Directory.systemTemp.createTempSync('neofy_preopen_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final config = AppConfig(modoTransicion: ModoTransicion.desactivado);
+    final mockHttp = MockClient((_) async => http.Response('{}', 200));
+    final api = SpotifyApi(
+      SpotifyAuth(config, cliente: mockHttp, directorio: tmp),
+      cliente: mockHttp,
+    );
+    final sidecar = _SidecarSpy();
+    addTearDown(sidecar.dispose);
+
+    final preparados = <String>[];
+    final spyPreparacion = _SidecarConPreparacion(preparados);
+    addTearDown(spyPreparacion.dispose);
+
+    final cache = MatchCache(persistToDisk: false);
+    for (final id in const ['t1', 't2', 't3']) {
+      await cache.put(
+        MatchEntry(
+          spotifyTrackId: id,
+          videoId: 'vid_$id',
+          title: 'Track $id',
+          channel: 'Artist $id',
+          confidence: 95,
+          verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+    final matcher = TrackMatcher(
+      cache: cache,
+      httpClient: mockHttp,
+      searchFn: (_, {params}) async => null,
+    );
+    addTearDown(matcher.dispose);
+    final resueltos = <String>[];
+    final resolver = AudioStreamResolver(
+      httpClient: mockHttp,
+      enableYtDlpFallback: false,
+      playerPostFn: (videoId, clientName, body, headers, timeout) async {
+        resueltos.add(videoId);
+        return {
+          'streamingData': {
+            'expiresInSeconds': '21600',
+            'adaptiveFormats': [
+              {
+                'url': 'https://audio.test/$videoId.m4a',
+                'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                'bitrate': 128000,
+                'approxDurationMs': '180000',
+              },
+            ],
+          },
+        };
+      },
+    );
+    addTearDown(resolver.dispose);
+
+    final backend = LocalFallbackBackend(
+      api: api,
+      config: config,
+      catalog: api.catalog,
+      matcher: matcher,
+      streamResolver: resolver,
+      sidecar: spyPreparacion,
+      onEstado: _ignorarEstado,
+      onError: (_) {},
+    );
+    addTearDown(backend.dispose);
+
+    await backend.playLista(
+      const ['spotify:track:t1', 'spotify:track:t2', 'spotify:track:t3'],
+      pistas: [_pista('t1'), _pista('t2'), _pista('t3')],
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    // Tanto la siguiente (t2) como la subsiguiente (t3) quedan precacheadas.
+    expect(resueltos, containsAll(['vid_t1', 'vid_t2', 'vid_t3']));
+    expect(preparados, isEmpty);
+
+    // Al acercarse al final de t1 sin crossfade, preabre t2 en el sidecar.
+    spyPreparacion.emitir(
+      const AudioStateEvent(
+        status: 'playing',
+        trackId: 't1',
+        positionMs: 168000,
+        durationMs: 180000,
+        crossfadeActive: false,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(preparados, ['t2']);
+  });
+}
+
+class _SidecarConPreparacion extends _SidecarSpy {
+  _SidecarConPreparacion(this.preparados);
+
+  final List<String> preparados;
+
+  void emitir(AudioSidecarEvent ev) => _ctrl.add(ev);
+
+  @override
+  Future<bool> prepareCrossfade({
+    required String url,
+    required String trackId,
+    String? userAgent,
+    String? mimeType,
+  }) async {
+    preparados.add(trackId);
+    return true;
+  }
 }
