@@ -11,16 +11,26 @@ class VolumenLocal {
   VolumenLocal({
     MethodChannel? canal,
     this._pactl,
+    this.pidReproductor,
   }) : _canal = canal ?? kCanalVolumenSesion;
 
   final MethodChannel _canal;
   final Future<String> Function(List<String> args)? _pactl;
 
+  /// En Windows todos los procesos de NeoFy comparten ejecutable, así que la
+  /// sesión de audio se busca por pid.
+  final int? Function()? pidReproductor;
+
   Future<bool> aplicar(int percent) async {
     final nivel = percent.clamp(0, 100);
     try {
       if (Platform.isWindows) {
-        final ok = await _canal.invokeMethod<bool>('set', {'percent': nivel});
+        final pid = pidReproductor?.call();
+        if (pid == null) return false;
+        final ok = await _canal.invokeMethod<bool>('set', {
+          'pid': pid,
+          'percent': nivel,
+        });
         return ok == true;
       }
       if (Platform.isLinux) {

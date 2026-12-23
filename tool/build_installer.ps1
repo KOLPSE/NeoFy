@@ -6,9 +6,8 @@ Set-Location $raiz
 
 function Paso($texto) { Write-Host "`n=== $texto ===" -ForegroundColor Cyan }
 
-$librespot = "tool\librespot-build\bin\librespot.exe"
-$sidecar   = "tool\metadata-sidecar\target\release\metadata-sidecar.exe"
-$fallback  = "tool\audio-fallback-sidecar\target\release\audio-fallback-sidecar.exe"
+$auxiliares = @('neofy_reproductor', 'neofy_metadatos', 'neofy_respaldo') |
+  ForEach-Object { "tool\librespot-build\bin\$_.dll" }
 
 $flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
 if (-not $flutter -and $env:FLUTTER_ROOT) {
@@ -30,7 +29,7 @@ Paso "Compilando los sidecars"
 $dartSdk = Join-Path (Split-Path -Parent $flutter) 'dart.bat'
 & powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1 -DartSdk $dartSdk
 if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
-foreach ($f in @($librespot, $sidecar, $fallback)) {
+foreach ($f in $auxiliares) {
   if (-not (Test-Path $f)) { throw "No se encuentra $f" }
 }
 
@@ -68,13 +67,15 @@ try {
 $release = "build\windows\x64\runner\Release"
 
 Paso "Copiando los sidecars junto al ejecutable"
-Copy-Item $librespot $release -Force
-Copy-Item $sidecar   $release -Force
-Copy-Item $fallback  $release -Force
-foreach ($n in @('librespot.exe', 'metadata-sidecar.exe', 'audio-fallback-sidecar.exe')) {
+Copy-Item $auxiliares $release -Force
+foreach ($f in $auxiliares) {
+  $n = Split-Path -Leaf $f
   if (-not (Test-Path (Join-Path $release $n))) { throw "No llegó $n al Release" }
 }
-Get-ChildItem $release -Filter *.exe | ForEach-Object {
+# Un .exe suelto volvería a salir aparte en el Administrador de tareas.
+$sueltos = Get-ChildItem $release -Filter *.exe | Where-Object Name -ne 'neofy.exe'
+if ($sueltos) { throw "Sobran ejecutables en el Release: $($sueltos.Name -join ', ')" }
+Get-ChildItem $release -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object {
   "  {0,-24} {1,7:N1} MB" -f $_.Name, ($_.Length / 1MB)
 }
 

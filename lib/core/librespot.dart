@@ -175,6 +175,8 @@ class LibrespotManager extends ChangeNotifier {
   }
 
   static File? findBinary() {
+    final dll = bibliotecaAuxiliar('neofy_reproductor');
+    if (dll != null) return dll;
     final nombre = 'librespot$sufijoEjecutable';
     final candidates = <String>[
       p.join(p.dirname(Platform.resolvedExecutable), nombre),
@@ -251,10 +253,10 @@ class LibrespotManager extends ChangeNotifier {
     try {
       await actualizarTransiciones();
       if (generacion != _generacion) return;
-      final proc = await Process.start(
-        bin.path,
+      final proc = await lanzarAuxiliar(
+        bin,
         args,
-        environment: {
+        entorno: {
           'TOKIO_WORKER_THREADS': '2',
           'NEOFY_TRANSITIONS_FILE': _archivoTransiciones.path,
         },

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'core/ambito_linux.dart';
 import 'core/app_config.dart';
 import 'core/art_cache.dart';
 import 'core/audio_device.dart';
@@ -38,6 +39,7 @@ import 'core/track_matcher.dart';
 import 'core/traductor.dart';
 import 'core/ultima_reproduccion.dart';
 import 'core/updater.dart';
+import 'core/volumen_local.dart';
 import 'ui/atajos.dart';
 import 'ui/cristal.dart';
 import 'ui/login_screen.dart';
@@ -78,6 +80,7 @@ Future<void> main(List<String> args) async {
     exit(0);
   }
 
+  await agruparProcesosEnLinux();
   await instalarCertificadosTls();
 
   final config = await AppConfig.load();
@@ -172,7 +175,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _auth,
     localeEfectivo: () => localeSpotifyEfectivo(widget.config.idiomaPreferido),
   );
-  late final PlayerController _player = PlayerController(_api, widget.config);
+  late final PlayerController _player = PlayerController(
+    _api,
+    widget.config,
+    volumenLocal: VolumenLocal(pidReproductor: () => _librespot.pid),
+  );
   late final LocalFallbackBackend _fallbackBackend = LocalFallbackBackend(
     api: _api,
     config: widget.config,

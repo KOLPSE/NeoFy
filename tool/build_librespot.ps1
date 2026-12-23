@@ -4,7 +4,6 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $root 'tool\librespot-build'
-$version = '0.8.0'
 if (-not $DartSdk -and $env:FLUTTER_ROOT) {
   $DartSdk = Join-Path $env:FLUTTER_ROOT 'bin\dart.bat'
 }
@@ -53,13 +52,51 @@ function Limpiar-CacheCargo {
   }
 }
 
-$argsCargo = @(
-  'install', '--path', $fuente, '--force',
-  '--locked',
-  '--no-default-features',
-  '--features', $features,
-  '--root', $installRoot
-)
+# Compila un auxiliar como DLL (examples\<nombre>.rs) y la deja en
+# tool\librespot-build\bin. No son .exe a propósito: los ejecuta neofy.exe para
+# que el Administrador de tareas los agrupe con la app.
+function Compilar-Auxiliar($carpeta, $nombre, $opciones) {
+  Write-Host "Compilando $nombre..."
+  $argsCargo = @('build', '--release', '--manifest-path', (Join-Path $carpeta 'Cargo.toml'),
+    '--example', $nombre) + $opciones
+  $previa = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & cargo @argsCargo
+    if ($LASTEXITCODE -ne 0) {
+      Limpiar-CacheCargo
+      & cargo @argsCargo
+    }
+    $codigo = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previa
+  }
+  if ($codigo -ne 0) { throw "Falló la compilación de $nombre (código $codigo)" }
+
+  $salida = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $carpeta 'target' }
+  $dll = Join-Path $salida "release\examples\$nombre.dll"
+  if (-not (Test-Path $dll)) { throw "La compilacion termino pero no aparece $dll" }
+  $bin = Join-Path $installRoot 'bin'
+  New-Item -ItemType Directory -Force -Path $bin | Out-Null
+  Copy-Item $dll $bin -Force
+  $mb = [math]::Round((Get-Item $dll).Length / 1MB, 1)
+  Write-Host "$nombre listo ($mb MB)"
+}
+
+Copy-Item (Join-Path $PSScriptRoot 'librespot\neofy_reproductor.rs') (Join-Path $fuente 'examples') -Force
+$manifiesto = Join-Path $fuente 'Cargo.toml'
+if (-not (Select-String -LiteralPath $manifiesto -SimpleMatch 'neofy_reproductor' -Quiet)) {
+  [IO.File]::AppendAllText($manifiesto,
+    "`n[[example]]`nname = `"neofy_reproductor`"`ncrate-type = [`"cdylib`"]`n")
+}
+
+if ($env:CI -eq 'true') {
+  $ErrorActionPreference = 'Continue'
+  & cargo test --locked --manifest-path (Join-Path $fuente 'Cargo.toml') -p librespot-playback --lib --no-default-features --features $features
+  $codigoPruebas = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($codigoPruebas -ne 0) { throw 'Fallaron las pruebas del motor de audio.' }
+}
 
 $prevOptLevel = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
 $prevLto = $env:CARGO_PROFILE_RELEASE_LTO
@@ -67,105 +104,16 @@ $prevStrip = $env:CARGO_PROFILE_RELEASE_STRIP
 $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = 'z'
 $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
 $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
-
 try {
-  $ErrorActionPreference = 'Continue'
-  if ($env:CI -eq 'true') {
-    & cargo test --locked --manifest-path (Join-Path $fuente 'Cargo.toml') -p librespot-playback --lib --no-default-features --features $features
-    if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del motor de audio.' }
-  }
-  & cargo @argsCargo
-  $codigoCargo = $LASTEXITCODE
-  $ErrorActionPreference = 'Stop'
-  if ($codigoCargo -ne 0) {
-    Limpiar-CacheCargo
-    $ErrorActionPreference = 'Continue'
-    & cargo @argsCargo
-    $codigoCargo = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($codigoCargo -ne 0) { throw "Falló cargo install librespot (código $codigoCargo)" }
-  }
+  Compilar-Auxiliar $fuente 'neofy_reproductor' @('--locked', '--no-default-features', '--features', $features)
 } finally {
   $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $prevOptLevel
   $env:CARGO_PROFILE_RELEASE_LTO = $prevLto
   $env:CARGO_PROFILE_RELEASE_STRIP = $prevStrip
 }
 
-$exe = Join-Path $installRoot 'bin\librespot.exe'
-if (-not (Test-Path $exe)) {
-    throw "La compilacion termino pero no aparece $exe"
-}
+Compilar-Auxiliar (Join-Path $PSScriptRoot 'metadata-sidecar') 'neofy_metadatos' @()
+Compilar-Auxiliar (Join-Path $PSScriptRoot 'audio-fallback-sidecar') 'neofy_respaldo' @()
 
-$size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-Write-Output "librespot $version listo en $exe ($size MB)"
-
-Write-Output ""
-Write-Output "Compilando el sidecar de metadatos..."
-
-$manifestSidecar = Join-Path $root 'tool\metadata-sidecar\Cargo.toml'
-$ErrorActionPreference = 'Continue'
-& cargo build --release --manifest-path $manifestSidecar
-$codigoSidecar = $LASTEXITCODE
-$ErrorActionPreference = 'Stop'
-if ($codigoSidecar -ne 0) {
-  Limpiar-CacheCargo
-  $ErrorActionPreference = 'Continue'
-  & cargo build --release --manifest-path $manifestSidecar
-  $codigoSidecar = $LASTEXITCODE
-  $ErrorActionPreference = 'Stop'
-  if ($codigoSidecar -ne 0) { throw "Falló cargo build metadata-sidecar (código $codigoSidecar)" }
-}
-
-$sidecarBuild = if ($env:CARGO_TARGET_DIR) {
-  Join-Path $env:CARGO_TARGET_DIR 'release\metadata-sidecar.exe'
-} else {
-  Join-Path $root 'tool\metadata-sidecar\target\release\metadata-sidecar.exe'
-}
-if (-not (Test-Path $sidecarBuild)) {
-    throw "La compilacion termino pero no aparece $sidecarBuild"
-}
-
-$sidecar = Join-Path $root 'tool\metadata-sidecar\target\release\metadata-sidecar.exe'
-if ($env:CARGO_TARGET_DIR) {
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $sidecar) | Out-Null
-  Copy-Item $sidecarBuild $sidecar -Force
-}
-
-$sizeSidecar = [math]::Round((Get-Item $sidecar).Length / 1MB, 1)
-Write-Output "metadata-sidecar listo en $sidecar ($sizeSidecar MB)"
-Write-Output ""
-Write-Output "Compilando audio-fallback-sidecar..."
-
-$manifestFallback = Join-Path $root 'tool\audio-fallback-sidecar\Cargo.toml'
-$ErrorActionPreference = 'Continue'
-& cargo build --release --manifest-path $manifestFallback
-$codigoFallback = $LASTEXITCODE
-$ErrorActionPreference = 'Stop'
-if ($codigoFallback -ne 0) {
-  Limpiar-CacheCargo
-  $ErrorActionPreference = 'Continue'
-  & cargo build --release --manifest-path $manifestFallback
-  $codigoFallback = $LASTEXITCODE
-  $ErrorActionPreference = 'Stop'
-  if ($codigoFallback -ne 0) { throw "Falló cargo build audio-fallback-sidecar (código $codigoFallback)" }
-}
-
-$fallbackBuild = if ($env:CARGO_TARGET_DIR) {
-  Join-Path $env:CARGO_TARGET_DIR 'release\audio-fallback-sidecar.exe'
-} else {
-  Join-Path $root 'tool\audio-fallback-sidecar\target\release\audio-fallback-sidecar.exe'
-}
-if (-not (Test-Path $fallbackBuild)) {
-  throw "La compilacion termino pero no aparece $fallbackBuild"
-}
-
-$fallback = Join-Path $root 'tool\audio-fallback-sidecar\target\release\audio-fallback-sidecar.exe'
-if ($env:CARGO_TARGET_DIR) {
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fallback) | Out-Null
-  Copy-Item $fallbackBuild $fallback -Force
-}
-
-$sizeFallback = [math]::Round((Get-Item $fallback).Length / 1MB, 1)
-Write-Output "audio-fallback-sidecar listo en $fallback ($sizeFallback MB)"
 Write-Output ""
 Write-Output "Listo. Ahora: flutter build windows --release"

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import 'prioridad_proceso.dart';
 import 'procesos.dart';
+import 'volumen_local.dart';
 
 enum FallbackSidecarStatus { idle, starting, running, failed }
 
@@ -153,6 +154,9 @@ class AudioFallbackSidecar implements AudioSidecarClient {
       if (f.existsSync()) return f;
     }
 
+    final dll = bibliotecaAuxiliar('neofy_respaldo');
+    if (dll != null) return dll;
+
     final exeName = '$_nombreProceso$sufijoEjecutable';
     final candidatos = <String>[
       p.join(File(Platform.resolvedExecutable).parent.path, exeName),
@@ -220,11 +224,7 @@ class AudioFallbackSidecar implements AudioSidecarClient {
       final starter = _startProcessFn;
       final proc = starter != null
           ? await starter(bin.path, const <String>[])
-          : await Process.start(
-              bin.path,
-              const <String>[],
-              mode: ProcessStartMode.normal,
-            );
+          : await lanzarAuxiliar(bin, const <String>[]);
       if (_deteniendo || _disposed) {
         await _matarProceso(proc);
         olvidarPid(_nombreProceso);
@@ -236,6 +236,7 @@ class AudioFallbackSidecar implements AudioSidecarClient {
       if (_startProcessFn == null) {
         subirPrioridadDeAudio(proc.pid);
       }
+      _sesionAlMaximo = false;
       _readyCompleter = Completer<void>();
 
       proc.stdout
@@ -313,6 +314,21 @@ class AudioFallbackSidecar implements AudioSidecarClient {
     }
   }
 
+  bool _sesionAlMaximo = false;
+
+  /// Windows recuerda el volumen por ejecutable, y este proceso comparte el
+  /// suyo con el reproductor: sin esto heredaría su volumen y se sumaría al
+  /// que ya aplica este motor.
+  Future<void> _subirSesionAlMaximo() async {
+    if (!Platform.isWindows || _sesionAlMaximo || _startProcessFn != null) {
+      return;
+    }
+    _sesionAlMaximo = true;
+    final proceso = pid;
+    final ok = await VolumenLocal(pidReproductor: () => proceso).aplicar(100);
+    if (!ok && proceso == pid) _sesionAlMaximo = false;
+  }
+
   void _onStdoutLine(String line) {
     if (_disposed || _events.isClosed) return;
     final trimmed = line.trim();
@@ -333,6 +349,7 @@ class AudioFallbackSidecar implements AudioSidecarClient {
             _terminarPreparacion(m['success'] == true);
           }
         case 'state':
+          unawaited(_subirSesionAlMaximo());
           _emitEvent(
             AudioStateEvent(
               status: m['status']?.toString() ?? 'playing',

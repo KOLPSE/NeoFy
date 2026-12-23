@@ -58,6 +58,8 @@ class MetadataSidecar extends ChangeNotifier {
   int? get pid => _proc?.pid;
 
   static File? findBinary() {
+    final dll = bibliotecaAuxiliar('neofy_metadatos');
+    if (dll != null) return dll;
     final nombre = 'metadata-sidecar$sufijoEjecutable';
     final candidatos = <File>[
       File(p.join(p.dirname(Platform.resolvedExecutable), nombre)),
@@ -86,7 +88,7 @@ class MetadataSidecar extends ChangeNotifier {
     await matarHuerfano('metadata-sidecar', bin);
 
     try {
-      final proc = await Process.start(bin.path, ['$puerto']);
+      final proc = await lanzarAuxiliar(bin, ['$puerto']);
       _proc = proc;
       anotarPid('metadata-sidecar', proc.pid);
 

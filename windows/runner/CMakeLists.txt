@@ -11,6 +11,7 @@ add_executable(${BINARY_NAME} WIN32
   "volumen_sesion.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "proceso_auxiliar.cpp"
   "system_media.cpp"
   "thumb_bar.cpp"
   "utils.cpp"

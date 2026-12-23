@@ -7,6 +7,42 @@ import 'app_config.dart';
 
 final String sufijoEjecutable = Platform.isWindows ? '.exe' : '';
 
+/// Auxiliares de Windows: son DLL que ejecuta otra instancia de `neofy.exe`
+/// (windows/runner/proceso_auxiliar.h). Al compartir ejecutable con la app, el
+/// Administrador de tareas los muestra dentro del grupo de NeoFy.
+///
+/// Devuelve la DLL [nombre] si está junto al ejecutable; `null` en Linux o si
+/// falta.
+File? bibliotecaAuxiliar(String nombre) {
+  if (!Platform.isWindows) return null;
+  final f = File(p.join(p.dirname(Platform.resolvedExecutable), '$nombre.dll'));
+  return f.existsSync() ? f : null;
+}
+
+bool esBiblioteca(File binario) =>
+    p.extension(binario.path).toLowerCase() == '.dll';
+
+/// Lanza un auxiliar: tal cual si es un ejecutable, o dentro de otra instancia
+/// de NeoFy si es una DLL.
+Future<Process> lanzarAuxiliar(
+  File binario,
+  List<String> args, {
+  Map<String, String> entorno = const {},
+}) {
+  if (!esBiblioteca(binario)) {
+    return Process.start(binario.path, args, environment: entorno);
+  }
+  return Process.start(
+    Platform.resolvedExecutable,
+    args,
+    environment: {
+      ...entorno,
+      'NEOFY_PROCESO': p.basenameWithoutExtension(binario.path),
+      'NEOFY_PADRE': '$pid',
+    },
+  );
+}
+
 final String _nul = String.fromCharCode(0);
 
 Directory _dirDePids() {
@@ -40,6 +76,8 @@ void olvidarPid(String nombre) {
 
 Future<void> matarHuerfano(String nombre, File? binario) async {
   if (Platform.isWindows) {
+    // Los auxiliares en DLL se cierran solos con NeoFy: no dejan huérfanos.
+    if (binario != null && esBiblioteca(binario)) return;
     if (kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1') {
       return;
     }

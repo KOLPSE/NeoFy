@@ -57,6 +57,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Flutter y los plugins se cargan al usarlos: las instancias auxiliares de
+# neofy.exe no los necesitan y asi no gastan su memoria.
+target_link_libraries(${BINARY_NAME} PRIVATE "delayimp.lib")
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:flutter_windows.dll")
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:${plugin}_plugin.dll")
+endforeach()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
@@ -87,40 +95,19 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
-# librespot.exe: el sidecar que reproduce el audio de verdad. Va junto al
-# ejecutable porque es ahi donde LibrespotManager.findBinary() lo busca en
-# release. Se compila aparte con tool\build_librespot.ps1; si no esta, el build
-# no falla (la app avisa en tiempo de ejecucion y dice como generarlo).
-set(LIBRESPOT_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../tool/librespot-build/bin/librespot.exe")
-if(EXISTS "${LIBRESPOT_EXE}")
-  install(PROGRAMS "${LIBRESPOT_EXE}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-else()
-  message(WARNING "No se encuentra librespot.exe; ejecuta tool\\build_librespot.ps1 antes de empaquetar.")
-endif()
-
-# metadata-sidecar.exe: lee por el protocolo interno lo que la Web API deniega
-# con 403 (el contenido de playlists ajenas). Tambien opcional: sin el, la app
-# funciona igual salvo esas playlists.
-set(METADATA_SIDECAR_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../tool/metadata-sidecar/target/release/metadata-sidecar.exe")
-if(EXISTS "${METADATA_SIDECAR_EXE}")
-  install(PROGRAMS "${METADATA_SIDECAR_EXE}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-else()
-  message(WARNING "No se encuentra metadata-sidecar.exe; compilalo con: cargo build --release --manifest-path tool/metadata-sidecar/Cargo.toml")
-endif()
-
-# audio-fallback-sidecar.exe: motor de audio ligero para cuentas Free y respaldo.
-set(AUDIO_FALLBACK_SIDECAR_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../tool/audio-fallback-sidecar/target/release/audio-fallback-sidecar.exe")
-if(EXISTS "${AUDIO_FALLBACK_SIDECAR_EXE}")
-  install(PROGRAMS "${AUDIO_FALLBACK_SIDECAR_EXE}"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-else()
-  message(WARNING "No se encuentra audio-fallback-sidecar.exe; compilalo con: cargo build --release --manifest-path tool/audio-fallback-sidecar/Cargo.toml")
-endif()
+# Los auxiliares (reproductor, metadatos y audio de respaldo) son DLL que ejecuta
+# otra instancia de neofy.exe, para que el Administrador de tareas los agrupe con
+# la app (runner/proceso_auxiliar.h). Se compilan aparte con
+# tool\build_librespot.ps1; si falta alguna, el build no falla y la app avisa.
+foreach(auxiliar neofy_reproductor neofy_metadatos neofy_respaldo)
+  set(AUXILIAR_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../tool/librespot-build/bin/${auxiliar}.dll")
+  if(EXISTS "${AUXILIAR_DLL}")
+    install(FILES "${AUXILIAR_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  else()
+    message(WARNING "No se encuentra ${auxiliar}.dll; ejecuta tool\\build_librespot.ps1 antes de empaquetar.")
+  endif()
+endforeach()
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")

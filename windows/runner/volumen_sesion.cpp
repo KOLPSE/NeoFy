@@ -3,33 +3,11 @@
 #include <windows.h>
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
-#include <string>
 
 namespace {
 
-bool EsLibrespot(DWORD pid) {
-  HANDLE proceso =
-      ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (proceso == nullptr) {
-    return false;
-  }
-  wchar_t ruta[MAX_PATH];
-  DWORD tam = MAX_PATH;
-  bool ok = false;
-  if (::QueryFullProcessImageNameW(proceso, 0, ruta, &tam)) {
-    std::wstring s(ruta, tam);
-    for (auto& c : s) {
-      if (c >= L'A' && c <= L'Z') {
-        c = static_cast<wchar_t>(c - L'A' + L'a');
-      }
-    }
-    ok = s.size() >= 13 && s.rfind(L"librespot.exe") == s.size() - 13;
-  }
-  ::CloseHandle(proceso);
-  return ok;
-}
-
-bool AplicarEnDispositivo(IMMDevice* dispositivo, float nivel, bool* encontrado) {
+bool AplicarEnDispositivo(IMMDevice* dispositivo, DWORD proceso, float nivel,
+                          bool* encontrado) {
   IAudioSessionManager2* manager = nullptr;
   HRESULT hr = dispositivo->Activate(__uuidof(IAudioSessionManager2),
                                      CLSCTX_ALL, nullptr,
@@ -61,7 +39,7 @@ bool AplicarEnDispositivo(IMMDevice* dispositivo, float nivel, bool* encontrado)
     }
     DWORD pid = 0;
     control2->GetProcessId(&pid);
-    if (pid != 0 && EsLibrespot(pid)) {
+    if (pid == proceso) {
       ISimpleAudioVolume* volumen = nullptr;
       hr = control2->QueryInterface(__uuidof(ISimpleAudioVolume),
                                     reinterpret_cast<void**>(&volumen));
@@ -80,7 +58,10 @@ bool AplicarEnDispositivo(IMMDevice* dispositivo, float nivel, bool* encontrado)
 
 }
 
-bool SetVolumenLibrespot(int percent) {
+bool SetVolumenProceso(unsigned long proceso, int percent) {
+  if (proceso == 0) {
+    return false;
+  }
   const float nivel = percent < 0 ? 0.0f : (percent > 100 ? 1.0f : percent / 100.0f);
 
   IMMDeviceEnumerator* enumerator = nullptr;
@@ -99,7 +80,7 @@ bool SetVolumenLibrespot(int percent) {
     for (UINT i = 0; i < n; i++) {
       IMMDevice* dispositivo = nullptr;
       if (SUCCEEDED(coleccion->Item(i, &dispositivo)) && dispositivo != nullptr) {
-        AplicarEnDispositivo(dispositivo, nivel, &encontrado);
+        AplicarEnDispositivo(dispositivo, proceso, nivel, &encontrado);
         dispositivo->Release();
       }
     }
