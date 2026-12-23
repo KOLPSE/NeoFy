@@ -1,11 +1,9 @@
 ## Features
 
-- El diagnóstico de audio indica en Linux si PipeWire o PulseAudio responden.
+- El motor alternativo precarga las dos siguientes canciones y prepara la próxima antes de que acabe la actual para enlazar sin esperas.
 
 ## Fixes
 
-- El reproductor ya no se queda en «cargando» cuando Spotify rechaza una canción. Pasa a la siguiente.
-- Si Spotify rechaza tres canciones seguidas, NeoFy cambia al motor alternativo. Les ocurre a algunas cuentas, también con Premium.
-- En Linux, si PipeWire o PulseAudio se cierran mientras suena la música, NeoFy la retoma cuando vuelven. Si tardan más de 10 segundos, avisa y pausa.
-- Con el motor alternativo, perder la salida de audio ya no hace saltar las canciones de la lista.
-- En Linux, el volumen responde también con el sistema en un idioma distinto del inglés.
+- En Linux, la música deja de entrecortarse: el motor alternativo descarga el audio en segundo plano con búfer dedicado para PipeWire/PulseAudio, y librespot usa un búfer explícito más estable.
+- Las canciones tardan menos en empezar a sonar: el motor alternativo arranca en cuanto llegan los primeros datos, prioriza IPv4 cuando IPv6 tarda y recuerda qué fuente de audio funciona en la sesión.
+- Pausar, buscar en la barra o cambiar de canción limpia al instante el audio pendiente y cancela las cargas anteriores.
