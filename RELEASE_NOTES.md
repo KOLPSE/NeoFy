@@ -1,13 +1,10 @@
 ## Features
 
-- En Android puedes entrar con **tu propia API key de Spotify** (el Client ID, el mismo que en escritorio). También se añade desde **Ajustes → Cuenta**, sin cerrar la sesión.
-- Se mantiene la entrada sin API key, también para cuentas sin Premium.
+- En el Administrador de tareas de Windows, NeoFy aparece como **un solo grupo**: al desplegarlo se ven la app, el reproductor y los metadatos, y la memoria y la CPU salen sumadas.
+- En Linux, los monitores del sistema que agrupan por aplicación muestran juntos todos los procesos de NeoFy, también si abres el AppImage directamente.
+- En Android no cambia nada: NeoFy ya funcionaba en un único proceso.
 
 ## Fixes
 
-- Inicio, la biblioteca y las listas de Android se ven nada más abrir con lo de la última vez, y se ponen al día solas.
-- Las portadas se guardan en el móvil y no se vuelven a descargar.
-- En Android, el control de memoria ya no vacía las portadas una y otra vez.
-- La canción que tocas se ve al momento, y la siguiente se prepara a los pocos segundos para que saltar sea inmediato.
-- Si tocas una canción mientras NeoFy conecta, empieza a sonar en cuanto entra la sesión.
-- La cola y los dispositivos de Android ya no esperan a la API compartida de Spotify.
+- En Windows, si NeoFy se cierra de golpe, el reproductor se cierra con él y la música no se queda sonando.
+- En el mezclador de volumen de Windows, el sonido sale con el nombre de NeoFy.
