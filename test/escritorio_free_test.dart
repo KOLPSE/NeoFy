@@ -83,6 +83,8 @@ void main() {
   group('Biblioteca Free', () {
     late Directory tmp;
     setUp(() => tmp = Directory.systemTemp.createTempSync('neofy_desktop_'));
+    // saveClientToken puede seguir escribiendo cuando acaba la petición.
+    // Cerrar el archivo antes de borrar la carpeta temporal en Windows.
     tearDown(() async => tmp.delete(recursive: true));
 
     test('listas públicas y privadas, con URI en la envoltura o la lista', () async {
@@ -108,6 +110,7 @@ void main() {
           },
         };
       });
+      addTearDown(env.auth.esperarEscriturasPendientes);
       final page = await env.api.myPlaylists();
       expect(page.items.map((p) => p.id), ['a', 'b']);
       expect(page.items.last.uri, 'spotify:playlist:b');
@@ -142,6 +145,7 @@ void main() {
         }
         return null;
       });
+      addTearDown(env.auth.esperarEscriturasPendientes);
       final pages = await Future.wait([
         env.api.playlistItems('privada'),
         env.api.savedTracks(),
@@ -160,6 +164,7 @@ void main() {
       final env = await EntornoFree.crear(tmp, (op, vars) => {
         'data': {'playlistV2': null},
       });
+      addTearDown(env.auth.esperarEscriturasPendientes);
       await expectLater(env.api.playlistItems('ausente'), throwsA(isA<ApiException>()));
       expect(env.otras.single, contains('/embed/playlist/ausente'));
       expect(env.auth.webCatalogRequired.value, isFalse);

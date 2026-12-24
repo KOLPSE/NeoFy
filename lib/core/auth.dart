@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
@@ -61,6 +61,9 @@ class SpotifyAuth {
   Future<void>? _webLoginEnCurso;
   int _generacion = 0;
   Future<void> _persistChain = Future<void>.value();
+
+  @visibleForTesting
+  Future<void> esperarEscriturasPendientes() => _persistChain;
 
   /// Notifica cuando una sesion PKCE en cuenta Free/Dev Mode recibe HTTP 403
   /// en lectura de biblioteca/portada y aun no tiene sesion Web vinculada.
