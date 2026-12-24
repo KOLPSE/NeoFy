@@ -94,7 +94,9 @@ class LibrespotManager extends ChangeNotifier {
   static const _intentosRapidos = 5;
   static const _esperaLenta = Duration(minutes: 1);
 
-  Completer<void> _sesion = Completer<void>();
+  Completer<bool> _sesion = Completer<bool>();
+  bool _sinPremium = false;
+  bool _autenticado = false;
   Timer? _restartTimer;
   DateTime? _startedAt;
   bool _stopping = false;
@@ -105,6 +107,16 @@ class LibrespotManager extends ChangeNotifier {
   Future<void> _escrituraTransiciones = Future.value();
 
   int _generacion = 0;
+
+  /// Un intento anterior terminó sin autenticar. Conserva la opción de elegir
+  /// Free durante los reintentos, sin esperar al último de ellos.
+  bool get falloAlConectar =>
+      _status == LibrespotStatus.failed ||
+      (_restartAttempts > 0 && !_autenticado && !_stopping);
+
+  void _completarSesion(bool ok) {
+    if (!_sesion.isCompleted) _sesion.complete(ok);
+  }
 
   void Function(String linea)? onFalloDeAudio;
   void Function(String linea)? onCuentaSinPremium;
@@ -122,7 +134,9 @@ class LibrespotManager extends ChangeNotifier {
 
   static bool esErrorSinPremium(String linea) {
     final lower = linea.toLowerCase();
-    return lower.contains('premiumaccountrequired') ||
+    return (lower.contains('premium account required') &&
+            (lower.contains('login failed') || lower.contains('error'))) ||
+        lower.contains('premiumaccountrequired') ||
         lower.contains('premium_required') ||
         lower.contains('notavailableforfree') ||
         lower.contains('productrequirement') ||
@@ -149,11 +163,14 @@ class LibrespotManager extends ChangeNotifier {
 
   int? get pid => _proc?.pid;
 
-  /// Se cumple cuando el proceso actual ha entrado en la cuenta; `false` si
-  /// tarda más de [limite].
-  Future<bool> esperarSesion(Duration limite) => _sesion.future
-      .then((_) => true)
-      .timeout(limite, onTimeout: () => false);
+  /// También desbloquea el reinicio si Connect rechaza la sesión o se cierra.
+  Future<bool> esperarSesion(Duration limite) =>
+      _sesion.future.timeout(limite, onTimeout: () => false);
+
+  // En Windows el main de librespot se compila como neofy_reproductor.
+  // El filtro por defecto solo incluye los módulos librespot y libmdns.
+  static const filtroLogDll =
+      'libmdns=info,librespot=info,neofy_reproductor=warn';
 
   @visibleForTesting
   static Duration esperaDeReintento(int intentos) => intentos < _intentosRapidos
@@ -240,7 +257,6 @@ class LibrespotManager extends ChangeNotifier {
     }
 
     _setStatus(LibrespotStatus.starting);
-    _sesion = Completer<void>();
 
     await matarHuerfano('librespot', bin);
     if (generacion != _generacion) return;
@@ -269,6 +285,7 @@ class LibrespotManager extends ChangeNotifier {
         args,
         entorno: {
           'TOKIO_WORKER_THREADS': '2',
+          if (esBiblioteca(bin)) 'RUST_LOG': filtroLogDll,
           'NEOFY_TRANSITIONS_FILE': _archivoTransiciones.path,
         },
       );
@@ -276,29 +293,43 @@ class LibrespotManager extends ChangeNotifier {
         proc.kill();
         return;
       }
-      _proc = proc;
-      _startedAt = DateTime.now();
       anotarPid('librespot', proc.pid);
       // En CPU de 2 núcleos y Windows sin MMCSS, el hilo de audio compite con
       // todo lo demás: una prioridad «por encima de lo normal» evita los
       // vaciados del búfer sin llegar a tiempo real.
       subirPrioridadDeAudio(proc.pid);
 
-      _subOut = proc.stdout
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter())
-          .listen(_onLogLine);
-      _subErr = proc.stderr
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter())
-          .listen(_onLogLine);
-
-      unawaited(proc.exitCode.then((code) => _onExit(proc, code)));
-      _setStatus(LibrespotStatus.running);
+      vigilarProceso(proc);
     } catch (e) {
       if (generacion != _generacion) return;
       _setStatus(LibrespotStatus.failed, error: 'No se pudo lanzar librespot: $e');
     }
+  }
+
+  @visibleForTesting
+  void vigilarProceso(Process proc) {
+    _proc = proc;
+    _startedAt = DateTime.now();
+    _sesion = Completer<bool>();
+    _sinPremium = false;
+    _autenticado = false;
+
+    StreamSubscription<String> escuchar(Stream<List<int>> datos) => datos
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen((linea) {
+          if (identical(_proc, proc) && !_stopping) _onLogLine(linea);
+        });
+
+    _subOut = escuchar(proc.stdout);
+    _subErr = escuchar(proc.stderr);
+    // exitCode puede llegar antes que la última línea de stderr en Windows.
+    final finLog = Future.wait([
+      _subOut!.asFuture<void>(),
+      _subErr!.asFuture<void>(),
+    ]).then<void>((_) {}, onError: (Object _) {});
+    unawaited(proc.exitCode.then((code) => _onExit(proc, code, finLog)));
+    _setStatus(LibrespotStatus.running);
   }
 
   /// Carpeta donde librespot guarda el audio ya escuchado.
@@ -340,8 +371,10 @@ class LibrespotManager extends ChangeNotifier {
     if (line.contains('https://accounts.spotify.com/')) return;
     logTail.add(line);
     if (logTail.length > 200) logTail.removeAt(0);
-    if (line.contains('Authenticated as') && !_sesion.isCompleted) {
-      _sesion.complete();
+    if (line.contains('Authenticated as') && !_autenticado) {
+      _autenticado = true;
+      _completarSesion(true);
+      if (_restartAttempts > 0 && !_disposed) notifyListeners();
     }
 
     // Una clave puede ser de la pista que se está precargando. Conservar
@@ -354,7 +387,11 @@ class LibrespotManager extends ChangeNotifier {
     if (line.contains('Reconnected to the sound server')) {
       onSalidaReabierta?.call();
     }
-    if (esErrorSinPremium(line)) onCuentaSinPremium?.call(line);
+    if (!_sinPremium && esErrorSinPremium(line)) {
+      _sinPremium = true;
+      _completarSesion(false);
+      onCuentaSinPremium?.call(line);
+    }
     if (esFalloDeAudio(line)) onFalloDeAudio?.call(line);
   }
 
@@ -375,11 +412,17 @@ class LibrespotManager extends ChangeNotifier {
     onClavesRechazadas?.call();
   }
 
-  Future<void> _onExit(Process proc, int code) async {
-    if (!identical(_proc, proc)) return;
+  Future<void> _onExit(Process proc, int code, Future<void> finLog) async {
+    if (!identical(_proc, proc) || _stopping) return;
+    await finLog.timeout(const Duration(seconds: 1), onTimeout: () {});
+    if (!identical(_proc, proc) || _stopping) return;
     _proc = null;
-    if (_stopping) {
-      _setStatus(LibrespotStatus.stopped);
+    _completarSesion(false);
+    if (_sinPremium) {
+      _setStatus(
+        LibrespotStatus.failed,
+        error: 'Spotify Connect requiere Premium.',
+      );
       return;
     }
 
@@ -388,11 +431,10 @@ class LibrespotManager extends ChangeNotifier {
         : DateTime.now().difference(_startedAt!);
     if (ranFor > const Duration(minutes: 1)) _restartAttempts = 0;
 
-    final aviso = 'librespot no arranca (código $code). Últimas líneas:\n'
-        '${logTail.takeLast(6).join('\n')}';
+    final aviso = 'No se pudo iniciar Spotify Connect (código $code). '
+        'Consulta el diagnóstico de audio en Ajustes.';
     if (!hasCredentials) {
-      _setStatus(LibrespotStatus.failed,
-          error: aviso);
+      _setStatus(LibrespotStatus.failed, error: aviso);
       return;
     }
 
@@ -411,6 +453,7 @@ class LibrespotManager extends ChangeNotifier {
     _generacion++;
     _arrancando = false;
     _stopping = true;
+    _completarSesion(false);
     _restartTimer?.cancel();
     await _subOut?.cancel();
     await _subErr?.cancel();
@@ -436,8 +479,4 @@ class LibrespotManager extends ChangeNotifier {
     unawaited(stop());
     super.dispose();
   }
-}
-
-extension _TakeLast<T> on List<T> {
-  Iterable<T> takeLast(int n) => skip(length > n ? length - n : 0);
 }

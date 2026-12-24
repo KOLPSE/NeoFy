@@ -74,7 +74,16 @@ List<String> recomendacionesAudio(DatosDiagnosticoAudio d) {
     );
   }
   if (d.estadoLibrespot != LibrespotStatus.running) {
-    consejos.add('El motor de audio no está en marcha: pulsa «Reiniciar».');
+    if (d.log.any(LibrespotManager.esErrorSinPremium)) {
+      consejos.add('Spotify Connect requiere Premium. Usa el modo Free.');
+    } else if (d.errorReproductor == 'HTTP 403') {
+      consejos.add(
+        'Spotify devolvió un error 403. Comprueba el plan de tu cuenta. '
+        'Si es Free, elige «Usar modo Free» en la barra de reproducción.',
+      );
+    } else {
+      consejos.add('El motor de audio no está en marcha: pulsa «Reiniciar».');
+    }
   }
   return consejos;
 }

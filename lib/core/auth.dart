@@ -48,6 +48,18 @@ class SpotifyAuth {
   DateTime _expiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   String? _refreshToken;
   String _mode = 'pkce';
+  bool _modoFreeElegido = false;
+
+  /// Elección explícita de esta sesión PKCE cuando Spotify omite el plan.
+  /// No cambia los permisos del catálogo ni se hereda al iniciar otra sesión.
+  bool get modoFreeElegido => _modoFreeElegido;
+
+  Future<void> recordarModoFree() async {
+    if (!isLoggedIn || isWebSession || _modoFreeElegido) return;
+    _modoFreeElegido = true;
+    await _persist();
+  }
+
   String? _spDc;
   String? _webClientId;
   String? _clientToken;
@@ -124,6 +136,7 @@ class SpotifyAuth {
       if (!await f.exists()) return;
       final map = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
       _mode = map['mode'] == 'web' ? 'web' : 'pkce';
+      _modoFreeElegido = !isWebSession && map['modo_free'] == true;
       _refreshToken = map['refresh_token'] as String?;
       _spDc = map['sp_dc'] as String?;
       _webClientId = map['client_id'] as String?;
@@ -154,6 +167,7 @@ class SpotifyAuth {
       if (hasWebCatalog) await _webMetadata.cargarCacheDiscoSiExiste();
     } catch (_) {
       _mode = 'pkce';
+      _modoFreeElegido = false;
       _refreshToken = null;
       _accessToken = null;
       _spDc = null;
@@ -172,6 +186,7 @@ class SpotifyAuth {
     final gen = _generacion;
     final payload = jsonEncode({
       'mode': _mode,
+      if (_modoFreeElegido) 'modo_free': true,
       if (_refreshToken != null) 'refresh_token': _refreshToken,
       if (_mode == 'web' && _accessToken != null) 'access_token': _accessToken,
       if (_mode == 'web') 'expires_at': _expiresAt.millisecondsSinceEpoch,
@@ -205,6 +220,7 @@ class SpotifyAuth {
   Future<void> logout() async {
     _generacion++;
     _mode = 'pkce';
+    _modoFreeElegido = false;
     _accessToken = null;
     _refreshToken = null;
     _spDc = null;
@@ -600,6 +616,7 @@ class SpotifyAuth {
           );
     _generacion++;
     _mode = 'web';
+    _modoFreeElegido = false;
     _refreshToken = null;
     _accessToken = sesion.accessToken;
     _expiresAt = sesion.expiresAt;
@@ -701,6 +718,7 @@ class SpotifyAuth {
       }
       _generacion++;
       _applyTokenResponse(jsonDecode(res.body) as Map<String, dynamic>);
+      _modoFreeElegido = false;
       await _persist();
     } finally {
       await server.close(force: true);

@@ -719,6 +719,40 @@ void main() {
       return auth;
     }
 
+    test('Free elegido se conserva con PKCE hasta salir y respeta Premium confirmado',
+        () async {
+      final mock = MockClient((_) async => fail('No se necesita red'));
+      final auth = await crearPkceAuth(mock);
+      final player = PlayerController(
+        SpotifyApi(auth, cliente: mock),
+        auth.config,
+        fallbackBackend: _DummyFallbackBackend(),
+      )..lastError = 'HTTP 403';
+      addTearDown(player.dispose);
+      expect(player.iniciarEnModoFree, isFalse);
+      await player.elegirModoFree();
+      expect(player.enModoFallback, isTrue);
+      expect(player.state.isPlaying, isFalse);
+      expect(player.lastError, isNull);
+
+      final restaurada = SpotifyAuth(auth.config, directorio: tempDir, cliente: mock);
+      await restaurada.loadStored();
+      expect(restaurada.isLoggedIn, isTrue);
+      expect(restaurada.isWebSession, isFalse);
+      final nueva = PlayerController(
+        SpotifyApi(restaurada, cliente: mock),
+        auth.config,
+        fallbackBackend: _DummyFallbackBackend(),
+      )..aplicarPerfilSpotify(const {});
+      addTearDown(nueva.dispose);
+      expect(nueva.iniciarEnModoFree, isTrue);
+      nueva.aplicarPerfilSpotify(const {'product': 'premium'});
+      expect(nueva.iniciarEnModoFree, isFalse);
+      expect(nueva.puedeElegirModoFree, isFalse);
+      await restaurada.logout();
+      expect(restaurada.modoFreeElegido, isFalse);
+    });
+
     test('El perfil de reproducción usa el token PKCE aunque haya catálogo web',
         () async {
       final mock = MockClient((req) async {
@@ -1843,6 +1877,47 @@ void main() {
       });
     }
 
+    testWidgets('Connect sin plan ofrece Free sin cambiar hasta pulsar',
+        (tester) async {
+      final config = _ConfigTest();
+      final api = _ConnectPendiente(SpotifyAuth(config));
+      var paradas = 0;
+      final player = PlayerController(
+        api,
+        config,
+        fallbackBackend: _DummyFallbackBackend(),
+        onEntrarModoFallback: () => paradas++,
+      )..lastError = 'HTTP 403';
+      addTearDown(player.dispose);
+      final librespot = _SinSesionConnect(config);
+      addTearDown(librespot.dispose);
+      await librespot.start();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: NowPlayingBar(player: player, librespot: librespot),
+        ),
+      ));
+      final boton = find.text('Usar modo Free');
+      expect(boton, findsOneWidget);
+      expect(player.enModoFallback, isFalse);
+      expect(paradas, 0);
+      player.aplicarPerfilSpotify(const {'product': 'premium'});
+      await tester.pump();
+      expect(boton, findsNothing);
+      player.aplicarPerfilSpotify(const {});
+      await tester.pump();
+      final pendiente = player.resolveDevice();
+      await tester.tap(boton);
+      api.respuesta.completeError(ApiException(403, 'HTTP 403'));
+      await tester.pump();
+      expect(await pendiente, isFalse);
+      expect(player.lastError, isNull);
+      expect(player.enModoFallback, isTrue);
+      expect(paradas, 1);
+      expect(boton, findsNothing);
+      expect(find.textContaining('HTTP 403'), findsNothing);
+    });
+
     testWidgets('YouTube abre el acceso externo solo bajo petición', (tester) async {
       await tester.binding.setSurfaceSize(const Size(820, 560));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1953,6 +2028,22 @@ void main() {
       expect(find.textContaining('Buscando el reproductor local'), findsNothing);
     });
   });
+}
+
+class _ConnectPendiente extends SpotifyApi {
+  _ConnectPendiente(super.auth);
+
+  final respuesta = Completer<List<Device>>();
+
+  @override
+  Future<List<Device>> devices() => respuesta.future;
+}
+
+class _SinSesionConnect extends LibrespotManager {
+  _SinSesionConnect(super.config);
+
+  @override
+  bool get hasCredentials => false;
 }
 
 class _DummyFallbackBackend implements PlaybackBackend {

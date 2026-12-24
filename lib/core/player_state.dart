@@ -97,6 +97,26 @@ class PlayerController extends ChangeNotifier {
 
   bool get puedeReproducir => isPremium || _fallbackBackend != null;
 
+  bool get puedeElegirModoFree =>
+      !_disposed && isPremium && !premiumChecked && _fallbackBackend != null;
+
+  bool get iniciarEnModoFree =>
+      !isPremium || (puedeElegirModoFree && api.auth.modoFreeElegido);
+
+  Future<void> elegirModoFree() async {
+    if (!puedeElegirModoFree) return;
+    final cambio = activarModoFallback(autoPlay: false);
+    try {
+      await api.auth.recordarModoFree();
+    } catch (_) {
+      if (!_disposed && enModoFallback) {
+        avisoModoFallback = 'Modo Free activo. No se pudo guardar la preferencia.';
+        notifyListeners();
+      }
+    }
+    await cambio;
+  }
+
   int get versionCola => _versionCola;
 
   List<Track> get colaFallback =>
@@ -131,6 +151,7 @@ class PlayerController extends ChangeNotifier {
     final estabaSonandoAntes = isPremium &&
         (state.track != null || (state.contextUri?.isNotEmpty ?? false));
     isPremium = !sinPremium;
+    if (isPremium) _transicionFallbackHecha = false;
     if (sinPremium) {
       _pollTimer?.cancel();
       _reintentoVolumen?.cancel();
@@ -272,6 +293,7 @@ class PlayerController extends ChangeNotifier {
     isPremium = false;
     premiumChecked = true;
     _transicionFallbackHecha = true;
+    _revisionPosicion++;
     _pollTimer?.cancel();
     _reintentoVolumen?.cancel();
     _liberarConfirmacionReloj();
@@ -838,6 +860,7 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }
     } on ApiException catch (e) {
+      if (_disposed || !isPremium || revision != _revisionPosicion) return;
       if (e.isPremiumRequired && _fallbackBackend != null) {
         unawaited(
           activarModoFallback(
@@ -846,7 +869,7 @@ class PlayerController extends ChangeNotifier {
             autoPlay: state.isPlaying,
           ),
         );
-      } else if (!_disposed && revision == _revisionPosicion) {
+      } else {
         lastError = '$e';
         notifyListeners();
       }
@@ -965,6 +988,7 @@ class PlayerController extends ChangeNotifier {
     if (!isPremium) return false;
     try {
       final list = await api.devices();
+      if (_disposed || !isPremium) return false;
       final ours = list
           .where((d) => d.name == kDeviceName)
           .toList();
@@ -973,8 +997,9 @@ class PlayerController extends ChangeNotifier {
       if (transfer && !ours.first.isActive) {
         await api.transfer(ourDeviceId!, play: false);
       }
-      return true;
+      return !_disposed && isPremium;
     } catch (e) {
+      if (_disposed || !isPremium) return false;
       lastError = '$e';
       notifyListeners();
       return false;

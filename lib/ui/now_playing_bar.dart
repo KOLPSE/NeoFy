@@ -123,6 +123,9 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                   message: status.mensaje,
                   traducir: status.traducir,
                   enlaceYouTube: status.enlaceYouTube,
+                  onModoFree: status.ofrecerModoFree
+                      ? widget.player.elegirModoFree
+                      : null,
                   onIgnorar: sePuedeIgnorar
                       ? () {
                           if (avisoFallback != null &&
@@ -584,6 +587,12 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         enlaceYouTube: AccesoYouTube.enlace(pista),
       );
     }
+    if (widget.player.puedeElegirModoFree && widget.librespot.falloAlConectar) {
+      return const _MensajeDeEstado(
+        'No se pudo iniciar Spotify Connect. Este servicio requiere Premium.',
+        ofrecerModoFree: true,
+      );
+    }
     if (cuota != null && !_cuotaIgnorada) {
       return _MensajeDeEstado(cuota, traducir: true);
     }
@@ -865,8 +874,10 @@ class _MensajeDeEstado {
     this.mensaje, {
     this.traducir = true,
     this.enlaceYouTube,
+    this.ofrecerModoFree = false,
   });
 
+  final bool ofrecerModoFree;
   final Uri? enlaceYouTube;
 
   final String mensaje;
@@ -880,12 +891,14 @@ class _StatusStrip extends StatelessWidget {
     required this.message,
     required this.traducir,
     this.onIgnorar,
+    this.onModoFree,
     this.enlaceYouTube,
   });
 
   final String message;
   final bool traducir;
   final VoidCallback? onIgnorar;
+  final VoidCallback? onModoFree;
   final Uri? enlaceYouTube;
 
   Future<void> _abrirYouTube(BuildContext context, Uri enlace) async {
@@ -921,6 +934,15 @@ class _StatusStrip extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: texto),
+          if (onModoFree != null)
+            TextButton(
+              onPressed: onModoFree,
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const T('Usar modo Free'),
+            ),
           if (enlaceYouTube case final enlace?)
             Tooltip(
               message: textoFijoVisible(

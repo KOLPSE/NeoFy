@@ -1431,6 +1431,58 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     });
 
+    test('Windows recoge el rechazo de Premium aunque llegue después de exitCode',
+        () async {
+      final proceso = _FakeProcess(pid: 10001);
+      final motor = LibrespotManager(_ConfigPrueba());
+      addTearDown(motor.dispose);
+      var rechazos = 0;
+      motor.onCuentaSinPremium = (_) => rechazos++;
+      motor.vigilarProceso(proceso);
+      expect(LibrespotManager.filtroLogDll, contains('neofy_reproductor=warn'));
+      final sesion = motor.esperarSesion(const Duration(seconds: 2));
+      proceso._stderrCtrl.add(utf8.encode(
+        '[INFO librespot_core::session] Connecting to AP "ap-gew1.spotify.com:4070"\n',
+      ));
+      proceso._exitCompleter.complete(1);
+      await Future<void>.delayed(Duration.zero);
+      expect(rechazos, 0);
+      const rechazo = '[ERROR neofy_reproductor] could not initialize spirc: '
+          'Permission denied { Login failed with reason: Premium account required }';
+      proceso._stderrCtrl.add(utf8.encode('$rechazo\n$rechazo'));
+      await proceso.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(await sesion, isFalse);
+      expect(rechazos, 1);
+      expect(motor.pid, isNull);
+      expect(motor.status, LibrespotStatus.failed);
+      expect(motor.lastError, 'Spotify Connect requiere Premium.');
+      expect(motor.logTail.last, rechazo);
+    });
+
+    test('Una conexión correcta y los fallos sin plan no se confunden con Free',
+        () async {
+      final proceso = _FakeProcess(pid: 10002);
+      final motor = LibrespotManager(_ConfigPrueba());
+      addTearDown(motor.dispose);
+      motor.onCuentaSinPremium = (_) => fail('No se confirmó el plan');
+      motor.vigilarProceso(proceso);
+      for (final linea in [
+        'HTTP 403',
+        '[INFO librespot_core::session] Connecting to AP "ap-gew1.spotify.com:4070"',
+        '[ERROR neofy_reproductor] Login failed with reason: Bad credentials',
+        '[ERROR neofy_reproductor] could not initialize spirc: timed out',
+        '[INFO librespot_playback] <Premium account required> (3000 ms) loaded',
+        '[INFO librespot_core::session] Authenticated as usuario',
+      ]) {
+        motor.procesarLineaDeLog(linea);
+      }
+      expect(await motor.esperarSesion(const Duration(seconds: 1)), isTrue);
+      expect(motor.falloAlConectar, isFalse);
+      await motor.stop();
+      await proceso.dispose();
+    });
+
     test('LibrespotManager.esErrorSinPremium detecta mensajes de cuenta Free',
         () {
       expect(

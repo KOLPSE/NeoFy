@@ -350,11 +350,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       onEntrarModoFallback: _alEntrarModoFallback,
     );
     _librespot.onCuentaSinPremium = (_) {
+      if (!_sessionStarted || _player.enModoFallback) return;
       unawaited(
         _player.activarModoFallback(
-          motivo:
-              'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
-          autoPlay: true,
+          motivo: 'Spotify Connect requiere Premium. Se activó el modo Free.',
+          autoPlay: false,
         ),
       );
     };
@@ -513,7 +513,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       if (ultima != null) _player.restaurar(ultima);
       return;
     }
-    if (!_player.isPremium) {
+    if (_player.iniciarEnModoFree) {
       await _entrarEnFreeLimpio(ultima);
       return;
     }
@@ -633,16 +633,17 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       await _librespot.reiniciar(interactivo: porElUsuario);
       // El identificador del equipo no cambia al reiniciar: hasta que el proceso
       // nuevo entra en la cuenta, Spotify puede listar todavía al anterior.
-      await _librespot.esperarSesion(const Duration(seconds: 20));
+      final conectada = await _librespot.esperarSesion(const Duration(seconds: 20));
+      if (!conectada) return;
 
       for (var i = 0; i < 20; i++) {
-        if (!mounted) return;
+        if (!mounted || !_player.isPremium) return;
         if (await _player.resolveDevice(transfer: false)) {
           break;
         }
         await Future<void>.delayed(const Duration(seconds: 1));
       }
-      if (!mounted) return;
+      if (!mounted || !_player.isPremium) return;
       await _player.retomar(antes);
     } finally {
       _reiniciandoAudio = false;
