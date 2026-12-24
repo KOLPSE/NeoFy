@@ -100,6 +100,7 @@ class AudioStreamResolver {
 
   String? _visitorData;
   Future<void>? _visitorFuture;
+
   static const int _kMaxCacheEntries = 64;
   static const Duration kCooldownCliente403 = Duration(minutes: 10);
   static const int kFallosParaCooldownSesion = 2;
@@ -349,9 +350,7 @@ class AudioStreamResolver {
       pideSesion |= res.pideSesion;
     }
 
-    if (!pideSesion &&
-        _enableYtDlpFallback &&
-        !excluirClientes.contains('YTDLP')) {
+    if (_enableYtDlpFallback && !excluirClientes.contains('YTDLP')) {
       final ytdlp = _ytDlpResolverFn != null
           ? await _ytDlpResolverFn(videoId)
           : (_playerPostFn == null
@@ -504,13 +503,16 @@ class AudioStreamResolver {
     final playability = json['playabilityStatus'];
     if (playability is Map) {
       final status = playability['status']?.toString();
-      // Ante una verificación explícita, detener los intentos de inmediato.
-      // Un LOGIN_REQUIRED sin ese motivo puede ser propio de un solo cliente.
+      // Detener los intentos cuando YouTube pide una acción explícita.
+      // Sin motivo, LOGIN_REQUIRED puede ser un fallo de un único cliente.
       if (esBloqueoBot(json)) throw AccesoYouTube.verificacion;
-      if (status == 'LOGIN_REQUIRED' ||
-          status == 'UNPLAYABLE' ||
-          status == 'ERROR') {
-        return (stream: null, pideSesion: status == 'LOGIN_REQUIRED');
+      if (status == 'LOGIN_REQUIRED') {
+        final motivo = playability['reason']?.toString().trim() ?? '';
+        if (motivo.isNotEmpty) throw AccesoYouTube.inicioSesion;
+        return (stream: null, pideSesion: true);
+      }
+      if (status == 'UNPLAYABLE' || status == 'ERROR') {
+        return (stream: null, pideSesion: false);
       }
     }
 

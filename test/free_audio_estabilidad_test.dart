@@ -159,10 +159,21 @@ void main() {
     expect(intentos, hasLength(1));
   });
 
+  test('Un aviso de sesión sin motivo no se presenta como verificación', () async {
+    final resolver = AudioStreamResolver(
+      enableYtDlpFallback: false,
+      playerPostFn: (_, _, _, _, _) async => {
+        'playabilityStatus': {'status': 'LOGIN_REQUIRED'},
+      },
+    );
+    addTearDown(resolver.dispose);
+    await expectLater(resolver.resolve('pista'), throwsA(AccesoYouTube.inicioSesion));
+  });
+
   test('Una precarga no cambia el motivo de error de otra pista', () async {
     final espera = Completer<void>();
     final resolver = AudioStreamResolver(
-      enableYtDlpFallback: false,
+      ytDlpResolverFn: (_) async => fail('Hay una petición explícita de acceso'),
       playerPostFn: (id, _, _, _, _) async {
         if (id == 'sinFuente') return null;
         if (id == 'actual') await espera.future;
@@ -186,7 +197,10 @@ void main() {
     );
     espera.complete();
     await expectLater(actual, throwsA(AccesoYouTube.inicioSesion));
-    expect(await resolver.resolve('sinFuente'), isNull);
+    expect(
+      await resolver.resolve('sinFuente', excluirClientes: const {'YTDLP'}),
+      isNull,
+    );
   });
 
   test('LocalFallbackBackend arranca el sidecar en paralelo con la resolución', () async {
