@@ -1,8 +1,9 @@
 ## Features
 
-- Si YouTube pide iniciar sesión o confirmar que no eres un bot, puedes abrir el acceso de YouTube desde la barra de reproducción. Al entrar, el navegador busca la canción por título y artista. La sesión se queda en el navegador.
+- Si Spotify no indica tu plan y Connect no arranca, puedes pulsar «Usar modo Free» en la barra de reproducción. NeoFy recuerda la elección al volver a abrir la app con la misma sesión. Si Spotify confirma que tienes Premium, Connect tiene prioridad.
 
 ## Fixes
 
-- NeoFy distingue las peticiones de inicio de sesión de las verificaciones de bot. La precarga de otra canción ya no cambia el aviso de la pista actual.
-- Ante una verificación, NeoFy detiene los intentos y conserva la cola. Al pulsar reproducir, vuelve a intentar la misma pista sin avanzar la barra en silencio.
+- Cuando Spotify Connect exige Premium, NeoFy reconoce el aviso y pasa al modo Free sin seguir reiniciando el reproductor.
+- En Windows, el diagnóstico de audio recoge el motivo del rechazo aunque llegue al cerrarse el proceso. La barra de reproducción deja de mostrar líneas de registro cortadas.
+- Las respuestas tardías de Connect ya no vuelven a mostrar el error 403 después de pasar al modo Free.
