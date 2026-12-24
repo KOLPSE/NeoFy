@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'home_store.dart';
 import 'liked_store.dart';
@@ -80,6 +81,9 @@ class PlayerController extends ChangeNotifier {
       isPremium ? PlaybackMode.spotifyConnect : PlaybackMode.fallback;
 
   bool get enModoFallback => !isPremium && _fallbackBackend != null;
+
+  AccesoYouTube? get accesoYouTube =>
+      enModoFallback ? _fallbackBackend!.accesoYouTube : null;
 
   /// Diferencia de duración en ms entre el audio real del motor Free y la
   /// duración declarada por Spotify (`real - spotify`). Vale 0 en Premium.

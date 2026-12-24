@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:neofy/core/acceso_youtube.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/audio_fallback_sidecar.dart';
 import 'package:neofy/core/audio_stream_resolver.dart';
@@ -135,31 +136,57 @@ void main() {
     );
   });
 
-  test('AudioStreamResolver marca ultimoBloqueoBot ante LOGIN_REQUIRED y bot check', () async {
+  test('Una verificación explícita detiene los intentos para esa pista', () async {
+    final intentos = <String>[];
+    final resolver = AudioStreamResolver(
+      playerPostFn: (id, cliente, _, _, _) async {
+        intentos.add(cliente);
+        return {
+          'playabilityStatus': {
+            'status': 'UNPLAYABLE',
+            'reason': 'Inicia sesión para confirmar que no eres un bot',
+          },
+        };
+      },
+      ytDlpResolverFn: (_) async => fail('No se debe seguir intentando'),
+    );
+    addTearDown(resolver.dispose);
+
+    await expectLater(
+      resolver.resolve('pista'),
+      throwsA(AccesoYouTube.verificacion),
+    );
+    expect(intentos, hasLength(1));
+  });
+
+  test('Una precarga no cambia el motivo de error de otra pista', () async {
+    final espera = Completer<void>();
     final resolver = AudioStreamResolver(
       enableYtDlpFallback: false,
-      playerPostFn: (videoId, clientName, body, headers, timeout) async {
-        if (clientName == 'VISIONOS') {
-          return {
-            'playabilityStatus': {
-              'status': 'UNPLAYABLE',
-              'reason': 'Inicia sesión para confirmar que no eres un bot',
-            },
-          };
-        }
+      playerPostFn: (id, _, _, _, _) async {
+        if (id == 'sinFuente') return null;
+        if (id == 'actual') await espera.future;
         return {
           'playabilityStatus': {
             'status': 'LOGIN_REQUIRED',
-            'reason': 'Sign in to confirm you’re not a bot',
+            'reason': id == 'actual'
+                ? 'Sign in to confirm your age'
+                : 'Sign in to confirm you’re not a bot',
           },
         };
       },
     );
     addTearDown(resolver.dispose);
 
-    final stream = await resolver.resolve('J7p4bzqLvCw');
-    expect(stream, isNull);
-    expect(resolver.ultimoBloqueoBot, isTrue);
+    final actual = resolver.resolve('actual');
+    resolver.precache('siguiente');
+    await expectLater(
+      resolver.resolve('siguiente'),
+      throwsA(AccesoYouTube.verificacion),
+    );
+    espera.complete();
+    await expectLater(actual, throwsA(AccesoYouTube.inicioSesion));
+    expect(await resolver.resolve('sinFuente'), isNull);
   });
 
   test('LocalFallbackBackend arranca el sidecar en paralelo con la resolución', () async {
@@ -277,9 +304,26 @@ void main() {
       pistas: <Track>[_pista('t1'), _pista('t2'), _pista('t3'), _pista('t4')],
     );
 
-    expect(llamadasResolve, 3);
-    expect(errores.length, 1);
-    expect(errores.first, contains('bot'));
+    expect(llamadasResolve, 1);
+    expect(errores, [AccesoYouTube.verificacion.mensaje]);
+    expect(backend.accesoYouTube, AccesoYouTube.verificacion);
+    expect(backend.upNextTracks.map((t) => t.id), ['t2', 't3', 't4']);
+
+    // El motor está vivo, pero no tiene audio que reanudar. Ni un evento
+    // tardío ni pulsar reproducir deben consumir la cola.
+    sidecar._ctrl.add(const AudioEndedEvent('t1'));
+    await Future<void>.delayed(Duration.zero);
+    await backend.togglePlay();
+    expect(llamadasResolve, 2);
+    expect(errores, [
+      AccesoYouTube.verificacion.mensaje,
+      '',
+      AccesoYouTube.verificacion.mensaje,
+    ]);
+    expect(backend.upNextTracks.map((t) => t.id), ['t2', 't3', 't4']);
+    await backend.detener();
+    expect(backend.accesoYouTube, isNull);
+    expect(errores.last, isEmpty);
   });
 
   test('LocalFallbackBackend corta los saltos tras 3 pistas sin fuente seguidas', () async {

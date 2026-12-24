@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../core/acceso_youtube.dart';
 import '../core/app_config.dart' show kDeviceName;
 import '../core/home_store.dart';
 import '../core/librespot.dart';
@@ -13,6 +15,7 @@ import '../core/temas.dart';
 import 'art_image.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'controles_reproduccion.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
@@ -119,6 +122,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 _StatusStrip(
                   message: status.mensaje,
                   traducir: status.traducir,
+                  enlaceYouTube: status.enlaceYouTube,
                   onIgnorar: sePuedeIgnorar
                       ? () {
                           if (avisoFallback != null &&
@@ -572,6 +576,14 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
   }
 
   _MensajeDeEstado? _statusMessage(String? cuota) {
+    final acceso = widget.player.accesoYouTube;
+    final pista = widget.player.state.track;
+    if (acceso != null && pista != null) {
+      return _MensajeDeEstado(
+        '${acceso.mensaje} La sesión solo se usa en el navegador.',
+        enlaceYouTube: AccesoYouTube.enlace(pista),
+      );
+    }
     if (cuota != null && !_cuotaIgnorada) {
       return _MensajeDeEstado(cuota, traducir: true);
     }
@@ -849,7 +861,13 @@ class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
 }
 
 class _MensajeDeEstado {
-  const _MensajeDeEstado(this.mensaje, {this.traducir = true});
+  const _MensajeDeEstado(
+    this.mensaje, {
+    this.traducir = true,
+    this.enlaceYouTube,
+  });
+
+  final Uri? enlaceYouTube;
 
   final String mensaje;
   final bool traducir;
@@ -862,11 +880,29 @@ class _StatusStrip extends StatelessWidget {
     required this.message,
     required this.traducir,
     this.onIgnorar,
+    this.enlaceYouTube,
   });
 
   final String message;
   final bool traducir;
   final VoidCallback? onIgnorar;
+  final Uri? enlaceYouTube;
+
+  Future<void> _abrirYouTube(BuildContext context, Uri enlace) async {
+    try {
+      if (await launchUrl(enlace, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // El sistema puede no tener un navegador predeterminado.
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: T(
+          'No se pudo abrir el navegador. Entra en youtube.com para iniciar sesión.',
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -885,6 +921,22 @@ class _StatusStrip extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: texto),
+          if (enlaceYouTube case final enlace?)
+            Tooltip(
+              message: textoFijoVisible(
+                context,
+                'Iniciar sesión y buscar esta canción en el navegador',
+              ),
+              child: TextButton.icon(
+                onPressed: () => _abrirYouTube(context, enlace),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onErrorContainer,
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const T('Iniciar sesión en YouTube'),
+              ),
+            ),
           if (onIgnorar != null)
             IconButton(
               tooltip: 'Ignorar',

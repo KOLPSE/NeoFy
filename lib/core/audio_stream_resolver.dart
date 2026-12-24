@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'acceso_youtube.dart';
+
 /// Stream de audio directo resuelto y listo para el sidecar Rust.
 @immutable
 class ResolvedAudioStream {
@@ -98,12 +100,6 @@ class AudioStreamResolver {
 
   String? _visitorData;
   Future<void>? _visitorFuture;
-  bool _ultimoBloqueoBot = false;
-
-  /// Verdadero cuando la última resolución falló porque YouTube pidió
-  /// confirmar que no eres un bot en todos los clientes consultados.
-  bool get ultimoBloqueoBot => _ultimoBloqueoBot;
-
   static const int _kMaxCacheEntries = 64;
   static const Duration kCooldownCliente403 = Duration(minutes: 10);
   static const int kFallosParaCooldownSesion = 2;
@@ -285,6 +281,8 @@ class AudioStreamResolver {
     _visitorFuture ??= _cargarSwJsData();
   }
 
+  /// Lanza [AccesoYouTube] si la pista requiere intervención del usuario.
+  /// Una precarga simultánea tiene su propio resultado, incluso si falla.
   Future<ResolvedAudioStream?> resolve(
     String videoId, {
     bool forceRefresh = false,
@@ -331,9 +329,7 @@ class AudioStreamResolver {
       await _asegurarVisitorDataConTope();
     }
 
-    _ultimoBloqueoBot = false;
-    var intentosInnertube = 0;
-    var bloqueosBot = 0;
+    var pideSesion = false;
 
     final diferidos = <_InnertubePlayerClient>[];
     for (final cliente in _clientesOrdenados()) {
@@ -343,26 +339,25 @@ class AudioStreamResolver {
         diferidos.add(cliente);
         continue;
       }
-      intentosInnertube++;
       final res = await _consultarClienteConEstado(videoId, cliente);
       if (res.stream != null) {
-        _ultimoBloqueoBot = false;
         _registrarExitoInnertube(cliente.name);
         _guardarEnCache(res.stream!);
         return res.stream;
       }
       _registrarFalloInnertube(cliente.name);
-      if (res.bloqueoBot) bloqueosBot++;
+      pideSesion |= res.pideSesion;
     }
 
-    if (_enableYtDlpFallback && !excluirClientes.contains('YTDLP')) {
+    if (!pideSesion &&
+        _enableYtDlpFallback &&
+        !excluirClientes.contains('YTDLP')) {
       final ytdlp = _ytDlpResolverFn != null
           ? await _ytDlpResolverFn(videoId)
           : (_playerPostFn == null
               ? await _resolverConYtDlpSistema(videoId)
               : null);
       if (ytdlp != null) {
-        _ultimoBloqueoBot = false;
         _guardarEnCache(ytdlp);
         return ytdlp;
       }
@@ -371,17 +366,15 @@ class AudioStreamResolver {
     // Último recurso si yt-dlp no está disponible: probar clientes en
     // enfriamiento de sesión (nunca los excluidos explícitamente en este reintento).
     for (final cliente in diferidos) {
-      intentosInnertube++;
       final res = await _consultarClienteConEstado(videoId, cliente);
       if (res.stream != null) {
-        _ultimoBloqueoBot = false;
         _registrarExitoInnertube(cliente.name);
         _guardarEnCache(res.stream!);
         return res.stream;
       }
-      if (res.bloqueoBot) bloqueosBot++;
+      pideSesion |= res.pideSesion;
     }
-    _ultimoBloqueoBot = intentosInnertube > 0 && bloqueosBot == intentosInnertube;
+    if (pideSesion) throw AccesoYouTube.inicioSesion;
     return null;
   }
 
@@ -450,8 +443,6 @@ class AudioStreamResolver {
   static bool esBloqueoBot(Map<String, dynamic> json) {
     final playability = json['playabilityStatus'];
     if (playability is! Map) return false;
-    final status = playability['status']?.toString() ?? '';
-    if (status == 'LOGIN_REQUIRED') return true;
     final reason = (playability['reason']?.toString() ?? '').toLowerCase();
     return reason.contains('not a bot') || reason.contains('no eres un bot');
   }
@@ -475,7 +466,7 @@ class AudioStreamResolver {
     } catch (_) {}
   }
 
-  Future<({ResolvedAudioStream? stream, bool bloqueoBot})>
+  Future<({ResolvedAudioStream? stream, bool pideSesion})>
       _consultarClienteConEstado(
     String videoId,
     _InnertubePlayerClient cliente,
@@ -508,15 +499,18 @@ class AudioStreamResolver {
           )
         : await _postPlayer(body, headers, cliente.timeout);
 
-    if (json == null) return (stream: null, bloqueoBot: false);
+    if (json == null) return (stream: null, pideSesion: false);
 
     final playability = json['playabilityStatus'];
     if (playability is Map) {
       final status = playability['status']?.toString();
+      // Ante una verificación explícita, detener los intentos de inmediato.
+      // Un LOGIN_REQUIRED sin ese motivo puede ser propio de un solo cliente.
+      if (esBloqueoBot(json)) throw AccesoYouTube.verificacion;
       if (status == 'LOGIN_REQUIRED' ||
           status == 'UNPLAYABLE' ||
           status == 'ERROR') {
-        return (stream: null, bloqueoBot: esBloqueoBot(json));
+        return (stream: null, pideSesion: status == 'LOGIN_REQUIRED');
       }
     }
 
@@ -527,7 +521,7 @@ class AudioStreamResolver {
         userAgent: cliente.userAgent,
         clientName: cliente.name,
       ),
-      bloqueoBot: false,
+      pideSesion: false,
     );
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'audio_fallback_sidecar.dart';
 import 'audio_stream_resolver.dart';
@@ -50,6 +51,11 @@ class LocalFallbackBackend implements PlaybackBackend {
   int _contextIndex = -1;
   Track? _currentTrack;
   String? _contextUri;
+
+  AccesoYouTube? _accesoYouTube;
+
+  @override
+  AccesoYouTube? get accesoYouTube => _accesoYouTube;
 
   bool _isPlaying = false;
   int _positionMs = 0;
@@ -276,6 +282,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
 
     if (lista.isNotEmpty) {
+      _limpiarAccesoYouTube();
+      _activeVideoId = null;
       _originalContext = List<Track>.of(lista);
       _contextTracks = List<Track>.of(lista);
       _contextIndex = 0;
@@ -311,7 +319,10 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
 
+    // El proceso también se arranca al precalentar. Sin pista cargada,
+    // resume dejaría la barra avanzando en silencio tras un bloqueo.
     if (_currentTrack != null &&
+        _activeVideoId != null &&
         _sidecar.isRunning &&
         _posicionAlPerderSalida == null) {
       await _sidecar.resume();
@@ -503,6 +514,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     _reintentoSalida?.cancel();
     _isPlaying = false;
     _activeVideoId = null;
+    _limpiarAccesoYouTube();
     await _sidecar.stopPlayback();
     await _sidecar.stop();
   }
@@ -780,6 +792,24 @@ class LocalFallbackBackend implements PlaybackBackend {
     return salida;
   }
 
+  void _limpiarAccesoYouTube() {
+    if (_accesoYouTube == null) return;
+    _accesoYouTube = null;
+    _onError('');
+  }
+
+  void _pausarPorAccesoYouTube(AccesoYouTube acceso, int gen) {
+    if (gen != _playGeneration) return;
+    _accesoYouTube = acceso;
+    _activeVideoId = null;
+    _activeClientName = null;
+    _isPlaying = false;
+    _reintentoSalida?.cancel();
+    if (_sidecar.isRunning) unawaited(_sidecar.stopPlayback());
+    _emitirEstado();
+    _onError(acceso.mensaje);
+  }
+
   Future<void> _reproducirPistaActual({
     required int startMs,
     required int gen,
@@ -806,6 +836,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         ? _preparada
         : null;
 
+    _limpiarAccesoYouTube();
     _reintentoSalida?.cancel();
     _reintentosCuracion = 0;
     _preparandoId = null;
@@ -826,20 +857,17 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     // Arranca el motor de audio en paralelo mientras buscamos el stream.
     final arranqueSidecar = _sidecar.ensureStarted().catchError((_) => false);
-    final preparada =
-        (preResuelta != null && preResueltaTrackId == track.id)
-            ? await preResuelta
-            : (yaPreparada ?? await _resolverPistaYStream(track));
+    final ({MatchEntry match, ResolvedAudioStream stream})? preparada;
+    try {
+      preparada = (preResuelta != null && preResueltaTrackId == track.id)
+          ? await preResuelta
+          : (yaPreparada ?? await _resolverPistaYStream(track));
+    } on AccesoYouTube catch (acceso) {
+      _pausarPorAccesoYouTube(acceso, gen);
+      return;
+    }
     if (gen != _playGeneration) return;
     if (preparada == null) {
-      if (_streamResolver.ultimoBloqueoBot) {
-        _isPlaying = false;
-        _emitirEstado();
-        _onError(
-          'YouTube pidió verificar que no eres un bot. Espera unos minutos, cambia de red o usa Spotify Premium.',
-        );
-        return;
-      }
       _fallosResolucionConsecutivos++;
       if (_fallosResolucionConsecutivos >= kMaxSaltosResolucionSeguidos) {
         _isPlaying = false;
@@ -934,6 +962,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   void _precargarSiguienteSiExiste() {
+    if (_accesoYouTube != null) return;
     for (final sig in _peekProximas(2)) {
       if (!_prefetchedTrackIds.add(sig.id)) continue;
       if (_prefetchedTrackIds.length > 6) {
@@ -941,7 +970,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       }
       unawaited(() async {
         final match = await _matcher.resolveTrack(sig);
-        if (match != null) {
+        if (match != null && _accesoYouTube == null) {
           _streamResolver.precache(match.videoId);
         }
       }());
@@ -1016,6 +1045,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   void _onSidecarEvent(AudioSidecarEvent ev) {
+    if (_accesoYouTube != null) return;
     final track = _currentTrack;
     switch (ev) {
       case AudioReadyEvent():
@@ -1074,7 +1104,7 @@ class LocalFallbackBackend implements PlaybackBackend {
           _alPerderSalida();
           return;
         }
-        unawaited(_manejarErrorDeAudio(ev, track));
+        unawaited(_manejarErrorDeAudio(ev, track, _playGeneration));
     }
   }
 
@@ -1106,8 +1136,19 @@ class LocalFallbackBackend implements PlaybackBackend {
     );
   }
 
-  Future<void> _manejarErrorDeAudio(AudioErrorEvent ev, Track track) async {
-    final gen = _playGeneration;
+  Future<void> _manejarErrorDeAudio(
+    AudioErrorEvent ev,
+    Track track,
+    int gen,
+  ) async {
+    try {
+      await _recuperarAudio(ev, track, gen);
+    } on AccesoYouTube catch (acceso) {
+      _pausarPorAccesoYouTube(acceso, gen);
+    }
+  }
+
+  Future<void> _recuperarAudio(AudioErrorEvent ev, Track track, int gen) async {
     final maxReintentos = ev.isHttpForbidden ? 3 : 2;
     if (_reintentosCuracion < maxReintentos &&
         (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {

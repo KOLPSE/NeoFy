@@ -1,3 +1,4 @@
+import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'models.dart';
 
@@ -28,6 +29,8 @@ typedef FallbackStateSink = void Function({
 /// Contrato de reproducción desacoplado bajo [PlayerController].
 abstract interface class PlaybackBackend {
   PlaybackMode get modo;
+
+  AccesoYouTube? get accesoYouTube;
 
   List<Track> get upNextTracks;
 

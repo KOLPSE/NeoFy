@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:neofy/core/acceso_youtube.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/artistas_favoritos_store.dart';
 import 'package:neofy/core/auth.dart';
@@ -1841,6 +1843,78 @@ void main() {
       });
     }
 
+    testWidgets('YouTube abre el acceso externo solo bajo petición', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(820, 560));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final config = _ConfigTest();
+      final api = SpotifyApi(SpotifyAuth(config));
+      final backend = _DummyFallbackBackend()
+        ..accesoYouTube = AccesoYouTube.inicioSesion;
+      final player = PlayerController(api, config, fallbackBackend: backend)
+        ..aplicarPerfilSpotify(const {'product': 'free'})
+        ..avisoModoFallback = 'Cambio a Free'
+        ..aplicarEstadoFallback(
+          track: const Track(
+            id: 'id-privado',
+            uri: 'spotify:track:id-privado',
+            name: 'Luz & mar #1',
+            artists: 'Índigo + Sol',
+            album: 'Disco',
+            artSmall: '',
+            artMedium: '',
+            durationMs: 180000,
+            isLocal: false,
+          ),
+          isPlaying: false,
+        );
+      addTearDown(player.dispose);
+      final librespot = LibrespotManager(config);
+      addTearDown(librespot.dispose);
+
+      const canal = MethodChannel('plugins.flutter.io/url_launcher');
+      final mensajero = tester.binding.defaultBinaryMessenger;
+      final aperturas = <Uri>[];
+      mensajero.setMockMethodCallHandler(canal, (llamada) async {
+        expect(llamada.method, 'launch');
+        final args = llamada.arguments as Map;
+        expect(args['useWebView'], isFalse);
+        aperturas.add(Uri.parse(args['url'] as String));
+        return aperturas.length == 1;
+      });
+      addTearDown(() => mensajero.setMockMethodCallHandler(canal, null));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: NowPlayingBar(player: player, librespot: librespot),
+        ),
+      ));
+
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('solo se usa en el navegador'), findsOneWidget);
+      expect(find.textContaining('bot'), findsNothing);
+      expect(aperturas, isEmpty);
+      final boton = find.text('Iniciar sesión en YouTube');
+      await tester.tap(boton);
+      await tester.pump();
+      final enlace = aperturas.single;
+      expect(enlace.origin, 'https://www.youtube.com');
+      expect(enlace.path, '/signin');
+      final destino = Uri.parse(enlace.queryParameters['next']!);
+      expect(destino.path, '/results');
+      expect(destino.queryParameters, {'search_query': 'Luz & mar #1 Índigo + Sol'});
+      expect(enlace.toString(), isNot(contains('id-privado')));
+      expect(player.state.isPlaying, isFalse);
+
+      await tester.tap(boton);
+      await tester.pump();
+      expect(find.textContaining('No se pudo abrir el navegador'), findsOneWidget);
+
+      backend.accesoYouTube = null;
+      player.aplicarEstadoFallback(isPlaying: false);
+      await tester.pump();
+      expect(boton, findsNothing);
+      expect(find.text('Cambio a Free'), findsOneWidget);
+    });
+
     testWidgets(
         'NowPlayingBar oculta error rojo de librespot en cuentas Free aunque librespot haya fallado antes',
         (tester) async {
@@ -1882,6 +1956,9 @@ void main() {
 }
 
 class _DummyFallbackBackend implements PlaybackBackend {
+  @override
+  AccesoYouTube? accesoYouTube;
+
   @override
   PlaybackMode get modo => PlaybackMode.fallback;
 
