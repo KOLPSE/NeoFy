@@ -1,10 +1,8 @@
 ## Features
 
-- Sin Premium, la música de YouTube suena sin anuncios. NeoFy pide el audio directamente, como NeoTube, en lugar de usar el reproductor web.
-- Inicias sesión en YouTube una sola vez y NeoFy la guarda cifrada en el equipo. En Ajustes puedes cerrarla.
+- Sin Premium, las canciones se preparan antes de pulsarlas: al pasar el ratón por encima, las siguientes de la cola y la última que escuchaste al abrir NeoFy.
 
 ## Fixes
 
-- Al cerrar y volver a abrir NeoFy ya no hay que iniciar sesión otra vez en YouTube para que suene.
-- Si ya habías iniciado sesión en la versión anterior en Windows, NeoFy la recupera.
-- Vuelve el fundido entre canciones en el modo sin Premium.
+- Las canciones sin Premium ya no esperan unos 4 segundos para empezar. NeoFy usa la misma vía inmediata que NeoTube Music con tu cuenta de YouTube y deja la lenta como respaldo.
+- Si tu sesión de YouTube se guardó incompleta, NeoFy la completa sola al abrirse.
