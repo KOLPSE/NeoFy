@@ -47,7 +47,9 @@ class LocalFallbackBackend implements PlaybackBackend {
   final void Function(Track track)? onTrackStarted;
   final SesionYouTube? _sesion;
   final RegistroDeArranque? _registro;
-  final ColaDePrecarga _precargas = ColaDePrecarga();
+
+  /// Casi todo el tiempo es espera, no trabajo: caben varias a la vez.
+  final ColaDePrecarga _precargas = ColaDePrecarga(simultaneas: 6, maximo: 24);
   Stopwatch? _arranque;
 
   /// Deja lista una canción que el usuario puede pulsar en cualquier momento.
@@ -61,7 +63,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     _precargas.pedir(pista.id, () async {
       final match = await _matcher.resolveTrack(pista);
       if (match == null || (visible && !_streamResolver.viaLenta)) return;
-      await _streamResolver.preparar(match.videoId);
+      await _streamResolver.preparar(match.videoId, ligera: visible);
     });
   }
 
@@ -1015,7 +1017,7 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   void _precargarSiguienteSiExiste() {
     if (_accesoYouTube != null) return;
-    for (final sig in _peekProximas(2)) {
+    for (final sig in _peekProximas(3)) {
       if (!_prefetchedTrackIds.add(sig.id)) continue;
       if (_prefetchedTrackIds.length > 6) {
         _prefetchedTrackIds.remove(_prefetchedTrackIds.first);

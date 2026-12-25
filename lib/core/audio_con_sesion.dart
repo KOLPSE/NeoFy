@@ -32,6 +32,7 @@ class AudioConSesion {
     this._buscar = buscarPrograma,
     this._carpeta,
     this.esperaMaxima = const Duration(seconds: 15),
+    this._anotar,
   }) : _http = cliente ?? http.Client();
 
   static const String clienteRapido = 'TV';
@@ -45,6 +46,10 @@ class AudioConSesion {
 
   final SesionYouTube sesion;
   final Duration esperaMaxima;
+
+  /// Recibe el motivo cuando la vía rápida no sirve, para el diagnóstico.
+  final void Function(String linea)? _anotar;
+  int _sinActivar = 0;
   final Future<String?> Function() _visitorData;
   final http.Client _http;
   final EjecutarPrograma _ejecutar;
@@ -79,11 +84,19 @@ class AudioConSesion {
   }) async {
     await sesion.cargar();
     if (!sesion.activa) return null;
-    if (excluir.contains(clienteRapido)) {
-      _descartarAnalisis();
-    } else {
+    if (!excluir.contains(clienteRapido)) {
       final rapido = await _porTv(videoId);
-      if (rapido != null && await _esperarActiva(rapido)) return rapido;
+      if (rapido != null) {
+        final reloj = Stopwatch()..start();
+        if (await _esperarActiva(rapido)) {
+          _sinActivar = 0;
+          _anotar?.call('tv=ok espera=${reloj.elapsedMilliseconds}ms');
+          return rapido;
+        }
+        _anotar?.call('tv=no se activa');
+        // Dos seguidas: el análisis ya no vale para el reproductor actual.
+        if (++_sinActivar >= 2) _descartarAnalisis();
+      }
     }
     if (excluir.contains(clienteYtDlp)) return null;
     // De uno en uno: cada yt-dlp ocupa un núcleo varios segundos.
@@ -126,11 +139,16 @@ class AudioConSesion {
   Future<ResolvedAudioStream?> _porTv(String videoId) async {
     unawaited(_prepararAnalisis());
     final analisis = _analisis ??= _buscarAnalisis();
-    if (analisis == null) return null;
+    ResolvedAudioStream? fallo(String motivo) {
+      _anotar?.call('tv=$motivo');
+      return null;
+    }
+
+    if (analisis == null) return fallo('sin analisis');
     try {
       // Sin identificador de visitante, YouTube da direcciones que no descargan.
       final visitante = await visitanteDeSesion() ?? await _visitorData();
-      if (visitante == null || visitante.isEmpty) return null;
+      if (visitante == null || visitante.isEmpty) return fallo('sin visitante');
       final res = await _http
           .post(
             Uri.https('www.youtube.com', '/youtubei/v1/player', const {
@@ -172,9 +190,9 @@ class AudioConSesion {
             }),
           )
           .timeout(const Duration(seconds: 4));
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return fallo('http ${res.statusCode}');
       final json = jsonDecode(utf8.decode(res.bodyBytes));
-      if (json is! Map<String, dynamic>) return null;
+      if (json is! Map<String, dynamic>) return fallo('respuesta');
       final cifradas = _abrirCifrados(json);
       final elegido = AudioStreamResolver.selectBestAudioFormat(
         videoId: videoId,
@@ -182,15 +200,18 @@ class AudioConSesion {
         userAgent: _ua,
         clientName: clienteRapido,
       );
-      if (elegido == null) return null;
+      if (elegido == null) {
+        final estado = json['playabilityStatus'];
+        return fallo('sin audio ${estado is Map ? estado['status'] : ''}');
+      }
       final url = await _resolverRetos(
         analisis,
         elegido.url,
         cifradas[elegido.url],
       );
-      return url == null ? null : elegido.conUrl(url);
-    } catch (_) {
-      return null;
+      return url == null ? fallo('reto') : elegido.conUrl(url);
+    } catch (e) {
+      return fallo('${e.runtimeType}');
     }
   }
 
@@ -273,6 +294,7 @@ class AudioConSesion {
   void _descartarAnalisis() {
     final actual = _analisis;
     if (actual != null) _descartados.add(actual.id);
+    _sinActivar = 0;
     _analisis = null;
     _comprobado = null;
   }
@@ -394,7 +416,7 @@ class AudioConSesion {
       mimeType: 'audio/mp4',
       bitrate: (((json['abr'] as num?) ?? 128) * 1000).round(),
       durationMs: duracion == null ? null : (duracion * 1000).round(),
-      expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+      expiresAt: AudioStreamResolver.caducidadDe(url),
       userAgent: (json['http_headers'] as Map?)?['User-Agent']?.toString() ?? _ua,
       clientName: clienteYtDlp,
     );

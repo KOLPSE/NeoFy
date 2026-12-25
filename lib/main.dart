@@ -175,13 +175,17 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
   final TrackMatcher _trackMatcher = TrackMatcher();
   final SesionYouTube _sesionYouTube = SesionYouTube();
+  final RegistroDeArranque _registroFree = RegistroDeArranque();
   late final AudioConSesion _audioConSesion = AudioConSesion(
     sesion: _sesionYouTube,
+    anotar: _registroFree.anotar,
     visitorData: () => _streamResolver.obtenerVisitorData(),
   );
   late final AudioStreamResolver _streamResolver = AudioStreamResolver(
     conSesion: _audioConSesion.resolver,
     visitanteDeSesion: _audioConSesion.visitanteDeSesion,
+    archivoCache: () => File(p.join(cacheDir().path, 'audio_direcciones.json')),
+    anotar: _registroFree.anotar,
   );
   late final SpotifyApi _api = SpotifyApi(
     _auth,
@@ -199,7 +203,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     matcher: _trackMatcher,
     streamResolver: _streamResolver,
     sesion: _sesionYouTube,
-    registro: RegistroDeArranque(),
+    registro: _registroFree,
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {

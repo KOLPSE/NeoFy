@@ -128,19 +128,22 @@ class SesionYouTube extends ChangeNotifier {
   String? get visitorData => _visitorData;
   String get indice => _indice;
 
-  /// Canal de marca elegido en YouTube, si no es el principal.
-  String? get canalDelegado {
-    final partes = _datasyncId?.split('||');
-    return partes != null && partes.length > 1 && partes[0].isNotEmpty
-        ? partes[0]
-        : null;
+  /// `DATASYNC_ID` es `canal||usuario` en un canal de marca y `usuario||` en el
+  /// canal principal. Confundirlos hace que YouTube rechace la petición.
+  ({String? canal, String? usuario}) get _identidad {
+    final partes = (_datasyncId ?? '').split('||');
+    final primero = partes.first.trim();
+    final segundo = partes.length > 1 ? partes[1].trim() : '';
+    if (segundo.isNotEmpty) {
+      return (canal: primero.isEmpty ? null : primero, usuario: segundo);
+    }
+    return (canal: null, usuario: primero.isEmpty ? null : primero);
   }
 
-  String? get _idUsuario {
-    final partes = _datasyncId?.split('||');
-    final id = partes == null ? '' : partes[partes.length > 1 ? 1 : 0].trim();
-    return id.isEmpty ? null : id;
-  }
+  /// Canal de marca elegido en YouTube, si no es el principal.
+  String? get canalDelegado => _identidad.canal;
+
+  String? get _idUsuario => _identidad.usuario;
 
   static int _ahora() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 

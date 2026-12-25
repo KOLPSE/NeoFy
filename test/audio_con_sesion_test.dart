@@ -257,6 +257,69 @@ void main() {
     expect(resolver.viaLenta, isFalse);
   });
 
+  test('en el canal principal no se pide a nombre de otro canal', () async {
+    Future<Map<String, String>> con(String datasync) async {
+      final sesion = crear(_Ventana(_completas));
+      Directory('${tmp.path}/perfil').createSync();
+      almacen.datos.clear();
+      await sesion.cargar();
+      await sesion.visitante(MockClient((_) async => http.Response(
+            '{"LOGGED_IN":true,"VISITOR_DATA":"v","DATASYNC_ID":"$datasync"}',
+            200,
+          )));
+      return {...sesion.cabeceras(), 'canal': '${sesion.canalDelegado}'};
+    }
+
+    final principal = await con('usuario||');
+    expect(principal['canal'], 'null');
+    expect(principal, isNot(contains('X-Goog-PageId')));
+    expect(principal['Authorization'], contains('_u'));
+    final marca = await con('canal||usuario');
+    expect(marca['X-Goog-PageId'], 'canal');
+  });
+
+  test('recuerda lo preparado al reabrir y comparte la espera', () async {
+    final archivo = File('${tmp.path}/dir.json');
+    final expira = DateTime.now().add(const Duration(hours: 6));
+    final pedidas = <String>[];
+    final paso = Completer<void>();
+    AudioStreamResolver nuevo() => AudioStreamResolver(
+          enableYtDlpFallback: false,
+          archivoCache: () => archivo,
+          playerPostFn: (_, _, _, _, _) async => fail('no hace falta'),
+          conSesion: (id, {excluir = const {}}) async {
+            pedidas.add('$id$excluir');
+            await paso.future;
+            final url = 'https://r/$id?expire=${expira.millisecondsSinceEpoch ~/ 1000}';
+            return ResolvedAudioStream(
+              videoId: id,
+              url: url,
+              mimeType: 'audio/mp4',
+              bitrate: 1,
+              expiresAt: AudioStreamResolver.caducidadDe(url),
+              userAgent: 'ua',
+              clientName: 'TV',
+            );
+          },
+        );
+    final uno = nuevo();
+    final preparando = uno.preparar('a', ligera: true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final clic = uno.resolve('a');
+    paso.complete();
+    await preparando;
+    expect((await clic)!.url, startsWith('https://r/a'));
+    expect(pedidas, ['a{YTDLP}']);
+    await Future<void>.delayed(const Duration(milliseconds: 2300));
+
+    final dos = nuevo();
+    final audio = await dos.resolve('a');
+    expect(pedidas, hasLength(1));
+    expect(audio!.expiresAt.difference(DateTime.now()).inHours, 5);
+    uno.dispose();
+    dos.dispose();
+  });
+
   test('la precarga atiende antes lo último pedido y no se acumula', () async {
     final hechas = <String>[];
     final paso = Completer<void>();

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -34,6 +35,29 @@ class ResolvedAudioStream {
   final String clientName;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
+
+  Map<String, dynamic> aJson() => {
+        'id': videoId,
+        'url': url,
+        'tipo': mimeType,
+        'kbps': bitrate,
+        'ms': durationMs,
+        'caduca': expiresAt.millisecondsSinceEpoch,
+        'agente': userAgent,
+        'via': clientName,
+      };
+
+  factory ResolvedAudioStream.deJson(Map<String, dynamic> j) =>
+      ResolvedAudioStream(
+        videoId: j['id'] as String,
+        url: j['url'] as String,
+        mimeType: j['tipo'] as String,
+        bitrate: j['kbps'] as int,
+        durationMs: j['ms'] as int?,
+        expiresAt: DateTime.fromMillisecondsSinceEpoch(j['caduca'] as int),
+        userAgent: j['agente'] as String,
+        clientName: j['via'] as String,
+      );
 
   ResolvedAudioStream conUrl(String nueva) => ResolvedAudioStream(
         videoId: videoId,
@@ -97,6 +121,8 @@ class AudioStreamResolver {
     this._enableYtDlpFallback = true,
     this._conSesion,
     this._visitanteDeSesion,
+    this._archivoCache,
+    this._anotar,
     DateTime Function()? clock,
   })  : _http = httpClient ?? http.Client(),
         _ownsHttp = httpClient == null,
@@ -115,11 +141,21 @@ class AudioStreamResolver {
   static const List<String> _clientesInmediatos = ['VISIONOS', 'ANDROID_VR'];
   static const Duration kPausaInmediata = Duration(minutes: 10);
   int _rechazosInmediatos = 0;
+  bool _inmediataFunciona = false;
+
+  /// Direcciones ya resueltas. En disco, para que al volver a abrir NeoFy las
+  /// canciones recientes suenen sin preguntar otra vez a YouTube.
+  final File? Function()? _archivoCache;
+  Future<void>? _cargaCache;
+  Timer? _guardadoCache;
+  final void Function(String linea)? _anotar;
   DateTime? _inmediataDesde;
 
   /// La vía inmediata no funciona y las canciones tardan unos segundos: conviene
   /// prepararlas con más antelación.
-  bool get viaLenta {
+  bool get viaLenta => _conSesion != null && !_inmediataFunciona;
+
+  bool get _usarSesion {
     final hasta = _sesionHasta;
     return hasta != null && _clock().isBefore(hasta);
   }
@@ -144,7 +180,7 @@ class AudioStreamResolver {
   String? _visitorData;
   Future<void>? _visitorFuture;
 
-  static const int _kMaxCacheEntries = 64;
+  static const int _kMaxCacheEntries = 300;
   static const Duration kCooldownCliente403 = Duration(minutes: 10);
   static const int kFallosParaCooldownSesion = 2;
   static const Duration kCooldownClienteInnertube = Duration(minutes: 5);
@@ -207,6 +243,7 @@ class AudioStreamResolver {
   ];
 
   void dispose() {
+    _guardadoCache?.cancel();
     if (_ownsHttp) _http.close();
   }
 
@@ -221,6 +258,7 @@ class AudioStreamResolver {
 
   void invalidate(String videoId) {
     _cache.remove(videoId);
+    _programarGuardado();
   }
 
   void clearCache() {
@@ -318,11 +356,25 @@ class AudioStreamResolver {
     unawaited(preparar(videoId));
   }
 
-  /// Como [precache], pero termina cuando la dirección está lista.
-  Future<void> preparar(String videoId) async {
+  final Map<String, Future<ResolvedAudioStream?>> _ligeras = {};
+
+  /// Como [precache], pero termina cuando la dirección está lista. Si es
+  /// [ligera] no recurre a yt-dlp, que ocuparía el equipo varios segundos por
+  /// cada canción que quizá no se pulse.
+  Future<void> preparar(String videoId, {bool ligera = false}) async {
     if (videoId.isEmpty) return;
     try {
-      await resolve(videoId);
+      if (!ligera || _conSesion == null) {
+        await resolve(videoId);
+        return;
+      }
+      await (_cargaCache ??= _leerCache());
+      if (cached(videoId) != null || _enVuelo.containsKey(videoId)) return;
+      await (_ligeras[videoId] ??= _prepararLigera(videoId)
+          .whenComplete(() {
+        // Con bloque: devolver el futuro retirado haría que se esperase a sí mismo.
+        _ligeras.remove(videoId);
+      }));
     } catch (_) {
       // Al reproducirla se explicará el motivo.
     }
@@ -353,6 +405,7 @@ class AudioStreamResolver {
     Set<String> excluirClientes = const <String>{},
   }) async {
     if (videoId.isEmpty) return null;
+    await (_cargaCache ??= _leerCache());
     if (forceRefresh) {
       _cache.remove(videoId);
     } else {
@@ -367,6 +420,11 @@ class AudioStreamResolver {
     if (excluirClientes.isEmpty) {
       final activa = _enVuelo[videoId];
       if (activa != null) return activa;
+      // Una preparación a medias ya lleva parte de la espera cumplida.
+      final ligera = await _ligeras[videoId];
+      if (ligera != null) return ligera;
+      final otra = _enVuelo[videoId];
+      if (otra != null) return otra;
     }
 
     final futura = _resolverInterno(
@@ -400,7 +458,7 @@ class AudioStreamResolver {
       _guardarEnCache(inmediato);
       return inmediato;
     }
-    if (_conSesion != null && viaLenta) {
+    if (_conSesion != null && _usarSesion) {
       final conSesion = await _conSesion(videoId, excluir: excluidos);
       if (conSesion != null) {
         _guardarEnCache(conSesion);
@@ -416,6 +474,52 @@ class AudioStreamResolver {
       _guardarEnCache(conSesion);
       return conSesion;
     }
+  }
+
+  Future<ResolvedAudioStream?> _prepararLigera(String videoId) async {
+    try {
+      final audio = await _porViaInmediata(videoId, const {}) ??
+          await _conSesion!(videoId, excluir: {
+            'YTDLP',
+            if (estaEnCooldown('TV')) 'TV',
+          });
+      if (audio != null) _guardarEnCache(audio);
+      return audio;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _leerCache() async {
+    try {
+      final f = _archivoCache?.call();
+      if (f == null || !await f.exists()) return;
+      final json = jsonDecode(await f.readAsString());
+      if (json is! List) return;
+      for (final j in json.whereType<Map<String, dynamic>>()) {
+        final audio = ResolvedAudioStream.deJson(j);
+        if (!audio.isExpired) _cache.putIfAbsent(audio.videoId, () => audio);
+      }
+    } catch (_) {
+      // Un archivo ilegible solo obliga a preguntar otra vez.
+    }
+  }
+
+  void _programarGuardado() {
+    if (_archivoCache == null) return;
+    _guardadoCache?.cancel();
+    _guardadoCache = Timer(const Duration(seconds: 2), () async {
+      try {
+        final f = _archivoCache();
+        if (f == null) return;
+        final tmp = File('${f.path}.tmp');
+        await tmp.writeAsString(jsonEncode([
+          for (final a in _cache.values)
+            if (!a.isExpired) a.aJson(),
+        ]));
+        await tmp.rename(f.path);
+      } catch (_) {}
+    });
   }
 
   Future<ResolvedAudioStream?> _porViaInmediata(
@@ -437,11 +541,16 @@ class AudioStreamResolver {
         );
         if (res.stream != null) {
           _rechazosInmediatos = 0;
+          _inmediataFunciona = true;
           return res.stream;
         }
       } on AccesoYouTube {
         rechazada = true;
       }
+    }
+    if (rechazada) {
+      _inmediataFunciona = false;
+      _anotar?.call('inmediata=rechazada');
     }
     if (rechazada && ++_rechazosInmediatos >= 3) {
       _rechazosInmediatos = 0;
@@ -510,6 +619,7 @@ class AudioStreamResolver {
       _cache.remove(_cache.keys.first);
     }
     _cache[stream.videoId] = stream;
+    _programarGuardado();
   }
 
   Future<void> _asegurarVisitorDataConTope() async {
@@ -681,6 +791,20 @@ class AudioStreamResolver {
     }
   }
 
+  /// Hasta cuándo sirve [url], con margen para oír la canción entera. YouTube lo
+  /// indica en `expire`; suelen ser seis horas.
+  static DateTime caducidadDe(String url, {int? segundos}) {
+    final ahora = DateTime.now();
+    final expire = int.tryParse(
+      Uri.tryParse(url)?.queryParameters['expire'] ?? '',
+    );
+    final quedan = expire != null
+        ? DateTime.fromMillisecondsSinceEpoch(expire * 1000).difference(ahora)
+        : Duration(seconds: segundos ?? 3600);
+    final util = quedan - const Duration(minutes: 30);
+    return ahora.add(util > const Duration(minutes: 5) ? util : const Duration(minutes: 5));
+  }
+
   /// Elige el mejor formato directo de `streamingData.adaptiveFormats`
   /// compatible con decodificacion pura en Rust (`symphonia`: `audio/mp4` AAC
   /// o `audio/webm` Vorbis, priorizando AAC/M4A por compatibilidad y bitrate).
@@ -695,14 +819,9 @@ class AudioStreamResolver {
     final adaptive = streaming['adaptiveFormats'];
     if (adaptive is! List) return null;
 
-    final expiresInSec = int.tryParse(
-          streaming['expiresInSeconds']?.toString() ?? '',
-        ) ??
-        21600;
-    final ttl = Duration(
-      seconds: (expiresInSec - 600).clamp(300, 2700),
+    final segundos = int.tryParse(
+      streaming['expiresInSeconds']?.toString() ?? '',
     );
-    final expiresAt = DateTime.now().add(ttl);
 
     Map<String, dynamic>? mejorMp4;
     var mejorBitrateMp4 = -1;
@@ -753,7 +872,7 @@ class AudioStreamResolver {
           128000,
       contentLength: int.tryParse(elegido['contentLength']?.toString() ?? ''),
       durationMs: int.tryParse(elegido['approxDurationMs']?.toString() ?? ''),
-      expiresAt: expiresAt,
+      expiresAt: caducidadDe(elegido['url'] as String, segundos: segundos),
       userAgent: userAgent,
       clientName: clientName,
     );

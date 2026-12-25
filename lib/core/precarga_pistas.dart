@@ -14,7 +14,7 @@ void Function(Track pista, {bool visible})? prepararPista;
 /// Tareas de precarga con prioridad a la última pedida: al pasar el ratón por
 /// una lista larga importa la fila actual, no las que se han quedado atrás.
 class ColaDePrecarga {
-  ColaDePrecarga({this.simultaneas = 3, this.maximo = 12});
+  ColaDePrecarga({this.simultaneas = 3, this.maximo = 20});
 
   final int simultaneas;
   final int maximo;
