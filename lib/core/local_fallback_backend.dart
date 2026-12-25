@@ -7,6 +7,7 @@ import 'audio_fallback_sidecar.dart';
 import 'audio_stream_resolver.dart';
 import 'models.dart';
 import 'playback_backend.dart';
+import 'precarga_pistas.dart';
 import 'sesion_youtube.dart';
 import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import 'spotify_api.dart';
@@ -29,6 +30,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     required this._onError,
     this.onTrackStarted,
     this._sesion,
+    this._registro,
   }) {
     _sub = _sidecar.events.listen(_onSidecarEvent);
   }
@@ -44,6 +46,24 @@ class LocalFallbackBackend implements PlaybackBackend {
   final void Function(String message) _onError;
   final void Function(Track track)? onTrackStarted;
   final SesionYouTube? _sesion;
+  final RegistroDeArranque? _registro;
+  final ColaDePrecarga _precargas = ColaDePrecarga();
+  Stopwatch? _arranque;
+
+  /// Deja lista una canción que el usuario puede pulsar en cualquier momento.
+  /// Para las filas solo [visible]s basta con emparejarla, salvo que YouTube
+  /// esté obligando a usar la vía lenta.
+  void prepararPista(Track pista, {bool visible = false}) {
+    if (pista.id.isEmpty || pista.isLocal || TrackCatalog.esMarcador(pista)) {
+      return;
+    }
+    if (pista.id == _currentTrack?.id && _activeVideoId != null) return;
+    _precargas.pedir(pista.id, () async {
+      final match = await _matcher.resolveTrack(pista);
+      if (match == null || (visible && !_streamResolver.viaLenta)) return;
+      await _streamResolver.preparar(match.videoId);
+    });
+  }
 
   final Random _random = Random();
   late final StreamSubscription<AudioSidecarEvent> _sub;
@@ -329,6 +349,9 @@ class LocalFallbackBackend implements PlaybackBackend {
 
       if (autoPlay) {
         await _reproducirPistaActual(startMs: positionMs, gen: gen);
+      } else {
+        // Al abrir NeoFy, la última canción queda lista para el primer clic.
+        prepararPista(lista.first);
       }
     } else if (autoPlay && contextUri != null && contextUri.isNotEmpty) {
       await playContext(contextUri);
@@ -880,6 +903,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     _emitirEstado();
 
+    final reloj = _arranque = Stopwatch()..start();
     // Arranca el motor de audio en paralelo mientras buscamos el stream.
     final arranqueSidecar = _sidecar.ensureStarted().catchError((_) => false);
     final ({MatchEntry match, ResolvedAudioStream stream})? preparada;
@@ -908,6 +932,9 @@ class LocalFallbackBackend implements PlaybackBackend {
     _fallosResolucionConsecutivos = 0;
     _activeVideoId = preparada.match.videoId;
     _activeClientName = preparada.stream.clientName;
+    _registro?.anotar(
+      'via=${preparada.stream.clientName} direccion=${reloj.elapsedMilliseconds}ms',
+    );
     final duracionStream = preparada.stream.durationMs ?? 0;
     if (duracionStream > 0) {
       if (_duracionSpotifyMs > 0) {
@@ -993,12 +1020,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       if (_prefetchedTrackIds.length > 6) {
         _prefetchedTrackIds.remove(_prefetchedTrackIds.first);
       }
-      unawaited(() async {
-        final match = await _matcher.resolveTrack(sig);
-        if (match != null && _accesoYouTube == null) {
-          _streamResolver.precache(match.videoId);
-        }
-      }());
+      prepararPista(sig);
     }
   }
 
@@ -1086,6 +1108,10 @@ class LocalFallbackBackend implements PlaybackBackend {
           _posicionAlPerderSalida = null;
           _intentosSalida = 0;
           _onError('');
+        }
+        if (_isPlaying && _arranque != null) {
+          _registro?.anotar('suena=${_arranque!.elapsedMilliseconds}ms');
+          _arranque = null;
         }
         if (_isPlaying && _positionMs > 0 && _activeClientName != null) {
           _streamResolver.reportarReproduccionExitosa(_activeClientName!);

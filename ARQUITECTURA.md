@@ -40,6 +40,9 @@ es opcional — es lo que mantiene la interfaz sincronizada cuando el mando act�
     `audio_con_sesion.dart`: petición como TV con el reto resuelto por `qjs` sobre un análisis
     guardado (`analisis_reproductor.dart`, ~1 s) y, si falla, yt-dlp con las cookies (~10 s).
     Mismo método que NeoTube. Nunca pasa por el reproductor web, que trae anuncios.
+    Antes de todo eso prueba la vía inmediata (`VISIONOS` con el visitante de la cuenta, ~0,2 s).
+  - `precarga_pistas.dart` — Prepara canciones antes del clic y anota los tiempos de arranque
+    en `audio_free.log`, sin títulos ni datos de la cuenta.
   - `sesion_youtube.dart` — Cuenta de YouTube: se inicia en una ventana web, se guarda en el
     almacén cifrado del sistema y se borra el perfil de esa ventana.
   - `liked_store.dart` — Qué canciones están en favoritos **y la biblioteca entera**, en un

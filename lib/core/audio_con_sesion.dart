@@ -63,8 +63,13 @@ class AudioConSesion {
   /// Carga la sesión y deja listo el análisis antes de la primera canción.
   Future<void> preparar() async {
     await sesion.cargar();
-    if (sesion.activa) await _prepararAnalisis();
+    if (!sesion.activa) return;
+    await visitanteDeSesion();
+    await _prepararAnalisis();
   }
+
+  /// Visitante de la cuenta para las vías inmediatas; `null` sin sesión.
+  Future<String?> visitanteDeSesion() => sesion.visitante(_http);
 
   /// Audio de [videoId], o `null` si no hay sesión o no se encuentra. Lanza
   /// [AccesoYouTube] si YouTube ya no acepta la sesión.
@@ -112,7 +117,7 @@ class AudioConSesion {
         return true;
       }
       if (reloj.elapsed >= esperaMaxima) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
   }
 
@@ -124,7 +129,7 @@ class AudioConSesion {
     if (analisis == null) return null;
     try {
       // Sin identificador de visitante, YouTube da direcciones que no descargan.
-      final visitante = sesion.visitorData ?? await _visitorData();
+      final visitante = await visitanteDeSesion() ?? await _visitorData();
       if (visitante == null || visitante.isEmpty) return null;
       final res = await _http
           .post(

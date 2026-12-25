@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'app_config.dart';
@@ -95,6 +96,9 @@ class SesionYouTube extends ChangeNotifier {
 
   static const _firmas = {'SAPISID', '__Secure-3PAPISID', '__Secure-1PAPISID'};
   static const _dominios = ['youtube.com', '.youtube.com', 'www.youtube.com'];
+  static const _navegador =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
   static final _noImprimible = RegExp(r'[^\x21-\x7E]');
 
   static final String _urlAcceso = Uri.https(
@@ -275,6 +279,43 @@ class SesionYouTube extends ChangeNotifier {
           'indice': _indice,
         }))),
       );
+
+  Future<void>? _datos;
+
+  /// Identificador de visitante de la cuenta. Es lo que permite usar las vías
+  /// inmediatas: con uno anónimo YouTube pide demostrar que no es un bot. Si la
+  /// sesión se guardó sin él, se lee de la portada de YouTube.
+  Future<String?> visitante(http.Client cliente) async {
+    await cargar();
+    if (!activa) return null;
+    if ((_visitorData ?? '').isEmpty) {
+      await (_datos ??= _completar(cliente).whenComplete(() => _datos = null));
+    }
+    return _visitorData;
+  }
+
+  Future<void> _completar(http.Client cliente) async {
+    try {
+      final res = await cliente.get(
+        Uri.https('www.youtube.com', '/'),
+        headers: {'Cookie': cabeceras()['Cookie']!, 'User-Agent': _navegador},
+      ).timeout(const Duration(seconds: 8));
+      final html = res.body;
+      String? dato(String clave) {
+        final m = RegExp('"$clave":("(?:[^"\\\\]|\\\\.)*")').firstMatch(html);
+        return m == null ? null : jsonDecode(m[1]!) as String;
+      }
+
+      final visitante = dato('VISITOR_DATA');
+      if (!html.contains('"LOGGED_IN":true') || visitante == null) return;
+      _visitorData = visitante;
+      _datasyncId = dato('DATASYNC_ID') ?? _datasyncId;
+      _indice = dato('SESSION_INDEX') ?? _indice;
+      await _guardar();
+    } catch (_) {
+      // Sin red o página distinta: se reintenta con la siguiente canción.
+    }
+  }
 
   Directory get _dirPerfil =>
       _perfil ?? Directory(p.join(cacheDir().path, 'youtube_web'));

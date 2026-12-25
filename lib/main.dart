@@ -30,6 +30,7 @@ import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
+import 'core/precarga_pistas.dart';
 import 'core/resource_monitor.dart';
 import 'core/servidor_sonido.dart';
 import 'core/sesion_youtube.dart';
@@ -180,6 +181,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   );
   late final AudioStreamResolver _streamResolver = AudioStreamResolver(
     conSesion: _audioConSesion.resolver,
+    visitanteDeSesion: _audioConSesion.visitanteDeSesion,
   );
   late final SpotifyApi _api = SpotifyApi(
     _auth,
@@ -197,6 +199,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     matcher: _trackMatcher,
     streamResolver: _streamResolver,
     sesion: _sesionYouTube,
+    registro: RegistroDeArranque(),
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {
@@ -490,6 +493,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
     _fallbackBackend.precalentar();
+    prepararPista = (pista, {visible = false}) {
+      if (_player.enModoFallback) {
+        _fallbackBackend.prepararPista(pista, visible: visible);
+      }
+    };
     unawaited(_audioConSesion.preparar().then((_) => _player.notificar()));
   }
 

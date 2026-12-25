@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../core/liked_store.dart';
 import '../core/models.dart';
+import '../core/precarga_pistas.dart';
 import '../core/settings.dart' show modoRendimiento;
 import '../core/temas.dart';
 import 'art_image.dart';
@@ -186,6 +188,17 @@ class TrackTile extends StatefulWidget {
 }
 
 class _TrackTileState extends State<TrackTile> {
+  Timer? _precarga;
+
+  /// Espera un poco para no preparar las filas por las que solo se pasa.
+  void _preparar({required bool visible}) {
+    if (prepararPista == null) return;
+    _precarga?.cancel();
+    _precarga = Timer(Duration(milliseconds: visible ? 600 : 80), () {
+      prepararPista?.call(widget.track, visible: visible);
+    });
+  }
+
   bool _hovered = false;
   bool _hoverAlbum = false;
 
@@ -193,6 +206,13 @@ class _TrackTileState extends State<TrackTile> {
   void initState() {
     super.initState();
     _asegurarEstadoFavorito();
+    _preparar(visible: true);
+  }
+
+  @override
+  void dispose() {
+    _precarga?.cancel();
+    super.dispose();
   }
 
   @override
@@ -202,6 +222,7 @@ class _TrackTileState extends State<TrackTile> {
         oldWidget.track.uri != widget.track.uri) {
       _asegurarEstadoFavorito();
     }
+    if (oldWidget.track.uri != widget.track.uri) _preparar(visible: true);
   }
 
   void _asegurarEstadoFavorito() {
@@ -496,9 +517,17 @@ class _TrackTileState extends State<TrackTile> {
       child: fila,
     );
 
-    if (!experimental) return conContexto;
+    if (!experimental) {
+      return MouseRegion(
+        onEnter: (_) => _preparar(visible: false),
+        child: conContexto,
+      );
+    }
     final conHover = MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
+      onEnter: (_) {
+        _preparar(visible: false);
+        setState(() => _hovered = true);
+      },
       onExit: (_) => setState(() => _hovered = false),
       child: conContexto,
     );

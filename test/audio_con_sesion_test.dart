@@ -11,6 +11,7 @@ import 'package:neofy/core/acceso_youtube.dart';
 import 'package:neofy/core/analisis_reproductor.dart';
 import 'package:neofy/core/audio_con_sesion.dart';
 import 'package:neofy/core/audio_stream_resolver.dart';
+import 'package:neofy/core/precarga_pistas.dart';
 import 'package:neofy/core/sesion_youtube.dart';
 
 class _Almacen implements AlmacenSeguro {
@@ -164,6 +165,122 @@ void main() {
         matches(RegExp(r'^SAPISIDHASH 1000_[0-9a-f]{40}_u SAPISID3PHASH 1000_')),
       );
     });
+  });
+
+  test('completa el visitante que faltaba y lo guarda', () async {
+    final sesion = crear(_Ventana(_completas));
+    Directory('${tmp.path}/perfil').createSync();
+    await sesion.cargar();
+    expect(sesion.visitorData, isNull);
+    var peticiones = 0;
+    final cliente = MockClient((r) async {
+      peticiones++;
+      expect(r.headers['Cookie'], contains('LOGIN_INFO'));
+      return http.Response(
+        r'ytcfg.set({"LOGGED_IN":true,"VISITOR_DATA":"Cgt\u003dabc","DATASYNC_ID":"u||","SESSION_INDEX":"2"});',
+        200,
+      );
+    });
+    final juntas = await Future.wait([
+      sesion.visitante(cliente),
+      sesion.visitante(cliente),
+    ]);
+    expect(juntas, ['Cgt=abc', 'Cgt=abc']);
+    expect(peticiones, 1);
+    expect(sesion.indice, '2');
+    final otra = crear(_Ventana(const []));
+    await otra.cargar();
+    expect(otra.visitorData, 'Cgt=abc');
+  });
+
+  test('la vía inmediata usa el visitante de la cuenta y evita la lenta', () async {
+    final clientes = <String>[];
+    var lentas = 0;
+    var acepta = true;
+    var ahora = DateTime(2026);
+    final resolver = AudioStreamResolver(
+      enableYtDlpFallback: false,
+      clock: () => ahora,
+      visitanteDeSesion: () async => 'de-la-cuenta',
+      playerPostFn: (id, cliente, body, _, _) async {
+        final visitante = body['context']['client']['visitorData'];
+        clientes.add('$cliente:$visitante');
+        if (!acepta || visitante != 'de-la-cuenta') {
+          return {
+            'playabilityStatus': {
+              'status': 'LOGIN_REQUIRED',
+              'reason': 'Sign in to confirm you’re not a bot',
+            },
+          };
+        }
+        return {
+          'playabilityStatus': {'status': 'OK'},
+          'streamingData': {
+            'adaptiveFormats': [
+              {'mimeType': 'audio/mp4', 'bitrate': 1, 'url': 'https://r/$id'},
+            ],
+          },
+        };
+      },
+      conSesion: (id, {excluir = const {}}) async {
+        lentas++;
+        return ResolvedAudioStream(
+          videoId: id,
+          url: 'https://lenta/$id',
+          mimeType: 'audio/mp4',
+          bitrate: 1,
+          expiresAt: DateTime.now().add(const Duration(hours: 1)),
+          userAgent: '',
+          clientName: 'TV',
+        );
+      },
+    );
+    addTearDown(resolver.dispose);
+    expect((await resolver.resolve('a'))!.url, 'https://r/a');
+    expect(clientes, ['VISIONOS:de-la-cuenta']);
+    expect(lentas, 0);
+    expect(resolver.viaLenta, isFalse);
+
+    // Si YouTube la rechaza varias veces seguidas, se deja un rato de probar.
+    acepta = false;
+    for (final id in ['b', 'c', 'd']) {
+      expect((await resolver.resolve(id))!.url, 'https://lenta/$id');
+    }
+    expect(resolver.viaLenta, isTrue);
+    clientes.clear();
+    await resolver.resolve('e');
+    expect(clientes, isEmpty);
+
+    acepta = true;
+    ahora = ahora.add(const Duration(minutes: 11));
+    expect((await resolver.resolve('f'))!.url, 'https://r/f');
+    expect(resolver.viaLenta, isFalse);
+  });
+
+  test('la precarga atiende antes lo último pedido y no se acumula', () async {
+    final hechas = <String>[];
+    final paso = Completer<void>();
+    final cola = ColaDePrecarga(simultaneas: 1, maximo: 3);
+    Future<void> Function() tarea(String id) => () async {
+          hechas.add(id);
+          if (id == '0') await paso.future;
+          if (id == '5') throw StateError('una precarga fallida no molesta');
+        };
+    for (var i = 0; i <= 5; i++) {
+      cola.pedir('$i', tarea('$i'));
+    }
+    paso.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(hechas, ['0', '5', '4', '3']);
+  });
+
+  test('el registro de tiempos escribe en orden', () async {
+    final f = File('${tmp.path}/r.log');
+    RegistroDeArranque(f)
+      ..anotar('uno')
+      ..anotar('dos');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(f.readAsLinesSync().map((l) => l.split(' ').last), ['uno', 'dos']);
   });
 
   group('audio con sesión', () {

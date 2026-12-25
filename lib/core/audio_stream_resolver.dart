@@ -96,6 +96,7 @@ class AudioStreamResolver {
     this._ytDlpResolverFn,
     this._enableYtDlpFallback = true,
     this._conSesion,
+    this._visitanteDeSesion,
     DateTime Function()? clock,
   })  : _http = httpClient ?? http.Client(),
         _ownsHttp = httpClient == null,
@@ -107,6 +108,21 @@ class AudioStreamResolver {
   final YtDlpResolverFn? _ytDlpResolverFn;
   final bool _enableYtDlpFallback;
   final ResolverConSesion? _conSesion;
+
+  /// Identificador de visitante de la cuenta, con el que YouTube entrega el
+  /// audio al momento, sin reto ni espera (así arranca NeoTube Music).
+  final Future<String?> Function()? _visitanteDeSesion;
+  static const List<String> _clientesInmediatos = ['VISIONOS', 'ANDROID_VR'];
+  static const Duration kPausaInmediata = Duration(minutes: 10);
+  int _rechazosInmediatos = 0;
+  DateTime? _inmediataDesde;
+
+  /// La vía inmediata no funciona y las canciones tardan unos segundos: conviene
+  /// prepararlas con más antelación.
+  bool get viaLenta {
+    final hasta = _sesionHasta;
+    return hasta != null && _clock().isBefore(hasta);
+  }
 
   /// Tras un aviso de YouTube se va un rato directo a la sesión: repetir la
   /// consulta anónima solo retrasa la canción y alarga el bloqueo.
@@ -299,7 +315,17 @@ class AudioStreamResolver {
   void precache(String videoId) {
     if (videoId.isEmpty) return;
     if (cached(videoId) != null) return;
-    unawaited(resolve(videoId).catchError((_) => null));
+    unawaited(preparar(videoId));
+  }
+
+  /// Como [precache], pero termina cuando la dirección está lista.
+  Future<void> preparar(String videoId) async {
+    if (videoId.isEmpty) return;
+    try {
+      await resolve(videoId);
+    } catch (_) {
+      // Al reproducirla se explicará el motivo.
+    }
   }
 
   /// Precalienta `visitorData` en segundo plano para evitar esperas en la
@@ -368,8 +394,13 @@ class AudioStreamResolver {
       for (final c in const ['TV', 'YTDLP'])
         if (estaEnCooldown(c)) c,
     };
-    final hasta = _sesionHasta;
-    if (_conSesion != null && hasta != null && _clock().isBefore(hasta)) {
+    final inmediato = await _porViaInmediata(videoId, excluirClientes);
+    if (inmediato != null) {
+      _sesionHasta = null;
+      _guardarEnCache(inmediato);
+      return inmediato;
+    }
+    if (_conSesion != null && viaLenta) {
       final conSesion = await _conSesion(videoId, excluir: excluidos);
       if (conSesion != null) {
         _guardarEnCache(conSesion);
@@ -385,6 +416,38 @@ class AudioStreamResolver {
       _guardarEnCache(conSesion);
       return conSesion;
     }
+  }
+
+  Future<ResolvedAudioStream?> _porViaInmediata(
+    String videoId,
+    Set<String> excluir,
+  ) async {
+    final desde = _inmediataDesde;
+    if (desde != null && _clock().isBefore(desde)) return null;
+    final visitante = await _visitanteDeSesion?.call();
+    if (visitante == null || visitante.isEmpty) return null;
+    var rechazada = false;
+    for (final nombre in _clientesInmediatos) {
+      if (excluir.contains(nombre) || estaEnCooldown(nombre)) continue;
+      try {
+        final res = await _consultarClienteConEstado(
+          videoId,
+          _clientes.firstWhere((c) => c.name == nombre),
+          visitante: visitante,
+        );
+        if (res.stream != null) {
+          _rechazosInmediatos = 0;
+          return res.stream;
+        }
+      } on AccesoYouTube {
+        rechazada = true;
+      }
+    }
+    if (rechazada && ++_rechazosInmediatos >= 3) {
+      _rechazosInmediatos = 0;
+      _inmediataDesde = _clock().add(kPausaInmediata);
+    }
+    return null;
   }
 
   Future<ResolvedAudioStream?> _resolverAnonimo(
@@ -532,11 +595,13 @@ class AudioStreamResolver {
   Future<({ResolvedAudioStream? stream, bool pideSesion})>
       _consultarClienteConEstado(
     String videoId,
-    _InnertubePlayerClient cliente,
-  ) async {
+    _InnertubePlayerClient cliente, {
+    String? visitante,
+  }) async {
+    final visitorData = visitante ?? _visitorData;
     final clientMap = Map<String, dynamic>.from(cliente.clientPayload);
-    if (_visitorData != null && _visitorData!.isNotEmpty) {
-      clientMap['visitorData'] = _visitorData;
+    if (visitorData != null && visitorData.isNotEmpty) {
+      clientMap['visitorData'] = visitorData;
     }
 
     final body = <String, dynamic>{
@@ -548,8 +613,8 @@ class AudioStreamResolver {
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'User-Agent': cliente.userAgent,
-      if (_visitorData != null && _visitorData!.isNotEmpty)
-        'X-Goog-Visitor-Id': _visitorData!,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'X-Goog-Visitor-Id': visitorData,
     };
 
     final json = _playerPostFn != null
