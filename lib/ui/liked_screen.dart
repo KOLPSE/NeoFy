@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/spotify_api.dart';
 import '../core/temas.dart';
+import 'boton_descarga.dart';
 import 'cabecera_coleccion.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -281,6 +282,20 @@ class _LikedScreenState extends State<LikedScreen> {
         final esOrdenOriginal =
             _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
 
+        final descargar = BotonDescarga(
+          player: widget.player,
+          lista: 'favoritas',
+          pistas: likes.biblioteca,
+          todas: () async {
+            while (likes.cargandoBiblioteca) {
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+            }
+            await likes.cargarBiblioteca();
+            return List.of(likes.biblioteca);
+          },
+          tamano: experimental ? 30 : 22,
+        );
+
         if (experimental) {
           final refrescar = BotonAccionColeccion(
             tooltip: 'Volver a leer la biblioteca desde Spotify',
@@ -344,7 +359,7 @@ class _LikedScreenState extends State<LikedScreen> {
                         onShuffle: () => unawaited(
                           widget.player.ciclarModoAleatorio(likes: likes),
                         ),
-                        acciones: [refrescar],
+                        acciones: [descargar, refrescar],
                       ),
                     ),
                   ),
@@ -445,6 +460,7 @@ class _LikedScreenState extends State<LikedScreen> {
                 detalle: T(_textoProgreso(likes)),
                 onPlay: () => _play(),
                 acciones: [
+                  descargar,
                   IconButton(
                     tooltip: 'Volver a leer la biblioteca desde Spotify',
                     icon: const Icon(Icons.refresh),
@@ -506,6 +522,7 @@ class _LikedScreenState extends State<LikedScreen> {
                                 label: T('Reproducir'),
                               ),
                               const SizedBox(width: 8),
+                              descargar,
                               IconButton(
                                 tooltip:
                                     'Volver a leer la biblioteca desde Spotify',

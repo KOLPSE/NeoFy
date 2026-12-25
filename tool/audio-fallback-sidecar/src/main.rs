@@ -1672,9 +1672,15 @@ fn open_http_deck(
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
             .to_string()
     });
-    let source = HttpRangeSource::open(url, ua)?;
+    // Canción descargada: se lee del disco, sin red.
+    let source: Box<dyn MediaSource> = match url.strip_prefix("file:") {
+        Some(ruta) => Box::new(
+            std::fs::File::open(ruta).map_err(|e| StreamOpenError::Io(e.to_string()))?,
+        ),
+        None => Box::new(HttpRangeSource::open(url, ua)?),
+    };
     let ext = hint_ext_from_mime(mime_type.as_deref()).or(Some("m4a"));
-    AudioDeck::from_source(track_id, Box::new(source), ext, output_sample_rate, start_ms)
+    AudioDeck::from_source(track_id, source, ext, output_sample_rate, start_ms)
 }
 
 // Abrir la conexión y decodificar el primer bloque fuera del hilo de audio.
@@ -2745,5 +2751,21 @@ mod tests {
             .expect("debe devolver error 403");
         assert_eq!(err.code(), "http_403");
         let _ = srv.join();
+    }
+
+    #[test]
+    fn canciones_descargadas_se_leen_del_disco() {
+        let abrir = |ruta: String| {
+            open_http_deck("t".into(), format!("file:{ruta}"), 0, None, None, 48_000)
+                .err()
+                .expect("debe fallar")
+                .code()
+        };
+        assert_eq!(abrir("/no/existe.m4a".into()), "io_error");
+        let ruta = std::env::temp_dir().join(format!("neofy-disco-{}.m4a", std::process::id()));
+        std::fs::write(&ruta, b"no es audio").unwrap();
+        let codigo = abrir(ruta.display().to_string());
+        let _ = std::fs::remove_file(&ruta);
+        assert_eq!(codigo, "decode_error");
     }
 }

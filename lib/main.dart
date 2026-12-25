@@ -19,6 +19,7 @@ import 'core/artistas_favoritos_store.dart';
 import 'core/auth.dart';
 import 'core/carpetas_store.dart';
 import 'core/certificados_tls.dart';
+import 'core/descargas_free.dart';
 import 'core/discord_rpc.dart';
 import 'core/followed_playlists_store.dart';
 import 'core/home_store.dart';
@@ -196,6 +197,15 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     widget.config,
     volumenLocal: VolumenLocal(pidReproductor: () => _librespot.pid),
   );
+  late final DescargasFree _descargas = DescargasFree(
+    buscar: (pista, {renovar = false}) async {
+      final match = await _trackMatcher.resolveTrack(pista);
+      if (match == null) return null;
+      final stream =
+          await _streamResolver.resolve(match.videoId, forceRefresh: renovar);
+      return stream == null ? null : (match: match, stream: stream);
+    },
+  );
   late final LocalFallbackBackend _fallbackBackend = LocalFallbackBackend(
     api: _api,
     config: widget.config,
@@ -204,6 +214,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     streamResolver: _streamResolver,
     sesion: _sesionYouTube,
     registro: _registroFree,
+    descargas: _descargas,
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {
@@ -427,6 +438,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _librespot.dispose();
     _sidecar.dispose();
     _audioFallbackSidecar.dispose();
+    _descargas.dispose();
     _trackMatcher.dispose();
     _streamResolver.dispose();
     _api.close();
@@ -497,6 +509,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
     _fallbackBackend.precalentar();
+    _player.descargasFree = _descargas;
+    unawaited(_descargas.cargar());
     prepararPista = (pista, {visible = false}) {
       if (_player.enModoFallback) {
         _fallbackBackend.prepararPista(pista, visible: visible);

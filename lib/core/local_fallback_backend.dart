@@ -5,6 +5,7 @@ import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'audio_fallback_sidecar.dart';
 import 'audio_stream_resolver.dart';
+import 'descargas_free.dart';
 import 'models.dart';
 import 'playback_backend.dart';
 import 'precarga_pistas.dart';
@@ -31,6 +32,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     this.onTrackStarted,
     this._sesion,
     this._registro,
+    this._descargas,
   }) {
     _sub = _sidecar.events.listen(_onSidecarEvent);
   }
@@ -47,6 +49,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   final void Function(Track track)? onTrackStarted;
   final SesionYouTube? _sesion;
   final RegistroDeArranque? _registro;
+  final DescargasFree? _descargas;
 
   /// Casi todo el tiempo es espera, no trabajo: caben varias a la vez.
   final ColaDePrecarga _precargas = ColaDePrecarga(simultaneas: 6, maximo: 24);
@@ -60,6 +63,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
     if (pista.id == _currentTrack?.id && _activeVideoId != null) return;
+    if (_descargas?.de(pista.id) != null) return;
     _precargas.pedir(pista.id, () async {
       final match = await _matcher.resolveTrack(pista);
       if (match == null || (visible && !_streamResolver.viaLenta)) return;
@@ -1001,6 +1005,10 @@ class LocalFallbackBackend implements PlaybackBackend {
     bool forceStreamRefresh = false,
     Set<String> excluirClientes = const <String>{},
   }) async {
+    if (!bypassMatchCache && !forceStreamRefresh) {
+      final guardada = _descargas?.de(track.id);
+      if (guardada != null) return guardada;
+    }
     final match = await _matcher.resolveTrack(
       track,
       bypassCache: bypassMatchCache,
@@ -1206,6 +1214,9 @@ class LocalFallbackBackend implements PlaybackBackend {
     if (_reintentosCuracion < maxReintentos &&
         (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {
       _reintentosCuracion++;
+      if (_activeClientName == DescargasFree.via) {
+        await _descargas?.descartar(track.id);
+      }
       if (ev.isHttpForbidden && _activeClientName != null) {
         _clientesExcluidosPista.add(_activeClientName!);
         _streamResolver.reportarErrorHttp403(

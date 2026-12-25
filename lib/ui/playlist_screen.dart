@@ -11,6 +11,7 @@ import '../core/spotify_api.dart';
 import '../core/spotify_pathfinder.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
+import 'boton_descarga.dart';
 import 'cabecera_coleccion.dart';
 import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'menu_contextual.dart';
@@ -187,6 +188,19 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }
   }
 
+  /// Lee las páginas que falten sin esperar a que se baje por la lista.
+  Future<List<Track>> _todasLasPistas() async {
+    while (mounted && _hasMore) {
+      if (_loading) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        continue;
+      }
+      await _loadMore();
+      if (_error != null) break;
+    }
+    return List.of(_tracks);
+  }
+
   Future<ApiPage<Track>> _cargarFallbackPlaylist(int errorStatus) async {
     if (widget.sidecar.puedeUsarse && await widget.sidecar.asegurarListo()) {
       final page = await widget.sidecar.playlistItems(
@@ -345,6 +359,13 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           widget.playlist.ownerId == widget.player.currentUserId,
       onCambio: widget.onCambioSeguimiento,
     );
+    final descargar = BotonDescarga(
+      player: widget.player,
+      lista: widget.playlist.uri,
+      pistas: _tracks,
+      todas: _todasLasPistas,
+      tamano: experimental ? 30 : 22,
+    );
 
     if (experimental) {
       final mostrarSpinner = _loading && _filtro.text.trim().isEmpty;
@@ -381,6 +402,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     ),
                     acciones: [
                       seguir,
+                      descargar,
                       Builder(
                         builder: (btnCtx) => IconButton(
                           key: const ValueKey('menu-cabecera-playlist'),
@@ -509,7 +531,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             titulo: Text(widget.playlist.name),
             detalle: T(_detalleConteo()),
             onPlay: () => widget.player.playContext(widget.playlist.uri),
-            acciones: [seguir],
+            acciones: [seguir, descargar],
           ),
           EncabezadoPistas(totalFilas: _totalFilas),
         ] else
@@ -551,6 +573,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                           ),
                           const SizedBox(width: 8),
                           seguir,
+                          descargar,
                         ],
                       ),
                     ],

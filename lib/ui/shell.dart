@@ -30,6 +30,7 @@ import '../core/spotify_api.dart';
 import 'album_screen.dart';
 import 'art_image.dart';
 import 'atajos.dart';
+import 'boton_descarga.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
@@ -2068,6 +2069,8 @@ class _AppShellState extends State<AppShell> {
                       onIniciar: widget.player.iniciarSesionYouTube,
                       onCerrar: widget.player.cerrarSesionYouTube,
                     ),
+                  if (widget.player.descargas case final descargas?)
+                    EspacioDeDescargas(descargas: descargas),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                   if (datos.isPremium)
                     CacheDeAudio(

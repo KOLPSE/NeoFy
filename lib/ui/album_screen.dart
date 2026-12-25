@@ -11,6 +11,7 @@ import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'boton_descarga.dart';
 import 'cabecera_coleccion.dart';
 import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'linea_de_artistas.dart';
@@ -134,6 +135,13 @@ class _AlbumScreenState extends State<AlbumScreen> {
       });
     }
   }
+
+  Widget _descargar({double tamano = 22}) => BotonDescarga(
+        player: widget.player,
+        lista: 'spotify:album:${widget.album.id}',
+        pistas: _tracks,
+        tamano: tamano,
+      );
 
   List<String> get _uris => [for (final t in _tracks) t.uri];
 
@@ -332,6 +340,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
                         tamanoIcono: 30,
                         onPressed: _guardando ? null : _alternarGuardado,
                       ),
+                      _descargar(tamano: 30),
                       if (artista != null)
                         ArtistFavoriteButton(
                           favoritos: widget.favoritos,
@@ -524,6 +533,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
                           icon: const Icon(Icons.play_arrow),
                           label: T('Reproducir'),
                         ),
+                        _descargar(),
                         if (artista != null)
                           ArtistFavoriteButton(
                             favoritos: widget.favoritos,

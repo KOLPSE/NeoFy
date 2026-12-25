@@ -7,6 +7,7 @@ import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'home_store.dart';
 import 'liked_store.dart';
+import 'descargas_free.dart';
 import 'models.dart';
 import 'playback_backend.dart';
 import 'reloj_posicion.dart';
@@ -81,6 +82,10 @@ class PlayerController extends ChangeNotifier {
       isPremium ? PlaybackMode.spotifyConnect : PlaybackMode.fallback;
 
   bool get enModoFallback => !isPremium && _fallbackBackend != null;
+
+  /// Canciones guardadas en el equipo; `null` con Premium, donde no hacen falta.
+  DescargasFree? get descargas => enModoFallback ? descargasFree : null;
+  DescargasFree? descargasFree;
 
   AccesoYouTube? get accesoYouTube =>
       enModoFallback ? _fallbackBackend!.accesoYouTube : null;
