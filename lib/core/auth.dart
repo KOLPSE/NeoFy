@@ -27,6 +27,7 @@ class SpotifyAuth {
     Future<void> Function(Duration)? esperar,
     this.directorio,
     SpotifyWebMetadata? webMetadata,
+    this._recuperarSpDc = SpotifyWebAuth.recuperarSpDcGuardada,
   })  : _http = cliente ?? http.Client(),
         _httpPropio = cliente == null,
         _esperar = esperar ?? Future<void>.delayed,
@@ -38,6 +39,23 @@ class SpotifyAuth {
   final Future<void> Function(Duration) _esperar;
   final Directory? directorio;
   final SpotifyWebMetadata _webMetadata;
+  final Future<String?> Function() _recuperarSpDc;
+  Future<String?>? _recuperacionSpDc;
+
+  /// `sp_dc` de la sesión o, si se guardó sin ella, la del perfil web de la
+  /// app. Solo se intenta una vez por sesión.
+  Future<String?> _spDcDisponible() async {
+    final actual = _spDc;
+    if (actual != null && actual.isNotEmpty) return actual;
+    if (!hasWebCatalog) return null;
+    final gen = _generacion;
+    final recuperada = await (_recuperacionSpDc ??= _recuperarSpDc());
+    if (gen != _generacion) return null;
+    if (_spDc == null && recuperada != null && recuperada.isNotEmpty) {
+      _spDc = recuperada;
+    }
+    return _spDc;
+  }
 
   void close() {
     if (_httpPropio) _http.close();
@@ -219,6 +237,7 @@ class SpotifyAuth {
 
   Future<void> logout() async {
     _generacion++;
+    _recuperacionSpDc = null;
     _mode = 'pkce';
     _modoFreeElegido = false;
     _accessToken = null;
@@ -394,7 +413,7 @@ class SpotifyAuth {
 
   Future<void> _refrescarSesionWeb(int gen) async {
     for (var intento = 0; ; intento++) {
-      final spDc = _spDc;
+      final spDc = await _spDcDisponible();
       if (spDc == null || spDc.isEmpty || gen != _generacion) {
         if (gen == _generacion) await logout();
         throw AuthException(
@@ -476,7 +495,7 @@ class SpotifyAuth {
     if (!forceRefresh && _webTokenVigente()) {
       return _webAccessToken;
     }
-    final spDc = _spDc;
+    final spDc = await _spDcDisponible();
     if (spDc == null || spDc.isEmpty) return null;
 
     final pending = _webCatalogRefreshEnCurso;
@@ -574,6 +593,7 @@ class SpotifyAuth {
       }
       _clientVersion = sesion.clientVersion ?? _clientVersion;
       _spDc = sesion.spDc ?? _spDc;
+      _recuperacionSpDc = null;
       webCatalogRequired.value = false;
       await _persist();
     }();
@@ -629,6 +649,7 @@ class SpotifyAuth {
         : null;
     _clientVersion = sesion.clientVersion;
     _spDc = sesion.spDc;
+    _recuperacionSpDc = null;
     _grantedScopes = const {};
     webCatalogRequired.value = false;
     await _persist();

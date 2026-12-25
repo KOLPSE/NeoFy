@@ -397,13 +397,11 @@ class SpotifyWebAuth {
   }) async {
     try {
       final cookies = await webview.getAllCookies();
-      for (final c in cookies) {
-        if (c.name == 'sp_dc' &&
-            c.value.isNotEmpty &&
-            c.domain.contains('spotify.com')) {
-          return c.value;
-        }
-      }
+      final spDc = extraerSpDcDeRaw([
+        for (final c in cookies)
+          {'name': c.name, 'value': c.value, 'domain': c.domain},
+      ]);
+      if (spDc != null) return spDc;
     } catch (_) {}
 
     try {
@@ -422,9 +420,9 @@ class SpotifyWebAuth {
     if (rawCookies == null) return null;
     for (final item in rawCookies) {
       if (item is! Map) continue;
-      final name = item['name']?.toString();
-      final value = item['value']?.toString() ?? '';
-      final domain = item['domain']?.toString() ?? '';
+      final name = _sinNulos(item['name']);
+      final value = _sinNulos(item['value']);
+      final domain = _sinNulos(item['domain']);
       if (name == 'sp_dc' &&
           value.isNotEmpty &&
           domain.contains('spotify.com')) {
@@ -432,6 +430,45 @@ class SpotifyWebAuth {
       }
     }
     return null;
+  }
+
+  /// En Windows el plugin incluye en cada texto el nulo final de la cadena C:
+  /// el nombre llega como `sp_dc\u0000` y no coincide con `sp_dc`.
+  static String _sinNulos(Object? texto) =>
+      texto?.toString().replaceAll('\u0000', '') ?? '';
+
+  /// Lee `sp_dc` del perfil web que ya guarda NeoFy, sin mostrar ventana ni
+  /// cargar ninguna página. Sirve a las sesiones que se guardaron sin ella y
+  /// que, al caducar el token, dejaban la biblioteca sin acceso.
+  static Future<String?> recuperarSpDcGuardada({
+    WebviewFactory? webviewFactory,
+    Directory? perfil,
+  }) async {
+    // En Linux el WebView no guarda cookies en disco y no se puede crear oculto.
+    if (webviewFactory == null && !Platform.isWindows) return null;
+    Webview? webview;
+    try {
+      final dir = perfil ?? _webDataDir();
+      if (!dir.existsSync()) return null;
+      if (webviewFactory == null && !await WebviewWindow.isWebviewAvailable()) {
+        return null;
+      }
+      final config = CreateConfiguration(
+        userDataFolderWindows: dir.path,
+        openHidden: true,
+      );
+      webview = await (webviewFactory != null
+              ? webviewFactory(config)
+              : WebviewWindow.create(configuration: config))
+          .timeout(const Duration(seconds: 15));
+      return await extraerSpDc(webview).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        webview?.close();
+      } catch (_) {}
+    }
   }
 
   static Future<List<dynamic>?> _leerCookiesCrudasPorCanal(
