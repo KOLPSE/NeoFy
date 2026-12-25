@@ -2,7 +2,7 @@ name: neofy_android
 description: "NeoFy para Android: reproduccion autonoma de bajo consumo"
 publish_to: 'none'
 # Misma version que NeoFy Desktop (lib/core/version.dart es la fuente).
-version: 1.7.3+134
+version: 1.7.3+135
 
 environment:
   sdk: ^3.12.2
