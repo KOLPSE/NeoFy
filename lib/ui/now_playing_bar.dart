@@ -2,9 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../core/acceso_youtube.dart';
 import '../core/app_config.dart' show kDeviceName;
 import '../core/home_store.dart';
 import '../core/librespot.dart';
@@ -15,10 +13,10 @@ import '../core/temas.dart';
 import 'art_image.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'controles_reproduccion.dart';
-import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
 import 'menu_contextual.dart';
+import 'settings_dialog.dart' show iniciarSesionYouTube;
 import 'titulo_desplazable.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart' show TrackActions;
@@ -122,9 +120,9 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 _StatusStrip(
                   message: status.mensaje,
                   traducir: status.traducir,
-                  enlaceYouTube: status.enlaceYouTube,
-                  accesoYouTube: status.accesoYouTube,
-                  onAbrirYouTube: widget.player.abrirYouTube,
+                  onSesionYouTube: status.pideYouTube
+                      ? widget.player.iniciarSesionYouTube
+                      : null,
                   onModoFree: status.ofrecerModoFree
                       ? widget.player.elegirModoFree
                       : null,
@@ -582,14 +580,10 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
 
   _MensajeDeEstado? _statusMessage(String? cuota) {
     final acceso = widget.player.accesoYouTube;
-    final pista = widget.player.state.track;
-    if (acceso != null && pista != null) {
-      if (widget.player.youtubeEnLaApp) {
-        return _MensajeDeEstado(acceso.mensaje, accesoYouTube: acceso);
-      }
+    if (acceso != null) {
       return _MensajeDeEstado(
-        '${acceso.mensaje} La sesión solo se usa en el navegador.',
-        enlaceYouTube: AccesoYouTube.enlace(pista),
+        acceso.mensaje,
+        pideYouTube: true,
       );
     }
     if (widget.player.puedeElegirModoFree && widget.librespot.falloAlConectar) {
@@ -878,16 +872,12 @@ class _MensajeDeEstado {
   const _MensajeDeEstado(
     this.mensaje, {
     this.traducir = true,
-    this.enlaceYouTube,
-    this.accesoYouTube,
+    this.pideYouTube = false,
     this.ofrecerModoFree = false,
   });
 
   final bool ofrecerModoFree;
-
-  /// Lo que falta por hacer en la ventana de YouTube de NeoFy.
-  final AccesoYouTube? accesoYouTube;
-  final Uri? enlaceYouTube;
+  final bool pideYouTube;
 
   final String mensaje;
   final bool traducir;
@@ -901,42 +891,14 @@ class _StatusStrip extends StatelessWidget {
     required this.traducir,
     this.onIgnorar,
     this.onModoFree,
-    this.enlaceYouTube,
-    this.accesoYouTube,
-    this.onAbrirYouTube,
+    this.onSesionYouTube,
   });
 
   final String message;
   final bool traducir;
   final VoidCallback? onIgnorar;
   final VoidCallback? onModoFree;
-  final Uri? enlaceYouTube;
-  final AccesoYouTube? accesoYouTube;
-  final Future<bool> Function()? onAbrirYouTube;
-
-  Future<void> _abrirVentanaYouTube(BuildContext context) async {
-    if (await onAbrirYouTube?.call() ?? false) return;
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: T('No se pudo abrir la ventana de YouTube.')),
-    );
-  }
-
-  Future<void> _abrirYouTube(BuildContext context, Uri enlace) async {
-    try {
-      if (await launchUrl(enlace, mode: LaunchMode.externalApplication)) return;
-    } catch (_) {
-      // El sistema puede no tener un navegador predeterminado.
-    }
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: T(
-          'No se pudo abrir el navegador. Entra en youtube.com para iniciar sesión.',
-        ),
-      ),
-    );
-  }
+  final Future<void> Function()? onSesionYouTube;
 
   @override
   Widget build(BuildContext context) {
@@ -964,35 +926,14 @@ class _StatusStrip extends StatelessWidget {
               ),
               child: const T('Usar modo Free'),
             ),
-          if (accesoYouTube case final acceso?)
+          if (onSesionYouTube case final iniciar?)
             TextButton(
-              onPressed: () => _abrirVentanaYouTube(context),
+              onPressed: () => iniciarSesionYouTube(context, iniciar),
               style: TextButton.styleFrom(
                 foregroundColor: theme.colorScheme.onErrorContainer,
                 visualDensity: VisualDensity.compact,
               ),
-              child: T(switch (acceso) {
-                AccesoYouTube.verificacion ||
-                AccesoYouTube.inicioSesion =>
-                  'Iniciar sesión en YouTube',
-                _ => 'Abrir YouTube',
-              }),
-            ),
-          if (enlaceYouTube case final enlace?)
-            Tooltip(
-              message: textoFijoVisible(
-                context,
-                'Iniciar sesión y buscar esta canción en el navegador',
-              ),
-              child: TextButton.icon(
-                onPressed: () => _abrirYouTube(context, enlace),
-                style: TextButton.styleFrom(
-                  foregroundColor: theme.colorScheme.onErrorContainer,
-                  visualDensity: VisualDensity.compact,
-                ),
-                icon: const Icon(Icons.open_in_new, size: 16),
-                label: const T('Iniciar sesión en YouTube'),
-              ),
+              child: const T('Iniciar sesión en YouTube'),
             ),
           if (onIgnorar != null)
             IconButton(

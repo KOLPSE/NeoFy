@@ -212,14 +212,13 @@ Name: "startup"; Description: "{cm:TareaInicio}"; GroupDescription: "{cm:GrupoIn
 
 [Files]
 Source: "..\tool\librespot\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-librespot"; Flags: ignoreversion
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "librespot.exe,metadata-sidecar.exe,audio-fallback-sidecar.exe,yt-dlp.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "librespot.exe,metadata-sidecar.exe,audio-fallback-sidecar.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; Hasta la 1.7.3.123 eran programas aparte; ahora son DLL de neofy.exe.
 Type: files; Name: "{app}\librespot.exe"
 Type: files; Name: "{app}\metadata-sidecar.exe"
 Type: files; Name: "{app}\audio-fallback-sidecar.exe"
-Type: files; Name: "{app}\yt-dlp.exe"
 Type: files; Name: "{app}\libmpv-2.dll"
 Type: files; Name: "{app}\media_kit_libs_windows_audio_plugin.dll"
 

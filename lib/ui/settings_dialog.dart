@@ -9,6 +9,7 @@ import '../core/diagnostico_audio.dart';
 import '../core/librespot.dart';
 import '../core/resource_monitor.dart';
 import '../core/servidor_sonido.dart';
+import '../core/sesion_youtube.dart' show SesionYouTubeException;
 import '../core/settings.dart';
 import '../core/temas.dart';
 import '../core/updater.dart';
@@ -372,17 +373,39 @@ class _ReiniciarAudioState extends State<ReiniciarAudioDeNeoFy> {
   }
 }
 
-/// Cuenta de YouTube del modo Free. La sesión se inicia en la página de Google
-/// y se guarda en la ventana web de NeoFy.
+/// Abre el acceso a YouTube y, si no termina bien, dice por qué.
+Future<void> iniciarSesionYouTube(
+  BuildContext context,
+  Future<void> Function() iniciar,
+) async {
+  final avisos = ScaffoldMessenger.maybeOf(context);
+  try {
+    await iniciar();
+  } catch (e) {
+    avisos?.showSnackBar(
+      SnackBar(
+        content: T(
+          e is SesionYouTubeException
+              ? e.mensaje
+              : 'No se pudo abrir la ventana de YouTube.',
+        ),
+      ),
+    );
+  }
+}
+
+/// Cuenta de YouTube con la que suena la música sin Premium.
 class CuentaDeYouTube extends StatefulWidget {
   const CuentaDeYouTube({
     super.key,
-    required this.onIniciarSesion,
-    required this.onOlvidar,
+    required this.activa,
+    required this.onIniciar,
+    required this.onCerrar,
   });
 
-  final Future<bool> Function() onIniciarSesion;
-  final Future<void> Function() onOlvidar;
+  final bool activa;
+  final Future<void> Function() onIniciar;
+  final Future<void> Function() onCerrar;
 
   @override
   State<CuentaDeYouTube> createState() => _CuentaDeYouTubeState();
@@ -391,16 +414,13 @@ class CuentaDeYouTube extends StatefulWidget {
 class _CuentaDeYouTubeState extends State<CuentaDeYouTube> {
   bool _ocupado = false;
 
-  Future<void> _hacer(Future<Object?> Function() accion) async {
+  Future<void> _pulsar() async {
     setState(() => _ocupado = true);
     try {
-      final hecho = await accion();
-      if (hecho == false && mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(
-            content: T('No se pudo abrir la ventana de YouTube.'),
-          ),
-        );
+      if (widget.activa) {
+        await widget.onCerrar();
+      } else {
+        await iniciarSesionYouTube(context, widget.onIniciar);
       }
     } finally {
       if (mounted) setState(() => _ocupado = false);
@@ -410,35 +430,30 @@ class _CuentaDeYouTubeState extends State<CuentaDeYouTube> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
+    return Row(
       children: [
-        T('Cuenta de YouTube', style: theme.textTheme.bodyMedium),
-        const SizedBox(height: 2),
-        T(
-          'Sin Premium, NeoFy reproduce el audio desde YouTube. Iniciar sesión es opcional, salvo que YouTube lo pida.',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              T('Cuenta de YouTube', style: theme.textTheme.bodyMedium),
+              const SizedBox(height: 2),
+              T(
+                widget.activa
+                    ? 'Sesión guardada en este equipo.'
+                    : 'Sin Premium, el audio viene de YouTube, que suele pedir una cuenta.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton(
-              onPressed: _ocupado
-                  ? null
-                  : () => unawaited(_hacer(widget.onIniciarSesion)),
-              child: const T('Iniciar sesión en YouTube'),
-            ),
-            TextButton(
-              onPressed:
-                  _ocupado ? null : () => unawaited(_hacer(widget.onOlvidar)),
-              child: const T('Borrar sesión de YouTube'),
-            ),
-          ],
+        const SizedBox(width: 12),
+        OutlinedButton(
+          onPressed: _ocupado ? null : () => unawaited(_pulsar()),
+          child: T(widget.activa ? 'Cerrar sesión' : 'Iniciar sesión'),
         ),
       ],
     );

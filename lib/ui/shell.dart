@@ -2031,12 +2031,13 @@ class _AppShellState extends State<AppShell> {
     switch (_view) {
       case _View.settings:
         return _SelectorDeReproductor<
-            ({bool isPremium, bool puedeReproducir, bool youtube})>(
+            ({bool isPremium, bool puedeReproducir, bool free, bool youtube})>(
           player: widget.player,
           selector: (p) => (
             isPremium: p.isPremium,
             puedeReproducir: p.puedeReproducir,
-            youtube: p.youtubeEnLaApp,
+            free: p.enModoFallback,
+            youtube: p.sesionYouTubeActiva,
           ),
           builder: (context, datos) {
             return PanelAjustes(
@@ -2061,11 +2062,11 @@ class _AppShellState extends State<AppShell> {
                     settings: widget.settings,
                     admiteAutomix: datos.isPremium,
                   ),
-                  if (datos.youtube)
+                  if (datos.free)
                     CuentaDeYouTube(
-                      onIniciarSesion: () =>
-                          widget.player.abrirYouTube(iniciarSesion: true),
-                      onOlvidar: widget.player.olvidarSesionYouTube,
+                      activa: datos.youtube,
+                      onIniciar: widget.player.iniciarSesionYouTube,
+                      onCerrar: widget.player.cerrarSesionYouTube,
                     ),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                   if (datos.isPremium)

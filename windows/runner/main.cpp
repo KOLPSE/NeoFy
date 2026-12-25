@@ -18,13 +18,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Para la ventana de YouTube del modo Free: el usuario pulsa reproducir en
-  // NeoFy, no en la página, y los controles multimedia ya los publica NeoFy.
-  ::SetEnvironmentVariableW(
-      L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-      L"--autoplay-policy=no-user-gesture-required "
-      L"--disable-features=HardwareMediaKeyHandling");
-
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");

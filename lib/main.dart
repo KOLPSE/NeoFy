@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/ambito_linux.dart';
 import 'core/app_config.dart';
 import 'core/art_cache.dart';
+import 'core/audio_con_sesion.dart';
 import 'core/audio_device.dart';
 import 'core/audio_fallback_sidecar.dart';
 import 'core/audio_stream_resolver.dart';
@@ -29,9 +30,9 @@ import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
-import 'core/reproductor_youtube.dart';
 import 'core/resource_monitor.dart';
 import 'core/servidor_sonido.dart';
+import 'core/sesion_youtube.dart';
 import 'core/settings.dart';
 import 'core/smtc.dart';
 import 'core/spotify_api.dart';
@@ -171,13 +172,15 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         _sessionStarted && _player.isPremium && _librespot.hasCredentials,
   );
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
-  final ReproductorYouTube _youtube = ReproductorYouTube();
-  late final MotorFree _motorFree = MotorFree(
-    audio: _audioFallbackSidecar,
-    youtube: _youtube,
-  );
   final TrackMatcher _trackMatcher = TrackMatcher();
-  final AudioStreamResolver _streamResolver = AudioStreamResolver();
+  final SesionYouTube _sesionYouTube = SesionYouTube();
+  late final AudioConSesion _audioConSesion = AudioConSesion(
+    sesion: _sesionYouTube,
+    visitorData: () => _streamResolver.obtenerVisitorData(),
+  );
+  late final AudioStreamResolver _streamResolver = AudioStreamResolver(
+    conSesion: _audioConSesion.resolver,
+  );
   late final SpotifyApi _api = SpotifyApi(
     _auth,
     localeEfectivo: () => localeSpotifyEfectivo(widget.config.idiomaPreferido),
@@ -193,8 +196,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     catalog: _api.catalog,
     matcher: _trackMatcher,
     streamResolver: _streamResolver,
-    sidecar: _motorFree,
-    youtube: _youtube,
+    sesion: _sesionYouTube,
+    sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {
       _player.lastError = msg.isEmpty ? null : msg;
@@ -487,6 +490,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
     _fallbackBackend.precalentar();
+    unawaited(_audioConSesion.preparar().then((_) => _player.notificar()));
   }
 
   Future<void> _entrarEnFreeLimpio(UltimaReproduccion? ultima) async {
@@ -594,14 +598,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       return;
     }
     if (_player.enModoFallback) {
-      // La ventana de YouTube cambia sola de altavoz.
-      if (_youtube.activo && !porElUsuario) return;
       _reiniciandoAudio = true;
       try {
         final track = _player.state.track;
         final pos = _player.posicionActualMs;
         final sonaba = _player.state.isPlaying;
-        await _motorFree.stop();
+        await _audioFallbackSidecar.stop();
         if (track != null) {
           await _fallbackBackend.seedAndResume(
             track: track,
@@ -863,7 +865,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     await _recordarReproduccion(forzar: true);
     await _sidecar.stop();
     await _librespot.stop();
-    await _motorFree.stop();
+    await _audioFallbackSidecar.stop();
     await _mpris.stop();
     await _smtc.stop();
     try {

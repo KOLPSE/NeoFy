@@ -85,15 +85,17 @@ class PlayerController extends ChangeNotifier {
   AccesoYouTube? get accesoYouTube =>
       enModoFallback ? _fallbackBackend!.accesoYouTube : null;
 
-  bool get youtubeEnLaApp =>
-      enModoFallback && _fallbackBackend!.youtubeEnLaApp;
+  bool get sesionYouTubeActiva =>
+      enModoFallback && _fallbackBackend!.sesionYouTubeActiva;
 
-  Future<bool> abrirYouTube({bool iniciarSesion = false}) async =>
-      youtubeEnLaApp &&
-      await _fallbackBackend!.abrirYouTube(iniciarSesion: iniciarSesion);
+  Future<void> iniciarSesionYouTube() async {
+    if (enModoFallback) await _fallbackBackend!.iniciarSesionYouTube();
+    if (!_disposed) notifyListeners();
+  }
 
-  Future<void> olvidarSesionYouTube() async {
-    if (youtubeEnLaApp) await _fallbackBackend!.olvidarSesionYouTube();
+  Future<void> cerrarSesionYouTube() async {
+    if (enModoFallback) await _fallbackBackend!.cerrarSesionYouTube();
+    if (!_disposed) notifyListeners();
   }
 
   /// Diferencia de duración en ms entre el audio real del motor Free y la

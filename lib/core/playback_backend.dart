@@ -32,14 +32,13 @@ abstract interface class PlaybackBackend {
 
   AccesoYouTube? get accesoYouTube;
 
-  /// Verdadero si la sesión de YouTube se usa dentro de NeoFy.
-  bool get youtubeEnLaApp;
+  /// Hay una cuenta de YouTube guardada para el modo sin Premium.
+  bool get sesionYouTubeActiva;
 
-  /// Muestra la ventana de YouTube de NeoFy. Devuelve `false` si no se puede
-  /// abrir en este equipo.
-  Future<bool> abrirYouTube({bool iniciarSesion = false});
+  /// Inicia sesión en una ventana de NeoFy y retoma la canción que la esperaba.
+  Future<void> iniciarSesionYouTube();
 
-  Future<void> olvidarSesionYouTube();
+  Future<void> cerrarSesionYouTube();
 
   List<Track> get upNextTracks;
 

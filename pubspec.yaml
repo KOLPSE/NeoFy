@@ -28,7 +28,16 @@ dependencies:
   # Windows hicieron falta para lo mismo (windows/runner/flutter_window.cpp).
   dbus: ^0.7.10
   desktop_webview_window: ^0.3.0
+  # Guarda cifrada la cuenta de YouTube del modo sin Premium: son cookies de
+  # Google y no deben quedar en un archivo legible.
+  flutter_secure_storage: ^11.2.0
   translator: ^1.0.4+1
+
+dependency_overrides:
+  # Misma copia que NeoTube.
+  flutter_secure_storage_linux:
+    path: packages/flutter_secure_storage_linux
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

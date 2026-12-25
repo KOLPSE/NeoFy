@@ -17,11 +17,14 @@ for bin in "$librespot" "$sidecar" "$fallback"; do
   [ -x "$bin" ] || { echo "Falta $bin tras compilar sidecars." >&2; exit 1; }
 done
 
+bash tool/fetch_ytdlp.sh
 flutter pub get
+# Si YouTube no responde, la app lo analiza por su cuenta la primera vez.
+dart run tool/preparar_reto.dart || echo 'AVISO: el paquete no incluye el reproductor analizado' >&2
 flutter build linux --release
 
 bundle='build/linux/x64/release/bundle'
-for bin in neofy librespot metadata-sidecar audio-fallback-sidecar; do
+for bin in neofy librespot metadata-sidecar audio-fallback-sidecar yt-dlp qjs; do
   [ -x "$bundle/$bin" ] || { echo "El bundle no trae $bin" >&2; exit 1; }
 done
 
@@ -41,7 +44,7 @@ rm -rf "$appdir"
 mkdir -p "$appdir/usr/lib" "$appdir/usr/share/icons/hicolor/256x256/apps"
 
 cp -a "$bundle/." "$appdir/"
-obsoletos=(yt-dlp lib/libmedia_kit_libs_linux_plugin.so)
+obsoletos=(lib/libmedia_kit_libs_linux_plugin.so)
 for obsoleto in "${obsoletos[@]}"; do
   rm -f -- "$appdir/$obsoleto"
 done
@@ -91,6 +94,9 @@ trap 'rm -rf -- "$verificacion"' EXIT
   test -x "$app/librespot"
   test -x "$app/metadata-sidecar"
   test -x "$app/audio-fallback-sidecar"
+  "$app/yt-dlp" --version >/dev/null
+  "$app/qjs" --version >/dev/null
+  test -s "$app/yt.solver.core.min.js"
   cmp "$app/LICENSE-librespot" "$raiz/tool/librespot/LICENSE"
   for obsoleto in "${obsoletos[@]}"; do
     test ! -e "$app/$obsoleto" || { echo "Componente obsoleto en el AppImage: $obsoleto" >&2; exit 1; }

@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'acceso_youtube.dart';
+import 'audio_con_sesion.dart';
+import 'procesos.dart';
 
 /// Stream de audio directo resuelto y listo para el sidecar Rust.
 @immutable
@@ -33,6 +34,18 @@ class ResolvedAudioStream {
   final String clientName;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
+
+  ResolvedAudioStream conUrl(String nueva) => ResolvedAudioStream(
+        videoId: videoId,
+        url: nueva,
+        mimeType: mimeType,
+        bitrate: bitrate,
+        expiresAt: expiresAt,
+        userAgent: userAgent,
+        clientName: clientName,
+        contentLength: contentLength,
+        durationMs: durationMs,
+      );
 }
 
 @immutable
@@ -60,6 +73,12 @@ typedef InnertubePlayerPostFn = Future<Map<String, dynamic>?> Function(
   Duration timeout,
 );
 
+/// Resuelve el audio con la cuenta de YouTube; `null` si no hay sesión.
+typedef ResolverConSesion = Future<ResolvedAudioStream?> Function(
+  String videoId, {
+  Set<String> excluir,
+});
+
 typedef YtDlpResolverFn = Future<ResolvedAudioStream?> Function(String videoId);
 
 /// Resuelve URLs directas de audio AAC/M4A desde YouTube sin dependencias de
@@ -67,14 +86,16 @@ typedef YtDlpResolverFn = Future<ResolvedAudioStream?> Function(String videoId);
 ///
 /// Usa la cascada Innertube `/youtubei/v1/player`:
 /// `ANDROID_VR` -> `VISIONOS` -> `ANDROID`, con `visitorData` cacheado desde
-/// `/sw.js_data` (tope de 120 ms la primera vez) y respaldo de `yt-dlp` del
-/// sistema cuando los clientes Innertube fallan o devuelven HTTP 403.
+/// `/sw.js_data` (tope de 120 ms la primera vez) y respaldo de `yt-dlp` cuando
+/// los clientes Innertube fallan o devuelven HTTP 403. Si YouTube exige una
+/// cuenta, se usa la del usuario ([AudioConSesion]).
 class AudioStreamResolver {
   AudioStreamResolver({
     http.Client? httpClient,
     this._playerPostFn,
     this._ytDlpResolverFn,
     this._enableYtDlpFallback = true,
+    this._conSesion,
     DateTime Function()? clock,
   })  : _http = httpClient ?? http.Client(),
         _ownsHttp = httpClient == null,
@@ -85,6 +106,12 @@ class AudioStreamResolver {
   final InnertubePlayerPostFn? _playerPostFn;
   final YtDlpResolverFn? _ytDlpResolverFn;
   final bool _enableYtDlpFallback;
+  final ResolverConSesion? _conSesion;
+
+  /// Tras un aviso de YouTube se va un rato directo a la sesión: repetir la
+  /// consulta anónima solo retrasa la canción y alarga el bloqueo.
+  static const Duration kPausaAnonima = Duration(minutes: 30);
+  DateTime? _sesionHasta;
   final DateTime Function() _clock;
 
   final Map<String, ResolvedAudioStream> _cache =
@@ -277,6 +304,16 @@ class AudioStreamResolver {
 
   /// Precalienta `visitorData` en segundo plano para evitar esperas en la
   /// primera canción reproducida con el motor alternativo.
+  /// Identificador de visitante, esperando a que llegue si hace falta.
+  Future<String?> obtenerVisitorData() async {
+    if (_visitorData == null) {
+      await (_visitorFuture ??= _cargarSwJsData());
+      // Si falló la red, la próxima vez se vuelve a pedir.
+      if (_visitorData == null) _visitorFuture = null;
+    }
+    return _visitorData;
+  }
+
   void precalentarSesion() {
     if (_visitorData != null || _playerPostFn != null) return;
     _visitorFuture ??= _cargarSwJsData();
@@ -325,6 +362,34 @@ class AudioStreamResolver {
   Future<ResolvedAudioStream?> _resolverInterno(
     String videoId, {
     Set<String> excluirClientes = const <String>{},
+  }) async {
+    final excluidos = {
+      ...excluirClientes,
+      for (final c in const ['TV', 'YTDLP'])
+        if (estaEnCooldown(c)) c,
+    };
+    final hasta = _sesionHasta;
+    if (_conSesion != null && hasta != null && _clock().isBefore(hasta)) {
+      final conSesion = await _conSesion(videoId, excluir: excluidos);
+      if (conSesion != null) {
+        _guardarEnCache(conSesion);
+        return conSesion;
+      }
+    }
+    try {
+      return await _resolverAnonimo(videoId, excluirClientes: excluirClientes);
+    } on AccesoYouTube {
+      final conSesion = await _conSesion?.call(videoId, excluir: excluidos);
+      if (conSesion == null) rethrow;
+      _sesionHasta = _clock().add(kPausaAnonima);
+      _guardarEnCache(conSesion);
+      return conSesion;
+    }
+  }
+
+  Future<ResolvedAudioStream?> _resolverAnonimo(
+    String videoId, {
+    required Set<String> excluirClientes,
   }) async {
     if (_playerPostFn == null) {
       await _asegurarVisitorDataConTope();
@@ -629,50 +694,25 @@ class AudioStreamResolver {
     );
   }
 
+  /// yt-dlp sin cuenta. El cliente `visionos` no necesita resolver retos, así
+  /// que contesta en un par de segundos.
   Future<ResolvedAudioStream?> _resolverConYtDlpSistema(String videoId) async {
-    const uaPorDefecto =
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+    final ytDlp = buscarPrograma('yt-dlp$sufijoEjecutable');
+    if (ytDlp == null) return null;
     try {
-      final result = await Process.run(
-        'yt-dlp',
-        <String>[
-          '--no-playlist',
-          '--no-warnings',
-          '-f',
-          'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]',
-          '--print',
-          '%(http_headers.User-Agent)s',
-          '--print',
-          '%(url)s',
-          'https://music.youtube.com/watch?v=$videoId',
+      final res = await ejecutarPrograma(
+        ytDlp.path,
+        [
+          ...AudioConSesion.argumentosYtDlp,
+          '--extractor-args',
+          'youtube:player_client=visionos',
+          'https://www.youtube.com/watch?v=$videoId',
         ],
-      ).timeout(const Duration(seconds: 7));
-      if (result.exitCode != 0) return null;
-      final lineas = (result.stdout as String)
-          .split('\n')
-          .map((l) => l.trim())
-          .where((l) => l.isNotEmpty)
-          .toList(growable: false);
-      final url = lineas.firstWhere(
-        (l) => l.startsWith('http'),
-        orElse: () => '',
+        const Duration(seconds: 7),
       );
-      if (url.isEmpty) return null;
-      final ua = lineas.isNotEmpty &&
-              !lineas.first.startsWith('http') &&
-              lineas.first != 'NA' &&
-              lineas.first != 'None'
-          ? lineas.first
-          : uaPorDefecto;
-      return ResolvedAudioStream(
-        videoId: videoId,
-        url: url,
-        mimeType: 'audio/mp4',
-        bitrate: 128000,
-        expiresAt: _clock().add(const Duration(minutes: 45)),
-        userAgent: ua,
-        clientName: 'YTDLP',
-      );
+      return res.exitCode == 0
+          ? AudioConSesion.leerSalidaYtDlp('${res.stdout}', videoId)
+          : null;
     } catch (_) {
       return null;
     }

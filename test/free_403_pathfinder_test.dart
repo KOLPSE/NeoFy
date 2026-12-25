@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -24,6 +23,7 @@ import 'package:neofy/core/playback_backend.dart';
 import 'package:neofy/core/player_state.dart';
 import 'package:neofy/core/resource_monitor.dart';
 import 'package:neofy/core/settings.dart';
+import 'package:neofy/core/sesion_youtube.dart';
 import 'package:neofy/core/spotify_api.dart';
 import 'package:neofy/core/spotify_pathfinder.dart';
 import 'package:neofy/core/spotify_web_auth.dart';
@@ -1918,7 +1918,7 @@ void main() {
       expect(find.textContaining('HTTP 403'), findsNothing);
     });
 
-    testWidgets('YouTube abre el acceso externo solo bajo petición', (tester) async {
+    testWidgets('YouTube pide la cuenta dentro de NeoFy y solo bajo petición', (tester) async {
       await tester.binding.setSurfaceSize(const Size(820, 560));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final config = _ConfigTest();
@@ -1946,17 +1946,6 @@ void main() {
       final librespot = LibrespotManager(config);
       addTearDown(librespot.dispose);
 
-      const canal = MethodChannel('plugins.flutter.io/url_launcher');
-      final mensajero = tester.binding.defaultBinaryMessenger;
-      final aperturas = <Uri>[];
-      mensajero.setMockMethodCallHandler(canal, (llamada) async {
-        expect(llamada.method, 'launch');
-        final args = llamada.arguments as Map;
-        expect(args['useWebView'], isFalse);
-        aperturas.add(Uri.parse(args['url'] as String));
-        return aperturas.length == 1;
-      });
-      addTearDown(() => mensajero.setMockMethodCallHandler(canal, null));
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           bottomNavigationBar: NowPlayingBar(player: player, librespot: librespot),
@@ -1964,34 +1953,18 @@ void main() {
       ));
 
       expect(tester.takeException(), isNull);
-      expect(find.textContaining('solo se usa en el navegador'), findsOneWidget);
-      expect(find.textContaining('bot'), findsNothing);
-      expect(aperturas, isEmpty);
+      expect(find.textContaining('NeoFy la recordará'), findsOneWidget);
+      expect(backend.accesosPedidos, 0);
       final boton = find.text('Iniciar sesión en YouTube');
       await tester.tap(boton);
       await tester.pump();
-      final enlace = aperturas.single;
-      expect(enlace.origin, 'https://www.youtube.com');
-      expect(enlace.path, '/signin');
-      final destino = Uri.parse(enlace.queryParameters['next']!);
-      expect(destino.path, '/results');
-      expect(destino.queryParameters, {'search_query': 'Luz & mar #1 Índigo + Sol'});
-      expect(enlace.toString(), isNot(contains('id-privado')));
-      expect(player.state.isPlaying, isFalse);
+      expect(backend.accesosPedidos, 1);
 
+      backend.falloAlIniciar = const SesionYouTubeException('Ventana cerrada');
       await tester.tap(boton);
       await tester.pump();
-      expect(find.textContaining('No se pudo abrir el navegador'), findsOneWidget);
-
-      // Con la ventana de NeoFy disponible, el acceso no sale de la app.
-      backend.youtubeEnLaApp = true;
-      player.aplicarEstadoFallback(isPlaying: false);
       await tester.pump();
-      await tester.tap(boton);
-      await tester.pump();
-      expect(backend.aperturasYouTube, 1);
-      expect(aperturas, hasLength(2));
-      expect(find.textContaining('navegador'), findsOneWidget);
+      expect(find.text('Ventana cerrada'), findsOneWidget);
 
       backend.accesoYouTube = null;
       player.aplicarEstadoFallback(isPlaying: false);
@@ -2060,18 +2033,16 @@ class _DummyFallbackBackend implements PlaybackBackend {
   @override
   AccesoYouTube? accesoYouTube;
 
-  @override
-  bool youtubeEnLaApp = false;
-
-  int aperturasYouTube = 0;
+  int accesosPedidos = 0;
+  Exception? falloAlIniciar;
 
   @override
-  Future<void> olvidarSesionYouTube() async {}
+  bool sesionYouTubeActiva = false;
 
   @override
-  Future<bool> abrirYouTube({bool iniciarSesion = false}) async {
-    aperturasYouTube++;
-    return true;
+  Future<void> iniciarSesionYouTube() async {
+    accesosPedidos++;
+    if (falloAlIniciar case final fallo?) throw fallo;
   }
 
   @override

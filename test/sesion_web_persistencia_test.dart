@@ -43,6 +43,13 @@ class _FakeWebviewCookies extends Fake implements Webview {
   }
 }
 
+class _Cookies extends Fake implements Webview {
+  bool cerrada = false;
+
+  @override
+  void close() => cerrada = true;
+}
+
 void main() {
   late Directory tempDir;
 
@@ -196,4 +203,84 @@ void main() {
       expect(webview.cerrada, isTrue);
     },
   );
+
+  test('sp_dc se reconoce con el nulo final que añade WebView2', () {
+    expect(
+      SpotifyWebAuth.extraerSpDcDeRaw(const [
+        {'name': 'sp_t\u0000', 'value': 'x\u0000', 'domain': '.spotify.com\u0000'},
+        {
+          'name': 'sp_dc\u0000',
+          'value': 'cookie\u0000',
+          'domain': '.spotify.com\u0000',
+        },
+      ]),
+      'cookie',
+    );
+  });
+
+  test('recuperarSpDcGuardada no crea nada si no hay perfil y cierra la ventana',
+      () async {
+    final ventana = _Cookies();
+    var creadas = 0;
+    Future<Webview> crear(CreateConfiguration c) async {
+      creadas++;
+      expect(c.openHidden, isTrue);
+      return ventana;
+    }
+
+    expect(
+      await SpotifyWebAuth.recuperarSpDcGuardada(
+        webviewFactory: crear,
+        perfil: Directory('${tempDir.path}/no_existe'),
+      ),
+      isNull,
+    );
+    expect(creadas, 0);
+    await SpotifyWebAuth.recuperarSpDcGuardada(webviewFactory: crear, perfil: tempDir);
+    expect(creadas, 1);
+    expect(ventana.cerrada, isTrue);
+  });
+
+  test('una biblioteca guardada sin sp_dc se renueva con la del perfil', () async {
+    File('${tempDir.path}/tokens.json').writeAsStringSync(jsonEncode({
+      'mode': 'pkce',
+      'modo_free': true,
+      'refresh_token': 'r',
+      'web_access_token': 'caducado',
+      'web_expires_at': 1,
+      'scope': '',
+    }));
+    var lecturas = 0;
+    final cookies = <String?>[];
+    final auth = SpotifyAuth(
+      AppConfig(),
+      directorio: tempDir,
+      cliente: MockClient((req) async {
+        cookies.add(req.headers['Cookie']);
+        return http.Response(
+          jsonEncode({
+            'accessToken': 'nuevo',
+            'isAnonymous': false,
+            'accessTokenExpirationTimestampMs': DateTime.now()
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+          }),
+          200,
+        );
+      }),
+      recuperarSpDc: () async {
+        lecturas++;
+        return 'guardada';
+      },
+    );
+    await auth.loadStored();
+    expect(await auth.webCatalogAccessToken(), 'nuevo');
+    expect(await auth.webCatalogAccessToken(), 'nuevo');
+    expect(lecturas, 1);
+    expect(cookies, contains('sp_dc=guardada'));
+    await auth.esperarEscriturasPendientes();
+    final guardado = jsonDecode(File('${tempDir.path}/tokens.json').readAsStringSync());
+    expect(guardado['sp_dc'], 'guardada');
+    expect(guardado['modo_free'], isTrue);
+  });
 }
