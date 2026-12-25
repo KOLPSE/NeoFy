@@ -34,6 +34,13 @@ es opcional — es lo que mantiene la interfaz sincronizada cuando el mando act�
   - `player_state.dart` — Sondeo adaptativo + interpolación local del progreso.
   - `librespot.dart` — Arranque, vigilancia y muerte del sidecar; resolución del `device_id`.
   - `metadata_sidecar.dart` — Cliente y supervisor del auxiliar de metadatos.
+  - `local_fallback_backend.dart` — Reproducción sin Premium: empareja cada pista con YouTube
+    Music y la pide a `MotorFree`, que la manda al motor de audio propio o a la ventana web.
+  - `reproductor_youtube.dart` — Reproductor oficial de YouTube en una ventana web oculta
+    (WebView2 / WebKitGTK). Se usa cuando YouTube no entrega el audio directo, casi siempre
+    por su aviso de «no eres un bot». La ventana solo aparece si YouTube necesita algo del
+    usuario. NeoFy no lee sus cookies, no responde por el usuario ni salta anuncios. El
+    perfil vive en `youtube_web`, separado del de Spotify (`webview_auth`).
   - `liked_store.dart` — Qué canciones están en favoritos **y la biblioteca entera**, en un
     único sitio para toda la app. Agrupa las consultas de las filas visibles en lotes de 50
     cada 120 ms. Tras la primera lectura completa se queda en `biblioteca.json`; un me gusta

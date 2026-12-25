@@ -29,6 +29,7 @@ import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
+import 'core/reproductor_youtube.dart';
 import 'core/resource_monitor.dart';
 import 'core/servidor_sonido.dart';
 import 'core/settings.dart';
@@ -170,6 +171,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         _sessionStarted && _player.isPremium && _librespot.hasCredentials,
   );
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
+  final ReproductorYouTube _youtube = ReproductorYouTube();
+  late final MotorFree _motorFree = MotorFree(
+    audio: _audioFallbackSidecar,
+    youtube: _youtube,
+  );
   final TrackMatcher _trackMatcher = TrackMatcher();
   final AudioStreamResolver _streamResolver = AudioStreamResolver();
   late final SpotifyApi _api = SpotifyApi(
@@ -187,7 +193,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     catalog: _api.catalog,
     matcher: _trackMatcher,
     streamResolver: _streamResolver,
-    sidecar: _audioFallbackSidecar,
+    sidecar: _motorFree,
+    youtube: _youtube,
     onEstado: _player.aplicarEstadoFallback,
     onError: (msg) {
       _player.lastError = msg.isEmpty ? null : msg;
@@ -587,12 +594,14 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       return;
     }
     if (_player.enModoFallback) {
+      // La ventana de YouTube cambia sola de altavoz.
+      if (_youtube.activo && !porElUsuario) return;
       _reiniciandoAudio = true;
       try {
         final track = _player.state.track;
         final pos = _player.posicionActualMs;
         final sonaba = _player.state.isPlaying;
-        await _audioFallbackSidecar.stop();
+        await _motorFree.stop();
         if (track != null) {
           await _fallbackBackend.seedAndResume(
             track: track,
@@ -854,7 +863,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     await _recordarReproduccion(forzar: true);
     await _sidecar.stop();
     await _librespot.stop();
-    await _audioFallbackSidecar.stop();
+    await _motorFree.stop();
     await _mpris.stop();
     await _smtc.stop();
     try {

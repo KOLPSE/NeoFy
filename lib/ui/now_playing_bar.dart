@@ -123,6 +123,8 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                   message: status.mensaje,
                   traducir: status.traducir,
                   enlaceYouTube: status.enlaceYouTube,
+                  accesoYouTube: status.accesoYouTube,
+                  onAbrirYouTube: widget.player.abrirYouTube,
                   onModoFree: status.ofrecerModoFree
                       ? widget.player.elegirModoFree
                       : null,
@@ -582,6 +584,9 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
     final acceso = widget.player.accesoYouTube;
     final pista = widget.player.state.track;
     if (acceso != null && pista != null) {
+      if (widget.player.youtubeEnLaApp) {
+        return _MensajeDeEstado(acceso.mensaje, accesoYouTube: acceso);
+      }
       return _MensajeDeEstado(
         '${acceso.mensaje} La sesión solo se usa en el navegador.',
         enlaceYouTube: AccesoYouTube.enlace(pista),
@@ -874,10 +879,14 @@ class _MensajeDeEstado {
     this.mensaje, {
     this.traducir = true,
     this.enlaceYouTube,
+    this.accesoYouTube,
     this.ofrecerModoFree = false,
   });
 
   final bool ofrecerModoFree;
+
+  /// Lo que falta por hacer en la ventana de YouTube de NeoFy.
+  final AccesoYouTube? accesoYouTube;
   final Uri? enlaceYouTube;
 
   final String mensaje;
@@ -893,6 +902,8 @@ class _StatusStrip extends StatelessWidget {
     this.onIgnorar,
     this.onModoFree,
     this.enlaceYouTube,
+    this.accesoYouTube,
+    this.onAbrirYouTube,
   });
 
   final String message;
@@ -900,6 +911,16 @@ class _StatusStrip extends StatelessWidget {
   final VoidCallback? onIgnorar;
   final VoidCallback? onModoFree;
   final Uri? enlaceYouTube;
+  final AccesoYouTube? accesoYouTube;
+  final Future<bool> Function()? onAbrirYouTube;
+
+  Future<void> _abrirVentanaYouTube(BuildContext context) async {
+    if (await onAbrirYouTube?.call() ?? false) return;
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: T('No se pudo abrir la ventana de YouTube.')),
+    );
+  }
 
   Future<void> _abrirYouTube(BuildContext context, Uri enlace) async {
     try {
@@ -942,6 +963,20 @@ class _StatusStrip extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
               ),
               child: const T('Usar modo Free'),
+            ),
+          if (accesoYouTube case final acceso?)
+            TextButton(
+              onPressed: () => _abrirVentanaYouTube(context),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: T(switch (acceso) {
+                AccesoYouTube.verificacion ||
+                AccesoYouTube.inicioSesion =>
+                  'Iniciar sesión en YouTube',
+                _ => 'Abrir YouTube',
+              }),
             ),
           if (enlaceYouTube case final enlace?)
             Tooltip(

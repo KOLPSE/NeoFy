@@ -2030,9 +2030,14 @@ class _AppShellState extends State<AppShell> {
   Widget _content(bool nocturno) {
     switch (_view) {
       case _View.settings:
-        return _SelectorDeReproductor<({bool isPremium, bool puedeReproducir})>(
+        return _SelectorDeReproductor<
+            ({bool isPremium, bool puedeReproducir, bool youtube})>(
           player: widget.player,
-          selector: (p) => (isPremium: p.isPremium, puedeReproducir: p.puedeReproducir),
+          selector: (p) => (
+            isPremium: p.isPremium,
+            puedeReproducir: p.puedeReproducir,
+            youtube: p.youtubeEnLaApp,
+          ),
           builder: (context, datos) {
             return PanelAjustes(
               monitor: widget.ram,
@@ -2056,6 +2061,12 @@ class _AppShellState extends State<AppShell> {
                     settings: widget.settings,
                     admiteAutomix: datos.isPremium,
                   ),
+                  if (datos.youtube)
+                    CuentaDeYouTube(
+                      onIniciarSesion: () =>
+                          widget.player.abrirYouTube(iniciarSesion: true),
+                      onOlvidar: widget.player.olvidarSesionYouTube,
+                    ),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                   if (datos.isPremium)
                     CacheDeAudio(

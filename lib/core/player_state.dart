@@ -85,6 +85,17 @@ class PlayerController extends ChangeNotifier {
   AccesoYouTube? get accesoYouTube =>
       enModoFallback ? _fallbackBackend!.accesoYouTube : null;
 
+  bool get youtubeEnLaApp =>
+      enModoFallback && _fallbackBackend!.youtubeEnLaApp;
+
+  Future<bool> abrirYouTube({bool iniciarSesion = false}) async =>
+      youtubeEnLaApp &&
+      await _fallbackBackend!.abrirYouTube(iniciarSesion: iniciarSesion);
+
+  Future<void> olvidarSesionYouTube() async {
+    if (youtubeEnLaApp) await _fallbackBackend!.olvidarSesionYouTube();
+  }
+
   /// Diferencia de duración en ms entre el audio real del motor Free y la
   /// duración declarada por Spotify (`real - spotify`). Vale 0 en Premium.
   int get diferenciaDuracionFallbackMs =>

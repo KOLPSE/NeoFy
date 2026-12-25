@@ -1983,6 +1983,16 @@ void main() {
       await tester.pump();
       expect(find.textContaining('No se pudo abrir el navegador'), findsOneWidget);
 
+      // Con la ventana de NeoFy disponible, el acceso no sale de la app.
+      backend.youtubeEnLaApp = true;
+      player.aplicarEstadoFallback(isPlaying: false);
+      await tester.pump();
+      await tester.tap(boton);
+      await tester.pump();
+      expect(backend.aperturasYouTube, 1);
+      expect(aperturas, hasLength(2));
+      expect(find.textContaining('navegador'), findsOneWidget);
+
       backend.accesoYouTube = null;
       player.aplicarEstadoFallback(isPlaying: false);
       await tester.pump();
@@ -2049,6 +2059,20 @@ class _SinSesionConnect extends LibrespotManager {
 class _DummyFallbackBackend implements PlaybackBackend {
   @override
   AccesoYouTube? accesoYouTube;
+
+  @override
+  bool youtubeEnLaApp = false;
+
+  int aperturasYouTube = 0;
+
+  @override
+  Future<void> olvidarSesionYouTube() async {}
+
+  @override
+  Future<bool> abrirYouTube({bool iniciarSesion = false}) async {
+    aperturasYouTube++;
+    return true;
+  }
 
   @override
   PlaybackMode get modo => PlaybackMode.fallback;

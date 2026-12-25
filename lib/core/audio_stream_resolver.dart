@@ -442,8 +442,7 @@ class AudioStreamResolver {
   static bool esBloqueoBot(Map<String, dynamic> json) {
     final playability = json['playabilityStatus'];
     if (playability is! Map) return false;
-    final reason = (playability['reason']?.toString() ?? '').toLowerCase();
-    return reason.contains('not a bot') || reason.contains('no eres un bot');
+    return AccesoYouTube.esAvisoDeBot(playability['reason']?.toString() ?? '');
   }
 
   Future<void> _cargarSwJsData() async {

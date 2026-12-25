@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'acceso_youtube.dart';
 import 'prioridad_proceso.dart';
 import 'procesos.dart';
 import 'volumen_local.dart';
@@ -63,6 +64,16 @@ final class AudioErrorEvent extends AudioSidecarEvent {
   final String message;
 
   bool get isHttpForbidden => code == 'http_403' || message.contains('403');
+}
+
+/// YouTube necesita algo del usuario para seguir con [trackId]; `null` cuando
+/// deja de necesitarlo.
+@immutable
+final class AudioAccessEvent extends AudioSidecarEvent {
+  const AudioAccessEvent(this.trackId, this.acceso);
+
+  final String trackId;
+  final AccesoYouTube? acceso;
 }
 
 /// Contrato minimo del motor de audio Rust consumido por [LocalFallbackBackend].

@@ -372,6 +372,79 @@ class _ReiniciarAudioState extends State<ReiniciarAudioDeNeoFy> {
   }
 }
 
+/// Cuenta de YouTube del modo Free. La sesión se inicia en la página de Google
+/// y se guarda en la ventana web de NeoFy.
+class CuentaDeYouTube extends StatefulWidget {
+  const CuentaDeYouTube({
+    super.key,
+    required this.onIniciarSesion,
+    required this.onOlvidar,
+  });
+
+  final Future<bool> Function() onIniciarSesion;
+  final Future<void> Function() onOlvidar;
+
+  @override
+  State<CuentaDeYouTube> createState() => _CuentaDeYouTubeState();
+}
+
+class _CuentaDeYouTubeState extends State<CuentaDeYouTube> {
+  bool _ocupado = false;
+
+  Future<void> _hacer(Future<Object?> Function() accion) async {
+    setState(() => _ocupado = true);
+    try {
+      final hecho = await accion();
+      if (hecho == false && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: T('No se pudo abrir la ventana de YouTube.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        T('Cuenta de YouTube', style: theme.textTheme.bodyMedium),
+        const SizedBox(height: 2),
+        T(
+          'Sin Premium, NeoFy reproduce el audio desde YouTube. Iniciar sesión es opcional, salvo que YouTube lo pida.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: _ocupado
+                  ? null
+                  : () => unawaited(_hacer(widget.onIniciarSesion)),
+              child: const T('Iniciar sesión en YouTube'),
+            ),
+            TextButton(
+              onPressed:
+                  _ocupado ? null : () => unawaited(_hacer(widget.onOlvidar)),
+              child: const T('Borrar sesión de YouTube'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 /// Copia al portapapeles el estado del motor de audio, el equipo y las
 /// últimas líneas del log para poder diagnosticar cortes o silencios en
 /// Premium sin pedir al usuario que busque ficheros.
