@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/spotify_api.dart';
 import '../core/temas.dart';
+import 'boton_descarga.dart';
 import 'cabecera_coleccion.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -22,6 +23,9 @@ class LikedScreen extends StatefulWidget {
     required this.playlists,
     required this.likes,
     required this.onReauth,
+    this.onConectarWebCatalogo,
+    this.onAbrirArtista,
+    this.onAbrirAlbumDePista,
   });
 
   final SpotifyApi api;
@@ -30,19 +34,39 @@ class LikedScreen extends StatefulWidget {
   final List<Playlist> playlists;
   final LikedStore likes;
   final Future<void> Function() onReauth;
+  final Future<void> Function()? onConectarWebCatalogo;
+  final void Function(Artist)? onAbrirArtista;
+  final void Function(Track)? onAbrirAlbumDePista;
 
   @override
   State<LikedScreen> createState() => _LikedScreenState();
 }
 
 class _LikedScreenState extends State<LikedScreen> {
-  static const double _altoFila = 64;
+  double get _altoFila => EstiloNeoFy.de(context).altoPista;
 
   static const int _radioPortadas = 25;
 
   final _scroll = ScrollController();
+  final _filtro = TextEditingController();
+
+  OrdenPistas _orden = OrdenPistas.defecto;
+  bool _ascendente = true;
 
   final ValueNotifier<int> _centro = ValueNotifier(0);
+  bool _conectandoWeb = false;
+
+  Future<void> _conectarWebYRecargar() async {
+    final cb = widget.onConectarWebCatalogo;
+    if (cb == null || _conectandoWeb) return;
+    setState(() => _conectandoWeb = true);
+    try {
+      await cb();
+      await widget.likes.cargarBiblioteca(forzar: true);
+    } finally {
+      if (mounted) setState(() => _conectandoWeb = false);
+    }
+  }
 
   @override
   void initState() {
@@ -56,14 +80,26 @@ class _LikedScreenState extends State<LikedScreen> {
   @override
   void dispose() {
     _scroll.dispose();
+    _filtro.dispose();
     _centro.dispose();
     super.dispose();
   }
 
+  void _cambiarOrden(OrdenPistas col) {
+    final next = alternarOrdenPistas(_orden, _ascendente, col);
+    setState(() {
+      _orden = next.orden;
+      _ascendente = next.ascendente;
+    });
+  }
+
   void _alHacerScroll() {
     if (!_scroll.hasClients) return;
+    final desplazamiento = EstiloNeoFy.de(context).esExperimental
+        ? (_scroll.offset - 280).clamp(0.0, double.infinity)
+        : _scroll.offset;
     final centro =
-        ((_scroll.offset + _scroll.position.viewportDimension / 2) / _altoFila)
+        ((desplazamiento + _scroll.position.viewportDimension / 2) / _altoFila)
             .round();
     if ((centro - _centro.value).abs() >= 5) _centro.value = centro;
   }
@@ -93,11 +129,12 @@ class _LikedScreenState extends State<LikedScreen> {
   Future<void> _play({int? offset}) async {
     final likes = widget.likes;
     final userId = widget.player.currentUserId;
-    final uriDeInicio = (offset != null &&
+    final pistaDeInicio = (offset != null &&
             offset >= 0 &&
             offset < likes.biblioteca.length)
-        ? likes.biblioteca[offset].uri
+        ? likes.biblioteca[offset]
         : null;
+    final uriDeInicio = pistaDeInicio?.uri;
 
     // Usamos el contexto oficial de "Canciones que te gustan" con offset por
     // URI para que arranque en la pista exacta y siga el orden de la lista.
@@ -106,6 +143,7 @@ class _LikedScreenState extends State<LikedScreen> {
         SpotifyApi.likedContextUri(userId),
         offset: offset,
         offsetUri: uriDeInicio,
+        pista: pistaDeInicio,
       );
       return;
     }
@@ -116,11 +154,24 @@ class _LikedScreenState extends State<LikedScreen> {
       final fin = (desde + maxUris > likes.biblioteca.length)
           ? likes.biblioteca.length
           : desde + maxUris;
-      final uris = [for (var i = desde; i < fin; i++) likes.biblioteca[i].uri];
-      await widget.player.playLista(uris, desde: 0);
+      final pistas = likes.biblioteca.sublist(desde, fin);
+      await widget.player.playLista(
+        [for (final t in pistas) t.uri],
+        desde: 0,
+        pistas: pistas,
+      );
       return;
     }
     _toast('Todavía no sé el id de tu cuenta; espera un momento.');
+  }
+
+  Future<void> _reproducirVista(List<Track> visibles, int indice) async {
+    if (widget.likes.cargandoBiblioteca) {
+      _toast('Espera a que termine de cargar la lista.');
+      return;
+    }
+    await widget.player.playLista([for (final t in visibles) t.uri],
+        desde: indice, pistas: visibles);
   }
 
   String _textoProgreso(LikedStore likes) {
@@ -136,10 +187,79 @@ class _LikedScreenState extends State<LikedScreen> {
         : 'Cargando… ${likes.biblioteca.length} de $total';
   }
 
+  /// Oculta la columna «Fecha de adición» si ninguna canción la trae.
+  bool _hayFechas(LikedStore likes) =>
+      likes.biblioteca.any((t) => t.addedAt != null);
+
+  /// Mayor número de la columna «#»; usa el total anunciado mientras carga
+  /// para que el ancho no salte al pasar de 99 a 100 canciones.
+  int _totalFilas(LikedStore likes) {
+    final anunciado = likes.totalBiblioteca ?? 0;
+    final leidas = likes.biblioteca.length;
+    return anunciado > leidas ? anunciado : leidas;
+  }
+
+  Widget _construirTile(
+    int i,
+    LikedStore likes,
+    List<Track> visibles,
+    String? currentUri,
+    bool sonando,
+    bool esOrdenOriginal,
+    bool mostrarAlbum,
+  ) {
+    final t = visibles[i];
+    final tile = TrackActions(
+      onPlay: () {
+        if (esOrdenOriginal) {
+          unawaited(_play(offset: i));
+        } else {
+          unawaited(_reproducirVista(visibles, i));
+        }
+      },
+      onPause: () => unawaited(widget.player.togglePlay()),
+      onQueue: () async {
+        await widget.player.addToQueue(t.uri);
+        _toast('Añadida a la cola');
+      },
+      onAddToPlaylist: () => _addToPlaylist(t),
+      onIrAlbum: widget.onAbrirAlbumDePista != null && t.album.isNotEmpty
+          ? () => widget.onAbrirAlbumDePista!(t)
+          : null,
+      onIrArtista: widget.onAbrirArtista != null &&
+              t.listaDeArtistas.isNotEmpty
+          ? () => widget.onAbrirArtista!(t.listaDeArtistas.first.comoArtista)
+          : null,
+      onArtistaTap: widget.onAbrirArtista,
+    );
+    return ValueListenableBuilder<int>(
+      valueListenable: _centro,
+      builder: (context, centro, _) => TrackTile(
+        key: ValueKey(t.uri),
+        track: t,
+        likes: likes,
+        leadingNumber: i + 1,
+        totalFilas: _totalFilas(likes),
+        mostrarAlbum: mostrarAlbum,
+        mostrarFecha: EstiloNeoFy.de(context).esExperimental &&
+            _hayFechas(likes),
+        margenExterno: EstiloNeoFy.de(context).esExperimental
+            ? MedidasTablaPistas.margenExterno
+            : 0,
+        isCurrent: currentUri != null && currentUri == t.uri,
+        isPlaying: sonando,
+        showArt: (i - centro).abs() <= _radioPortadas,
+        actions: tile,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final nocturno = EstiloNeoFy.de(context).usaInterfazNocturna;
+    final estilo = EstiloNeoFy.de(context);
+    final nocturno = estilo.usaInterfazNocturna;
+    final experimental = estilo.esExperimental;
 
     if (!widget.auth.hasScope(kScopeLibraryRead)) return _reauthNotice(theme);
 
@@ -147,6 +267,170 @@ class _LikedScreenState extends State<LikedScreen> {
       animation: widget.likes,
       builder: (context, _) {
         final likes = widget.likes;
+        final visibles = filtrarYOrdenarPistas(likes.biblioteca,
+            consulta: _filtro.text, columna: _orden, ascendente: _ascendente);
+        final barra = BarraFiltroYOrdenPistas(
+          controlador: _filtro, total: likes.biblioteca.length, visibles: visibles.length,
+          orden: _orden, onCambiarConsulta: (_) => setState(() {}),
+          onInvertir: () => _cambiarOrden(OrdenPistas.inverso),
+          onRestablecerOrden: () => _cambiarOrden(OrdenPistas.defecto),
+        );
+        final esOrdenOriginal =
+            _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
+
+        Future<void> reproducir() => esOrdenOriginal ? _play() : _reproducirVista(visibles, 0);
+        final descargar = BotonDescarga(
+          player: widget.player,
+          lista: 'favoritas',
+          pistas: likes.biblioteca,
+          listaCompleta: likes.bibliotecaCompleta,
+          todas: () async {
+            while (likes.cargandoBiblioteca) {
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+            }
+            await likes.cargarBiblioteca();
+            if (!likes.bibliotecaCompleta) throw StateError('Biblioteca incompleta');
+            return List.of(likes.biblioteca);
+          },
+          tamano: experimental ? 30 : 22,
+        );
+
+        if (experimental) {
+          final refrescar = BotonAccionColeccion(
+            tooltip: 'Volver a leer la biblioteca desde Spotify',
+            icono: Icons.refresh_rounded,
+            tamanoIcono: 28,
+            onPressed: likes.cargandoBiblioteca
+                ? null
+                : () => unawaited(likes.cargarBiblioteca(forzar: true)),
+          );
+          return ListenableBuilder(
+            listenable: Listenable.merge([
+              widget.player.currentUri,
+              widget.player,
+            ]),
+            builder: (context, _) {
+              final currentUri = widget.player.currentUri.value;
+              final sonando = widget.player.state.isPlaying;
+              return CustomScrollView(
+                controller: _scroll,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: CabeceraColeccion(
+                      etiquetaTipo: 'Playlist',
+                      colorAcentoFondo: const Color(0xFF5038A0),
+                      caratula: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              Color(0xFF450AF5),
+                              Color(0xFF8E8EE5),
+                              Color(0xFFC4EFD9),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: LayoutBuilder(
+                          builder: (context, c) => Icon(
+                            Icons.favorite_rounded,
+                            size: c.maxWidth * 0.4,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      titulo: const T('Canciones que te gustan'),
+                      detalle: T(_textoProgreso(likes)),
+                      mostrarBarraAcciones: false,
+                    ),
+                  ),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: SliverCabeceraFijaDelegate(
+                      alto: BarraAccionesColeccionSticky.altura,
+                      builder: (context, encogimiento, _) => BarraAccionesColeccionSticky(
+                        scroll: _scroll,
+                        fijaArriba: encogimiento > 0,
+                        tituloCompacto: 'Canciones que te gustan',
+                        traducirTituloCompacto: true,
+                        onPlay: reproducir,
+                        onShuffle: () => unawaited(
+                          widget.player.ciclarModoAleatorio(likes: likes),
+                        ),
+                        acciones: [descargar, refrescar],
+                      ),
+                    ),
+                  ),
+                  if (likes.cargandoBiblioteca)
+                    SliverToBoxAdapter(
+                      child: LinearProgressIndicator(
+                        minHeight: 2,
+                        value: (likes.totalBiblioteca ?? 0) > 0
+                            ? (likes.biblioteca.length /
+                                    likes.totalBiblioteca!)
+                                .clamp(0.0, 1.0)
+                            : null,
+                      ),
+                    ),
+                  if (likes.biblioteca.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: barra,
+                    ),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: SliverCabeceraFijaDelegate(
+                      alto: altoEncabezadoPistas(context),
+                      builder: (context, _, _) => EncabezadoPistas(
+                        margenExterno: MedidasTablaPistas.margenExterno,
+                        mostrarFecha: _hayFechas(likes),
+                        totalFilas: _totalFilas(likes),
+                        orden: _orden,
+                        ascendente: _ascendente,
+                        onCambiarOrden: _cambiarOrden,
+                      ),
+                    ),
+                  ),
+                  if (likes.errorBiblioteca != null && likes.biblioteca.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _errorLikes(context, theme, likes),
+                    )
+                  else if (likes.biblioteca.isNotEmpty && visibles.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: T(
+                            'Sin coincidencias para «${_filtro.text.trim()}».',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    SliverFixedExtentList.builder(
+                      itemExtent: _altoFila,
+                      itemCount: visibles.length,
+                      itemBuilder: (context, i) => _construirTile(
+                        i,
+                        likes,
+                        visibles,
+                        currentUri,
+                        sonando,
+                        esOrdenOriginal,
+                        true,
+                      ),
+                    ),
+                ],
+              );
+            },
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -165,8 +449,9 @@ class _LikedScreenState extends State<LikedScreen> {
                 ),
                 titulo: const T('Canciones que te gustan'),
                 detalle: T(_textoProgreso(likes)),
-                onPlay: () => _play(),
+                onPlay: reproducir,
                 acciones: [
+                  descargar,
                   IconButton(
                     tooltip: 'Volver a leer la biblioteca desde Spotify',
                     icon: const Icon(Icons.refresh),
@@ -176,7 +461,8 @@ class _LikedScreenState extends State<LikedScreen> {
                   ),
                 ],
               ),
-              const EncabezadoPistas(),
+              if (likes.biblioteca.isNotEmpty) barra,
+              EncabezadoPistas(totalFilas: _totalFilas(likes)),
             ] else
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
@@ -223,11 +509,12 @@ class _LikedScreenState extends State<LikedScreen> {
                           Row(
                             children: [
                               FilledButton.icon(
-                                onPressed: () => _play(),
+                                onPressed: reproducir,
                                 icon: const Icon(Icons.play_arrow),
                                 label: T('Reproducir'),
                               ),
                               const SizedBox(width: 8),
+                              descargar,
                               IconButton(
                                 tooltip:
                                     'Volver a leer la biblioteca desde Spotify',
@@ -246,6 +533,7 @@ class _LikedScreenState extends State<LikedScreen> {
                   ],
                 ),
               ),
+            if (!nocturno && likes.biblioteca.isNotEmpty) barra,
             if (likes.cargandoBiblioteca)
               LinearProgressIndicator(
                 minHeight: 2,
@@ -260,17 +548,8 @@ class _LikedScreenState extends State<LikedScreen> {
               const Divider(height: 1),
             Expanded(
               child: likes.errorBiblioteca != null && likes.biblioteca.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          likes.errorBiblioteca!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
-                      ),
-                    )
-                  : _lista(likes),
+                  ? _errorLikes(context, theme, likes)
+                  : _lista(likes, visibles),
             ),
           ],
         );
@@ -278,38 +557,105 @@ class _LikedScreenState extends State<LikedScreen> {
     );
   }
 
-  Widget _lista(LikedStore likes) {
-    return ValueListenableBuilder<String?>(
-      valueListenable: widget.player.currentUri,
-      builder: (context, currentUri, _) => ListView.builder(
-        controller: _scroll,
-        itemExtent: _altoFila,
-        itemCount: likes.biblioteca.length,
-        itemBuilder: (context, i) {
-          final t = likes.biblioteca[i];
-          final tile = TrackActions(
-            onPlay: () => _play(offset: i),
-            onQueue: () async {
-              await widget.player.addToQueue(t.uri);
-              _toast('Añadida a la cola');
-            },
-            onAddToPlaylist: () => _addToPlaylist(t),
-          );
-          return ValueListenableBuilder<int>(
-            valueListenable: _centro,
-            builder: (context, centro, _) => TrackTile(
-              key: ValueKey(t.uri),
-              track: t,
-              likes: likes,
-              leadingNumber: i + 1,
-              mostrarAlbum: EstiloNeoFy.de(context).usaInterfazNocturna,
-              isCurrent: currentUri != null && currentUri == t.uri,
-              showArt: (i - centro).abs() <= _radioPortadas,
-              actions: tile,
+  Widget _errorLikes(BuildContext context, ThemeData theme, LikedStore likes) {
+    final err = likes.errorBiblioteca ?? '';
+    final esWeb403 = (widget.auth.webCatalogRequired.value ||
+            err.contains('403') ||
+            err.toLowerCase().contains('forbidden')) &&
+        widget.onConectarWebCatalogo != null;
+    if (!esWeb403) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            err,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: theme.colorScheme.error),
+          ),
+        ),
+      );
+    }
+    final colores = theme.colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.public_outlined, size: 32, color: colores.primary),
+                const SizedBox(height: 8),
+                T(
+                  'Conecta la sesión web para tu biblioteca Free',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                T(
+                  'Spotify limita esta lectura en cuentas Free. Conecta la sesión web una vez para cargar tus listas, Me gusta e Inicio.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _conectandoWeb ? null : _conectarWebYRecargar,
+                      icon: _conectandoWeb
+                          ? const SizedBox.square(
+                              dimension: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.login, size: 17),
+                      label: T(
+                        _conectandoWeb ? 'Conectando…' : 'Conectar sesión web',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(likes.cargarBiblioteca(forzar: true)),
+                      icon: const Icon(Icons.refresh, size: 17),
+                      label: const T('Reintentar'),
+                    ),
+                  ],
+                ),
+              ],
             ),
-          );
-        },
+          ),
+        ),
       ),
+    );
+  }
+
+  Widget _lista(LikedStore likes, List<Track> visibles) {
+    final esOrdenOriginal =
+        _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.player.currentUri, widget.player]),
+      builder: (context, _) {
+        final currentUri = widget.player.currentUri.value;
+        final sonando = widget.player.state.isPlaying;
+        return ListView.builder(
+          controller: _scroll,
+          itemExtent: _altoFila,
+          itemCount: visibles.length,
+          itemBuilder: (context, i) => _construirTile(
+            i,
+            likes,
+            visibles,
+            currentUri,
+            sonando,
+            esOrdenOriginal,
+            EstiloNeoFy.de(context).usaInterfazNocturna,
+          ),
+        );
+      },
     );
   }
 

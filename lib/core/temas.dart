@@ -656,6 +656,24 @@ Movimiento _movimiento(
   );
 }
 
+/// Opciones de interfaz que no dependen de la paleta: el diseño (preset) y
+/// los interruptores acotados de Ajustes → Apariencia.
+class OpcionesDeInterfaz {
+  const OpcionesDeInterfaz({
+    this.preset = PresetDeInterfaz.neofy,
+    this.densidadCompacta = false,
+    this.panelesSeparados = true,
+  });
+
+  final PresetDeInterfaz preset;
+  final bool densidadCompacta;
+  final bool panelesSeparados;
+
+  /// Lo que se veía con [tema] antes de separar diseño y brillo.
+  factory OpcionesDeInterfaz.equivalentesA(Tema tema) =>
+      OpcionesDeInterfaz(preset: presetEquivalenteDeTema(tema.id));
+}
+
 class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   const EstiloNeoFy({
     required this.cristal,
@@ -667,6 +685,9 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     this.movimiento = Movimiento.porDefecto,
     this.progreso = EstiloDeProgreso.linea,
     this.carpeta,
+    this.presetExplicito,
+    this.densidadCompacta = false,
+    this.panelesSeparados = true,
   });
 
   final Cristal cristal;
@@ -678,6 +699,10 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
   final EstiloDeProgreso progreso;
   final String idDelTema;
   final String? carpeta;
+  /// Diseño elegido en Ajustes; null en temas construidos sin opciones.
+  final PresetDeInterfaz? presetExplicito;
+  final bool densidadCompacta;
+  final bool panelesSeparados;
 
   static const EstiloNeoFy neutro = EstiloNeoFy(
     cristal: Cristal.ninguno,
@@ -686,10 +711,32 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     idDelTema: kIdTemaPorDefecto,
   );
 
+  /// Diseño activo. Sin preset explícito se deduce del id del tema, como
+  /// antes de existir los presets.
+  PresetDeInterfaz get preset =>
+      presetExplicito ?? presetEquivalenteDeTema(idDelTema);
+
   bool get navegacionEnPildora => navegacion == EstiloDeNavegacion.pildora;
 
+  /// Diseño NeoFy (antes «Experimental») o su variante Reducido, en claro o
+  /// en oscuro. El nombre se conserva porque lo consultan muchas pantallas.
+  bool get esExperimental => preset != PresetDeInterfaz.clasico;
+
+  /// Preset «Reducido»: sin panel derecho, cabeceras sencillas, menos
+  /// imágenes y animaciones.
+  bool get esReducido => preset == PresetDeInterfaz.reducido;
+
+  bool get panelesUnidos => esExperimental && !panelesSeparados;
+  double get radioPanel => panelesUnidos ? 0 : radio;
+  double get altoPista => esExperimental
+      ? (densidadCompacta ? 46 : 56)
+      : (densidadCompacta ? 56 : 64);
+
   bool get usaInterfazNocturna =>
-      idDelTema == kIdTemaNocturno || idDelTema == kIdTemaClaro;
+      idDelTema == kIdTemaNocturno ||
+      idDelTema == kIdTemaClaro ||
+      idDelTema == kIdTemaExperimental ||
+      idDelTema == kIdTemaExperimentalClaro;
 
   double radioDeCaratula(double lado) =>
       radioCaratula < lado * 0.28 ? radioCaratula : lado * 0.28;
@@ -720,6 +767,9 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
     EstiloDeProgreso? progreso,
     String? idDelTema,
     String? carpeta,
+    PresetDeInterfaz? preset,
+    bool? densidadCompacta,
+    bool? panelesSeparados,
   }) =>
       EstiloNeoFy(
         cristal: cristal ?? this.cristal,
@@ -731,6 +781,9 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
         progreso: progreso ?? this.progreso,
         idDelTema: idDelTema ?? this.idDelTema,
         carpeta: carpeta ?? this.carpeta,
+        presetExplicito: preset ?? presetExplicito,
+        densidadCompacta: densidadCompacta ?? this.densidadCompacta,
+        panelesSeparados: panelesSeparados ?? this.panelesSeparados,
       );
 
   @override
@@ -746,6 +799,9 @@ class EstiloNeoFy extends ThemeExtension<EstiloNeoFy> {
       progreso: t < 0.5 ? progreso : otro.progreso,
       idDelTema: t < 0.5 ? idDelTema : otro.idDelTema,
       carpeta: t < 0.5 ? carpeta : otro.carpeta,
+      presetExplicito: t < 0.5 ? presetExplicito : otro.presetExplicito,
+      densidadCompacta: t < 0.5 ? densidadCompacta : otro.densidadCompacta,
+      panelesSeparados: t < 0.5 ? panelesSeparados : otro.panelesSeparados,
     );
   }
 }
@@ -845,7 +901,8 @@ WidgetStateProperty<BorderSide?> bordeDeBotonContorneado(ColorScheme esquema) =>
       return BorderSide(color: esquema.outline);
     });
 
-ThemeData construirThemeData(Tema tema) {
+ThemeData construirThemeData(Tema tema, {OpcionesDeInterfaz? opciones}) {
+  final interfaz = opciones ?? OpcionesDeInterfaz.equivalentesA(tema);
   final esquema = esquemaDeTema(tema);
   final radio = tema.radio;
   final formas = tema.escalaDeFormas;
@@ -880,6 +937,20 @@ ThemeData construirThemeData(Tema tema) {
   final transparente = tema.cristal.activo || tema.fondo.hayAlgoQuePintar;
 
   final oscuro = tema.esOscuro;
+  final experimental = interfaz.preset != PresetDeInterfaz.clasico;
+  WidgetStateProperty<BorderSide?> anilloFocoTeclado({
+    WidgetStateProperty<BorderSide?>? base,
+  }) {
+    return WidgetStateProperty.resolveWith((estados) {
+      if (estados.contains(WidgetState.focused) &&
+          FocusManager.instance.highlightMode ==
+              FocusHighlightMode.traditional) {
+        return BorderSide(color: esquema.onSurface, width: 2);
+      }
+      return base?.resolve(estados);
+    });
+  }
+
   final railApagado = Color.lerp(
     esquema.surface,
     oscuro ? Colors.white : Colors.black,
@@ -894,10 +965,19 @@ ThemeData construirThemeData(Tema tema) {
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
     hoverColor: esquema.primary.withValues(alpha: 0.06),
+    focusColor:
+        experimental ? esquema.onSurface.withValues(alpha: 0.12) : null,
+    // Flutter de escritorio puede resolver el cursor adaptativo como flecha.
+    // El cursor explícito sigue respetando los controles deshabilitados.
+    listTileTheme: base.listTileTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
+    ),
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         overlayColor: overlayDeBotonPlano(esquema),
         splashFactory: NoSplash.splashFactory,
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
     scaffoldBackgroundColor:
@@ -920,56 +1000,96 @@ ThemeData construirThemeData(Tema tema) {
       ),
     ),
     popupMenuTheme: base.popupMenuTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
+      color: esquema.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      textStyle: texto.bodyMedium?.copyWith(color: esquema.onSurface),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(formas.pequeno),
+        side: BorderSide(color: esquema.outlineVariant),
       ),
     ),
     menuTheme: MenuThemeData(
       style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(esquema.surfaceContainerHigh),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(formas.pequeno),
+            side: BorderSide(color: esquema.outlineVariant),
           ),
         ),
       ),
     ),
     chipTheme: base.chipTheme.copyWith(
+      showCheckmark: false,
+      backgroundColor: esquema.surfaceContainerHigh,
+      selectedColor: esquema.primary,
+      disabledColor: esquema.onSurface.withValues(alpha: 0.12),
+      side: BorderSide(color: esquema.outlineVariant),
+      labelStyle: texto.labelLarge?.copyWith(color: esquema.onSurface),
+      secondaryLabelStyle: texto.labelLarge?.copyWith(
+        color: pulgarEncendido,
+        fontWeight: FontWeight.w700,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(formas.pequeno),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
           ),
         ),
         overlayColor: overlayDeBotonRelleno(esquema),
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
           ),
         ),
         overlayColor: overlayDeBotonPlano(esquema),
-        side: bordeDeBotonContorneado(esquema),
+        side: experimental
+            ? anilloFocoTeclado(base: bordeDeBotonContorneado(esquema))
+            : bordeDeBotonContorneado(esquema),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(radioBoton),
           ),
         ),
         overlayColor: overlayDeBotonPlano(esquema),
+        side: experimental ? anilloFocoTeclado() : null,
       ),
     ),
+    elevatedButtonTheme: experimental
+        ? ElevatedButtonThemeData(
+            style: ButtonStyle(
+              mouseCursor: WidgetStateMouseCursor.clickable,
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(radioBoton),
+                ),
+              ),
+              side: anilloFocoTeclado(),
+            ),
+          )
+        : null,
     switchTheme: SwitchThemeData(
+      mouseCursor: WidgetStateMouseCursor.clickable,
       thumbColor: WidgetStateProperty.resolveWith((estados) {
         if (estados.contains(WidgetState.selected)) return pulgarEncendido;
         if (estados.contains(WidgetState.disabled)) {
@@ -1008,9 +1128,19 @@ ThemeData construirThemeData(Tema tema) {
       }),
     ),
     sliderTheme: base.sliderTheme.copyWith(
+      mouseCursor: WidgetStateMouseCursor.clickable,
+      trackHeight: 4,
       activeTrackColor: esquema.primary,
       thumbColor: esquema.primary,
       inactiveTrackColor: esquema.outlineVariant,
+      overlayColor: esquema.primary.withValues(alpha: 0.14),
+      activeTickMarkColor: Colors.transparent,
+      inactiveTickMarkColor: Colors.transparent,
+      tickMarkShape: SliderTickMarkShape.noTickMark,
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+      valueIndicatorColor: esquema.surfaceContainerHighest,
+      valueIndicatorTextStyle: TextStyle(color: esquema.onSurface),
     ),
     snackBarTheme: base.snackBarTheme.copyWith(
       backgroundColor: esquema.surfaceContainerHighest,
@@ -1034,10 +1164,15 @@ ThemeData construirThemeData(Tema tema) {
         radio: radio,
         radioCaratula: tema.radioCaratula,
         navegacion: tema.navegacion,
-        movimiento: tema.movimiento,
+        movimiento: interfaz.preset == PresetDeInterfaz.reducido
+            ? const Movimiento(esquema: EsquemaDeMovimiento.ninguno)
+            : tema.movimiento,
         progreso: tema.progreso,
         idDelTema: tema.id,
         carpeta: tema.carpeta,
+        presetExplicito: interfaz.preset,
+        densidadCompacta: interfaz.densidadCompacta,
+        panelesSeparados: interfaz.panelesSeparados,
       ),
     ],
   );

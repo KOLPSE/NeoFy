@@ -31,6 +31,18 @@ class _MockSpotifyApi extends SpotifyApi {
 
   final List<Map<String, dynamic>> llamadasSearch = [];
   SearchResults searchResult = const SearchResults.empty();
+  List<Track> top50 = const [];
+  final List<String> playlistsPedidas = [];
+
+  @override
+  Future<ApiPage<Track>> playlistItems(
+    String id, {
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    playlistsPedidas.add(id);
+    return ApiPage(items: top50, hasMore: false, rawCount: top50.length);
+  }
 
   @override
   Future<SearchResults> search(
@@ -123,8 +135,8 @@ void main() {
       obtenerUserId: () => player.currentUserId,
     );
     favoritos = ArtistasFavoritosStore(api: api, auth: _FakeAuth());
-    // Sin arrancar: ready es false, así que con la caja vacía la pantalla
-    // enseña el hint clásico en vez del Top 50.
+    // Sin arrancar: el sidecar no se puede usar (modo Free), así que el Top 50
+    // sale de la API; sin resultados la pantalla enseña el hint clásico.
     sidecar = MetadataSidecar(localeEfectivo: () => 'es_ES');
   });
 
@@ -168,6 +180,7 @@ void main() {
 
   testWidgets('muestra estado inicial con barra de búsqueda y los chips de filtro', (tester) async {
     await tester.pumpWidget(crearApp());
+    await tester.pumpAndSettle();
 
     expect(find.text('Escribe para buscar en NeoFy.'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, 'Todo'), findsOneWidget);
@@ -377,5 +390,17 @@ void main() {
     expect(find.text('Escribe para buscar en NeoFy.'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Free sin sidecar: el Top 50 sale de la API y no queda oculto', (tester) async {
+    api.top50 = const [_track1, _track2];
+    await tester.pumpWidget(crearApp());
+    await tester.pumpAndSettle();
+
+    expect(api.playlistsPedidas, isNotEmpty);
+    expect(find.byType(TrackTile), findsNWidgets(2));
+    expect(find.text('Track Uno'), findsOneWidget);
+    expect(find.text('Escribe para buscar en NeoFy.'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
   });
 }

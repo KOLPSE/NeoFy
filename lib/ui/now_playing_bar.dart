@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/app_config.dart' show kDeviceName;
 import '../core/home_store.dart';
 import '../core/librespot.dart';
 import '../core/liked_store.dart';
@@ -9,55 +11,66 @@ import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
-import 'botones_transporte.dart';
-import 'icono_de_volumen.dart';
+import 'botones_transporte.dart' show estiloBotonBarraSpotify;
+import 'controles_reproduccion.dart';
 import 'like_button.dart';
 import 'linea_de_artistas.dart';
-import 'onda_de_progreso.dart';
+import 'menu_contextual.dart';
+import 'settings_dialog.dart' show iniciarSesionYouTube;
 import 'titulo_desplazable.dart';
 import 'texto_traducido.dart';
+import 'track_tile.dart' show TrackActions;
 
-String formatMs(int ms) {
-  final total = (ms / 1000).round();
-  final m = total ~/ 60;
-  final s = total % 60;
-  return '$m:${s.toString().padLeft(2, '0')}';
-}
+export 'controles_reproduccion.dart' show formatMs;
 
 class NowPlayingBar extends StatefulWidget {
   const NowPlayingBar({
     super.key,
     required this.player,
     required this.librespot,
+    this.onRecuperarEquipo,
     this.likes,
     this.home,
     this.onAbrirArtista,
+    this.onAbrirAlbumDePista,
     this.onCola,
     this.onLetra,
+    this.onPanelDerecho,
+    this.onPantallaCompleta,
     this.colaAbierta = false,
     this.letraAbierta = false,
+    this.panelDerechoAbierto = false,
+    this.pantallaCompletaAbierta = false,
   });
 
   final PlayerController player;
   final LibrespotManager librespot;
+
+  /// Vuelve a poner en marcha el audio de este equipo y sigue sonando en él.
+  final Future<void> Function()? onRecuperarEquipo;
   final LikedStore? likes;
   final HomeStore? home;
   final void Function(Artist artista)? onAbrirArtista;
+  final void Function(Track track)? onAbrirAlbumDePista;
   final VoidCallback? onCola;
   final VoidCallback? onLetra;
+  final VoidCallback? onPanelDerecho;
+  final VoidCallback? onPantallaCompleta;
   final bool colaAbierta;
   final bool letraAbierta;
+  final bool panelDerechoAbierto;
+  final bool pantallaCompletaAbierta;
 
   @override
   State<NowPlayingBar> createState() => _NowPlayingBarState();
 }
 
 class _NowPlayingBarState extends State<NowPlayingBar> {
-  final ValueNotifier<double?> _dragMs = ValueNotifier(null);
-  final ValueNotifier<double?> _dragVolume = ValueNotifier(null);
   late Listenable _escucha;
 
   bool _cuotaIgnorada = false;
+  bool _hoverCaratula = false;
+  bool _hoverTitulo = false;
 
   @override
   void initState() {
@@ -75,13 +88,6 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
   }
 
   @override
-  void dispose() {
-    _dragMs.dispose();
-    _dragVolume.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _escucha,
@@ -89,13 +95,17 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         final theme = Theme.of(context);
         final estilo = EstiloNeoFy.de(context);
         final nocturno = estilo.usaInterfazNocturna;
+        final experimental = estilo.esExperimental;
+        final estiloBtn = estiloBotonBarraSpotify(theme.colorScheme);
         final state = widget.player.state;
         final track = state.track;
         final duracion = track?.durationMs ?? 0;
         final cuota = widget.player.api.avisoDeCuota;
         if (cuota == null) _cuotaIgnorada = false;
+        final avisoFallback = widget.player.avisoModoFallback;
         final status = _statusMessage(cuota);
-        final sePuedeIgnorar = cuota != null && status?.mensaje == cuota;
+        final sePuedeIgnorar = (cuota != null && status?.mensaje == cuota) ||
+            (avisoFallback != null && status?.mensaje == avisoFallback);
 
         return Material(
           color: estilo.hayCristal
@@ -110,73 +120,249 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 _StatusStrip(
                   message: status.mensaje,
                   traducir: status.traducir,
+                  onSesionYouTube: status.pideYouTube
+                      ? widget.player.iniciarSesionYouTube
+                      : null,
+                  onModoFree: status.ofrecerModoFree
+                      ? widget.player.elegirModoFree
+                      : null,
                   onIgnorar: sePuedeIgnorar
-                      ? () => setState(() => _cuotaIgnorada = true)
+                      ? () {
+                          if (avisoFallback != null &&
+                              status.mensaje == avisoFallback) {
+                            widget.player.limpiarAvisoModoFallback();
+                          } else {
+                            setState(() => _cuotaIgnorada = true);
+                          }
+                        }
                       : null,
                 ),
               Padding(
                 padding: nocturno
-                    ? const EdgeInsets.symmetric(horizontal: 20, vertical: 8)
+                    ? EdgeInsets.symmetric(
+                        horizontal: experimental ? 14 : 20,
+                        vertical: 8,
+                      )
                     : const EdgeInsets.fromLTRB(12, 8, 12, 8),
                 child: nocturno
                     ? Row(
                         children: [
                           Expanded(
                             flex: 3,
-                            child: _pistaActual(context, track, 48),
+                            child: _pistaActual(context, track, experimental ? 56 : 48),
                           ),
-                          const SizedBox(width: 12),
+                          SizedBox(width: experimental ? 8 : 12),
                           Expanded(
-                            flex: 5,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (widget.player.isPremium) _controles(context),
-                                if (widget.player.isPremium) _progreso(context, duracion),
-                              ],
+                            flex: experimental ? 4 : 5,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: experimental ? 722 : 1e6,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (widget.player.puedeReproducir)
+                                      ControlesDeTransporte(
+                                        player: widget.player,
+                                        likes: widget.likes,
+                                        home: widget.home,
+                                        mostrarPunto: experimental,
+                                        estiloSpotify: experimental,
+                                      ),
+                                    if (widget.player.puedeReproducir)
+                                      BarraProgresoPista(
+                                        player: widget.player,
+                                        durationMs: duracion,
+                                        permitirTiempoRestante: experimental,
+                                        anchoDerecho: experimental ? 44 : 40,
+                                        estiloTiempo: experimental
+                                            ? theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    fontSize: 12,
+                                                    color: theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  )
+                                            : null,
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          SizedBox(width: experimental ? 8 : 12),
                           Expanded(
                             flex: 3,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                if (widget.onLetra != null)
-                                  IconButton(
-                                    tooltip: 'Letra',
-                                    isSelected: widget.letraAbierta,
-                                    onPressed:
-                                        widget.letraAbierta ||
-                                            (track != null && !track.isEpisode)
-                                        ? widget.onLetra
-                                        : null,
-                                    icon: const Icon(Icons.lyrics_outlined),
-                                    selectedIcon: Icon(
-                                      Icons.lyrics,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                  ),
-                                if (widget.onCola != null)
-                                  IconButton(
-                                    tooltip: 'Cola',
-                                    isSelected: widget.colaAbierta,
-                                    onPressed: widget.onCola,
-                                    icon: const Icon(
-                                      Icons.queue_music_outlined,
-                                    ),
-                                    selectedIcon: Icon(
-                                      Icons.queue_music,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                  ),
-                                if (widget.player.isPremium) Flexible(
-                                  child: _volume(
-                                    widget.player.volumeShown,
-                                    compacto: true,
-                                  ),
-                                ),
-                              ],
+                            child: LayoutBuilder(
+                              builder: (context, cons) {
+                                final numIconos =
+                                    (experimental &&
+                                                widget.onPanelDerecho != null
+                                            ? 1
+                                            : 0) +
+                                    (widget.onLetra != null ? 1 : 0) +
+                                    (widget.onCola != null ? 1 : 0) +
+                                    (experimental && widget.player.isPremium
+                                        ? 1
+                                        : 0) +
+                                    (experimental &&
+                                            widget.onPantallaCompleta != null
+                                        ? 1
+                                        : 0);
+                                final anchoBotones =
+                                    numIconos * (experimental ? 32.0 : 48.0);
+                                final maxVol = experimental
+                                    ? (cons.maxWidth - anchoBotones - 2.0)
+                                          .clamp(52.0, 125.0)
+                                    : math.min(
+                                        150.0,
+                                        math.max(
+                                          60.0,
+                                          cons.maxWidth - anchoBotones - 2.0,
+                                        ),
+                                      );
+                                return Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    if (experimental &&
+                                        widget.onPanelDerecho != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.panelDerechoAbierto,
+                                        mostrarPunto: true,
+                                        child: IconButton(
+                                          tooltip:
+                                              'Vista de reproducción actual',
+                                          isSelected:
+                                              widget.panelDerechoAbierto,
+                                          style: estiloBtn,
+                                          padding: EdgeInsets.zero,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 32,
+                                                height: 32,
+                                              ),
+                                          iconSize: 16,
+                                          onPressed: widget.onPanelDerecho,
+                                          icon: const Icon(
+                                            Icons.featured_play_list_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.featured_play_list,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
+                                    if (widget.onLetra != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.letraAbierta,
+                                        mostrarPunto: experimental,
+                                        child: IconButton(
+                                          tooltip: 'Letra',
+                                          isSelected: widget.letraAbierta,
+                                          style: experimental ? estiloBtn : null,
+                                          padding: experimental
+                                              ? EdgeInsets.zero
+                                              : null,
+                                          constraints: experimental
+                                              ? const BoxConstraints.tightFor(
+                                                  width: 32,
+                                                  height: 32,
+                                                )
+                                              : null,
+                                          iconSize: experimental ? 16 : null,
+                                          onPressed:
+                                              widget.letraAbierta ||
+                                                  (track != null &&
+                                                      !track.isEpisode)
+                                              ? widget.onLetra
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.lyrics_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.lyrics,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
+                                    if (widget.onCola != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.colaAbierta,
+                                        mostrarPunto: experimental,
+                                        child: IconButton(
+                                          tooltip: 'Cola',
+                                          isSelected: widget.colaAbierta,
+                                          style: experimental ? estiloBtn : null,
+                                          padding: experimental
+                                              ? EdgeInsets.zero
+                                              : null,
+                                          constraints: experimental
+                                              ? const BoxConstraints.tightFor(
+                                                  width: 32,
+                                                  height: 32,
+                                                )
+                                              : null,
+                                          iconSize: experimental ? 16 : null,
+                                          onPressed: widget.onCola,
+                                          icon: const Icon(
+                                            Icons.queue_music_outlined,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.queue_music,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
+                                    if (experimental && widget.player.isPremium)
+                                      _BotonDispositivosConnect(
+                                        onRecuperarEquipo:
+                                            widget.onRecuperarEquipo,
+                                        player: widget.player,
+                                      ),
+                                    if (widget.player.puedeReproducir)
+                                      Flexible(
+                                        child: ControlDeVolumen(
+                                          player: widget.player,
+                                          compacto: true,
+                                          estiloCompacto: experimental,
+                                          anchoMinimo: experimental
+                                              ? math.min(52.0, maxVol)
+                                              : 0,
+                                          anchoMaximo: maxVol,
+                                          soportaRueda: experimental,
+                                        ),
+                                      ),
+                                    if (experimental &&
+                                        widget.onPantallaCompleta != null)
+                                      IndicadorDePuntoActivo(
+                                        activo: widget.pantallaCompletaAbierta,
+                                        mostrarPunto: true,
+                                        child: IconButton(
+                                          tooltip: 'Pantalla completa (F11)',
+                                          isSelected:
+                                              widget.pantallaCompletaAbierta,
+                                          style: estiloBtn,
+                                          padding: EdgeInsets.zero,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 32,
+                                                height: 32,
+                                              ),
+                                          iconSize: 16,
+                                          onPressed: widget.onPantallaCompleta,
+                                          icon: const Icon(
+                                            Icons.fullscreen_rounded,
+                                          ),
+                                          selectedIcon: Icon(
+                                            Icons.fullscreen_exit_rounded,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -192,13 +378,23 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (widget.player.isPremium) _controles(context),
-                                if (widget.player.isPremium) _progreso(context, duracion),
+                                if (widget.player.puedeReproducir)
+                                  ControlesDeTransporte(
+                                    player: widget.player,
+                                    likes: widget.likes,
+                                    home: widget.home,
+                                  ),
+                                if (widget.player.puedeReproducir)
+                                  BarraProgresoPista(
+                                    player: widget.player,
+                                    durationMs: duracion,
+                                  ),
                               ],
                             ),
                           ),
                           const SizedBox(width: 8),
-                          if (widget.player.isPremium) _volume(widget.player.volumeShown),
+                          if (widget.player.puedeReproducir)
+                            ControlDeVolumen(player: widget.player),
                         ],
                       ),
               ),
@@ -211,9 +407,95 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
 
   Widget _pistaActual(BuildContext context, Track? track, double lado) {
     final theme = Theme.of(context);
-    return Row(
+    final experimental = EstiloNeoFy.de(context).esExperimental;
+    final puedeAbrirAlbum =
+        experimental &&
+        track != null &&
+        !track.isEpisode &&
+        track.uri.isNotEmpty &&
+        widget.onAbrirAlbumDePista != null;
+    final puedeTogglePanel =
+        experimental && track != null && widget.onPanelDerecho != null;
+
+    Widget caratula = ArtImage(
+      key: const ValueKey('portada-reproductor'),
+      url: track?.artSmall,
+      urlGrande: track?.artMedium,
+      size: lado,
+    );
+    if (puedeTogglePanel) {
+      caratula = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hoverCaratula = true),
+        onExit: (_) => setState(() => _hoverCaratula = false),
+        child: Tooltip(
+          message: widget.panelDerechoAbierto
+              ? 'Ocultar Reproducción Actual'
+              : 'Mostrar Reproducción Actual',
+          child: GestureDetector(
+            onTap: widget.onPanelDerecho,
+            child: Stack(
+              children: [
+                caratula,
+                if (_hoverCaratula)
+                  Positioned(
+                    top: 3,
+                    right: 3,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        shape: BoxShape.circle,
+                      ),
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: Icon(
+                          widget.panelDerechoAbierto
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.keyboard_arrow_up_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget tituloWidget = track == null
+        ? T(
+            'Nada sonando',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          )
+        : TituloDesplazable(
+            texto: track.name,
+            estilo: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              decoration:
+                  puedeAbrirAlbum && _hoverTitulo ? TextDecoration.underline : null,
+            ),
+          );
+    if (puedeAbrirAlbum) {
+      tituloWidget = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hoverTitulo = true),
+        onExit: (_) => setState(() => _hoverTitulo = false),
+        child: GestureDetector(
+          onTap: () => widget.onAbrirAlbumDePista!(track),
+          child: tituloWidget,
+        ),
+      );
+    }
+
+    final fila = Row(
       children: [
-        ArtImage(url: track?.artSmall, urlGrande: track?.artMedium, size: lado),
+        caratula,
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -223,21 +505,7 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(
-                    child: track == null
-                        ? T(
-                            'Nada sonando',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          )
-                        : TituloDesplazable(
-                            texto: track.name,
-                            estilo: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                  ),
+                  Flexible(child: tituloWidget),
                   if (widget.likes != null &&
                       track != null &&
                       !track.isEpisode &&
@@ -261,204 +529,89 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 ),
                 onAbrir: widget.onAbrirArtista == null
                     ? null
-                    : (a) => widget.onAbrirArtista!(_artistaConFoto(a)),
+                    : (a) => widget.onAbrirArtista!(
+                          artistaConFotoDeLista(a, widget.home),
+                        ),
               ),
             ],
           ),
         ),
       ],
     );
-  }
-
-  Widget _controles(BuildContext context) {
-    final player = widget.player;
-    final state = player.state;
-    final theme = Theme.of(context);
-
-    final modoAleatorio = player.modoAleatorio;
-    String shuffleTooltip;
-    IconData shuffleIcon;
-    Color? shuffleColor;
-
-    switch (modoAleatorio) {
-      case ModoAleatorio.apagado:
-        shuffleTooltip = 'Aleatorio: Apagado';
-        shuffleIcon = Icons.shuffle;
-        shuffleColor = null;
-        break;
-      case ModoAleatorio.estandar:
-        shuffleTooltip = 'Aleatorio';
-        shuffleIcon = Icons.shuffle;
-        shuffleColor = theme.colorScheme.primary;
-        break;
-      case ModoAleatorio.inteligente:
-        shuffleTooltip = 'Aleatorio inteligente';
-        shuffleIcon = Icons.auto_awesome;
-        shuffleColor = theme.colorScheme.primary;
-        break;
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        IconButton(
-          tooltip: shuffleTooltip,
-          icon: Icon(shuffleIcon, size: 20),
-          color: shuffleColor,
-          onPressed: () => player.ciclarModoAleatorio(
-            likes: widget.likes,
-            home: widget.home,
-          ),
+    if (track == null) return fila;
+    return RegionContextual(
+      opciones: () => accionesContextualesDePista(
+        context,
+        pista: track,
+        likes: widget.likes,
+        incluirReproducir: false,
+        actions: TrackActions(
+          onQueue: widget.player.puedeReproducir && track.uri.isNotEmpty
+              ? () {
+                  unawaited(widget.player.addToQueue(track.uri));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: T('Añadida a la cola'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                }
+              : null,
+          onIrAlbum: puedeAbrirAlbum
+              ? () => widget.onAbrirAlbumDePista!(track)
+              : null,
+          onIrArtista: widget.onAbrirArtista != null &&
+                  track.listaDeArtistas.isNotEmpty
+              ? () => widget.onAbrirArtista!(
+                    artistaConFotoDeLista(
+                      track.listaDeArtistas.first,
+                      widget.home,
+                    ),
+                  )
+              : null,
         ),
-        BotonSaltoExpresivo(
-          tooltip: 'Anterior',
-          icono: Icons.skip_previous,
-          direccion: -1,
-          onPressed: player.previous,
-        ),
-        BotonPlayExpresivo(
-          tooltip: state.isPlaying ? 'Pausar' : 'Reproducir',
-          sonando: state.isPlaying,
-          onPressed: player.togglePlay,
-        ),
-        BotonSaltoExpresivo(
-          tooltip: 'Siguiente',
-          icono: Icons.skip_next,
-          direccion: 1,
-          onPressed: player.next,
-        ),
-        IconButton(
-          tooltip: 'Repetir',
-          icon: Icon(
-            state.repeat == 'track' ? Icons.repeat_one : Icons.repeat,
-            size: 20,
-          ),
-          color: state.repeat == 'off' ? null : theme.colorScheme.primary,
-          onPressed: player.cycleRepeat,
-        ),
-      ],
-    );
-  }
-
-  Widget _progreso(BuildContext context, int durationMs) {
-    final player = widget.player;
-    final state = player.state;
-    final tema = Theme.of(context);
-    final tiempo = tema.textTheme.bodySmall?.copyWith(
-      color: tema.colorScheme.onSurfaceVariant,
-    );
-    return ValueListenableBuilder<int>(
-      valueListenable: player.progressMs,
-      builder: (context, progress, _) => ValueListenableBuilder<double?>(
-        valueListenable: _dragMs,
-        builder: (context, dragMs, _) {
-          final shown = dragMs ?? progress.toDouble();
-          final max = durationMs <= 0 ? 1.0 : durationMs.toDouble();
-          return Row(
-            children: [
-              SizedBox(
-                width: 40,
-                child: Text(
-                  formatMs(shown.round()),
-                  style: tiempo,
-                  textAlign: TextAlign.right,
-                ),
-              ),
-              Expanded(
-                child: BarraDeProgreso(
-                  clavePista: state.track?.uri,
-                  valor: shown.clamp(0, max),
-                  maximo: max,
-                  enMarcha: state.isPlaying,
-                  onCambio: durationMs <= 0
-                      ? null
-                      : (v) => _dragMs.value = v,
-                  onFinDelCambio: (v) {
-                    _dragMs.value = null;
-                    player.seek(v.round());
-                  },
-                ),
-              ),
-              SizedBox(
-                width: 40,
-                child: Text(formatMs(durationMs), style: tiempo),
-              ),
-            ],
-          );
-        },
       ),
-    );
-  }
-
-  Artist _artistaConFoto(ArtistaDePista a) {
-    final conocidos = widget.home?.artistas ?? const <Artist>[];
-    for (final c in conocidos) {
-      if (c.id == a.id) return c;
-    }
-    return a.comoArtista;
-  }
-
-  Widget _volume(int percent, {bool compacto = false}) {
-    final player = widget.player;
-    final muteado = player.muteado;
-    return ValueListenableBuilder<double?>(
-      valueListenable: _dragVolume,
-      builder: (context, dragVol, _) {
-        final shown = dragVol ?? percent.toDouble().clamp(0, 100);
-        return SizedBox(
-          width: 150,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: muteado ? 'Activar sonido' : 'Silenciar',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                icon: IconoDeVolumen(
-                  volumen: shown,
-                  muteado: muteado,
-                  tamano: 20,
-                ),
-                onPressed: () => unawaited(player.alternarMute()),
-              ),
-              Expanded(
-                child: Slider(
-                  value: shown,
-                  max: 100,
-                  onChanged: (v) {
-                    _dragVolume.value = v;
-                    player.previsualizarVolumen(v.round());
-                  },
-                  onChangeEnd: (v) {
-                    _dragVolume.value = null;
-                    unawaited(player.setVolume(v.round()));
-                  },
-                ),
-              ),
-              if (!compacto)
-                SizedBox(
-                  width: 26,
-                  child: Text(
-                    '${shown.round()}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
+      child: fila,
     );
   }
 
   _MensajeDeEstado? _statusMessage(String? cuota) {
+    final acceso = widget.player.accesoYouTube;
+    if (acceso != null) {
+      return _MensajeDeEstado(
+        acceso.mensaje,
+        pideYouTube: true,
+      );
+    }
+    if (widget.player.puedeElegirModoFree && widget.librespot.falloAlConectar) {
+      return const _MensajeDeEstado(
+        'No se pudo iniciar Spotify Connect. Este servicio requiere Premium.',
+        ofrecerModoFree: true,
+      );
+    }
     if (cuota != null && !_cuotaIgnorada) {
       return _MensajeDeEstado(cuota, traducir: true);
     }
-    if (!widget.player.isPremium) {
+    final avisoFallback = widget.player.avisoModoFallback;
+    if (avisoFallback != null) {
+      return _MensajeDeEstado(avisoFallback, traducir: true);
+    }
+    if (!widget.player.puedeReproducir) {
       return const _MensajeDeEstado(
         'La reproducción en NeoFy requiere Spotify Premium.',
       );
     }
+    if (widget.player.enModoFallback) {
+      final err = widget.player.lastError;
+      if (err != null && !_esAvisoDeCuota(err)) {
+        return _MensajeDeEstado(err, traducir: false);
+      }
+      return null;
+    }
+    if (!widget.player.isPremium) return null;
     if (widget.librespot.status == LibrespotStatus.failed) {
       final err = widget.librespot.lastError;
       if (err != null) return _MensajeDeEstado(err, traducir: false);
@@ -475,8 +628,256 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
   }
 }
 
+class _BotonDispositivosConnect extends StatefulWidget {
+  const _BotonDispositivosConnect({required this.player, this.onRecuperarEquipo});
+
+  final PlayerController player;
+  final Future<void> Function()? onRecuperarEquipo;
+
+  @override
+  State<_BotonDispositivosConnect> createState() =>
+      _BotonDispositivosConnectState();
+}
+
+class _BotonDispositivosConnectState extends State<_BotonDispositivosConnect> {
+  final MenuController _menu = MenuController();
+  List<Device> _dispositivos = const [];
+  bool _cargando = false;
+  bool _recuperando = false;
+  String? _error;
+
+  Future<void> _cargar() async {
+    setState(() {
+      _cargando = true;
+      _error = null;
+    });
+    try {
+      final lista = await widget.player.api.devices();
+      if (!mounted) return;
+      setState(() {
+        _dispositivos = lista;
+        _cargando = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '$e';
+        _cargando = false;
+      });
+    }
+  }
+
+  /// El equipo no está en la lista de Spotify (se cortó la red, se cerró el
+  /// proceso): se arranca de nuevo y la música sigue aquí.
+  Future<void> _usarEsteEquipo() async {
+    setState(() => _recuperando = true);
+    try {
+      await widget.onRecuperarEquipo?.call();
+      if (!mounted) return;
+      await _cargar();
+      if (!mounted || _hayEsteEquipo) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: T('No se pudo conectar este equipo. Comprueba la conexión.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _recuperando = false);
+    }
+  }
+
+  bool get _hayEsteEquipo => _dispositivos.any((d) => d.name == kDeviceName);
+
+  Future<void> _transferir(Device d) async {
+    _menu.close();
+    try {
+      await widget.player.api.transfer(
+        d.id,
+        play: widget.player.state.isPlaying,
+      );
+      if (!mounted) return;
+      await _cargar();
+    } catch (e) {
+      if (!mounted) return;
+      // Spotify lo lista todavía, pero ya no responde.
+      if (d.name == kDeviceName && widget.onRecuperarEquipo != null) {
+        return _usarEsteEquipo();
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$e'), duration: const Duration(seconds: 2)),
+      );
+    }
+  }
+
+  Widget _nombre(Device d, ColorScheme colores) {
+    final estilo = d.isActive
+        ? TextStyle(color: colores.primary, fontWeight: FontWeight.w600)
+        : null;
+    if (d.name == kDeviceName) return T('Este equipo', style: estilo);
+    return Text(
+      d.name.isEmpty ? d.id : d.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: estilo,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    final state = widget.player.state;
+    final enOtro =
+        state.deviceId != null &&
+        widget.player.ourDeviceId != null &&
+        state.deviceId != widget.player.ourDeviceId;
+
+    return IndicadorDePuntoActivo(
+      activo: enOtro,
+      mostrarPunto: true,
+      child: MenuAnchor(
+        controller: _menu,
+        style: MenuStyle(
+          minimumSize: const WidgetStatePropertyAll(Size(240, 0)),
+          maximumSize: const WidgetStatePropertyAll(Size(280, 320)),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+          backgroundColor: WidgetStatePropertyAll(colores.surfaceContainerHigh),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: colores.outlineVariant),
+            ),
+          ),
+        ),
+        menuChildren: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 4, 6),
+            child: Row(
+              children: [
+                Icon(Icons.devices_rounded, size: 16, color: colores.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: T(
+                    'Dispositivos disponibles',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Actualizar',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
+                  ),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  onPressed: _cargando ? null : () => unawaited(_cargar()),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 6),
+          if (_cargando)
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(child: T('Buscando dispositivos…')),
+                ],
+              ),
+            )
+          else if (_error != null)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Text(
+                _error!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colores.error,
+                ),
+              ),
+            )
+          else ...[
+            // Este equipo se puede elegir siempre, aunque Spotify no lo vea.
+            if (!_hayEsteEquipo && widget.onRecuperarEquipo != null)
+              MenuItemButton(
+                closeOnActivate: false,
+                leadingIcon: _recuperando
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.computer_rounded, size: 18),
+                onPressed: _recuperando
+                    ? null
+                    : () => unawaited(_usarEsteEquipo()),
+                child: T(_recuperando ? 'Conectando este equipo…' : 'Este equipo'),
+              ),
+            for (final d in _dispositivos)
+              MenuItemButton(
+                leadingIcon: Icon(
+                  d.isActive
+                      ? Icons.volume_up_rounded
+                      : Icons.computer_rounded,
+                  size: 18,
+                  color: d.isActive ? colores.primary : null,
+                ),
+                trailingIcon: d.isActive
+                    ? T(
+                        'Activo',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: colores.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      )
+                    : null,
+                onPressed: d.isActive ? null : () => unawaited(_transferir(d)),
+                child: _nombre(d, colores),
+              ),
+          ],
+        ],
+        builder: (context, controller, _) => IconButton(
+          tooltip: 'Conectar a un dispositivo',
+          style: estiloBotonBarraSpotify(colores).copyWith(
+            foregroundColor: enOtro
+                ? WidgetStatePropertyAll(colores.primary)
+                : null,
+          ),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+          iconSize: 16,
+          icon: const Icon(Icons.speaker_group_outlined),
+          onPressed: () {
+            if (controller.isOpen) {
+              controller.close();
+            } else {
+              controller.open();
+              unawaited(_cargar());
+            }
+          },
+        ),
+      ),
+    );
+  }
+}
+
 class _MensajeDeEstado {
-  const _MensajeDeEstado(this.mensaje, {this.traducir = true});
+  const _MensajeDeEstado(
+    this.mensaje, {
+    this.traducir = true,
+    this.pideYouTube = false,
+    this.ofrecerModoFree = false,
+  });
+
+  final bool ofrecerModoFree;
+  final bool pideYouTube;
 
   final String mensaje;
   final bool traducir;
@@ -489,11 +890,15 @@ class _StatusStrip extends StatelessWidget {
     required this.message,
     required this.traducir,
     this.onIgnorar,
+    this.onModoFree,
+    this.onSesionYouTube,
   });
 
   final String message;
   final bool traducir;
   final VoidCallback? onIgnorar;
+  final VoidCallback? onModoFree;
+  final Future<void> Function()? onSesionYouTube;
 
   @override
   Widget build(BuildContext context) {
@@ -512,6 +917,24 @@ class _StatusStrip extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: texto),
+          if (onModoFree != null)
+            TextButton(
+              onPressed: onModoFree,
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const T('Usar modo Free'),
+            ),
+          if (onSesionYouTube case final iniciar?)
+            TextButton(
+              onPressed: () => iniciarSesionYouTube(context, iniciar),
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.onErrorContainer,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const T('Iniciar sesión en YouTube'),
+            ),
           if (onIgnorar != null)
             IconButton(
               tooltip: 'Ignorar',

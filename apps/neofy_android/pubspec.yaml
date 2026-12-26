@@ -1,0 +1,42 @@
+name: neofy_android
+description: "NeoFy para Android: reproduccion autonoma de bajo consumo"
+publish_to: 'none'
+# Misma version que NeoFy Desktop (lib/core/version.dart es la fuente).
+version: 1.8.0+0
+
+environment:
+  sdk: ^3.12.2
+
+# Sin plugins a proposito: nada de WebView, url_launcher ni window_manager.
+# Cada dependencia nueva se audita con tool/android/auditar_apk.sh.
+dependencies:
+  flutter:
+    sdk: flutter
+  neofy_core:
+    path: ../../packages/neofy_core
+  http: ^1.2.0
+  crypto: ^3.0.3
+  path: ^1.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - RELEASE_NOTES.md
+    - assets/neofy.png
+    - assets/licencias/
+  fonts:
+    - family: Figtree
+      fonts:
+        - asset: assets/fonts/Figtree-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Figtree-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Figtree-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Figtree-Bold.ttf
+          weight: 700

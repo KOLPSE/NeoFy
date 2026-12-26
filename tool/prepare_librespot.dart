@@ -28,21 +28,21 @@ Future<void> main() async {
   final parche = File.fromUri(
     tool.uri.resolve('librespot/spotify-transitions.patch'),
   );
-  final automix = File.fromUri(tool.uri.resolve('librespot/automix.rs'));
+  final transiciones = File.fromUri(tool.uri.resolve('librespot/transitions.rs'));
   final huellaParche = await git(tool, [
     'hash-object',
     '--no-filters',
     parche.path,
   ]);
-  final huellaAutoMix = await git(tool, [
+  final huellaTransiciones = await git(tool, [
     'hash-object',
     '--no-filters',
-    automix.path,
+    transiciones.path,
   ]);
   final builds = Directory.fromUri(tool.uri.resolve('librespot-build/'));
   await builds.create(recursive: true);
   final nombre =
-      'src-${huellaParche.substring(0, 10)}-${huellaAutoMix.substring(0, 10)}';
+      'src-${huellaParche.substring(0, 10)}-${huellaTransiciones.substring(0, 10)}';
   final fuente = Directory.fromUri(builds.uri.resolve('$nombre/'));
   final marcador = File.fromUri(fuente.uri.resolve('.neofy-ready'));
 
@@ -68,8 +68,8 @@ Future<void> main() async {
         throw StateError('La revisión de librespot no coincide.');
       }
       await git(temporal, ['apply', '--whitespace=nowarn', parche.path]);
-      await automix.copy(
-        File.fromUri(temporal.uri.resolve('playback/src/automix.rs')).path,
+      await transiciones.copy(
+        File.fromUri(temporal.uri.resolve('playback/src/transitions.rs')).path,
       );
       await File.fromUri(
         temporal.uri.resolve('.neofy-ready'),

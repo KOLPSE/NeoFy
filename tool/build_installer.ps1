@@ -6,8 +6,8 @@ Set-Location $raiz
 
 function Paso($texto) { Write-Host "`n=== $texto ===" -ForegroundColor Cyan }
 
-$librespot = "tool\librespot-build\bin\librespot.exe"
-$sidecar   = "tool\metadata-sidecar\target\release\metadata-sidecar.exe"
+$auxiliares = @('neofy_reproductor', 'neofy_metadatos', 'neofy_respaldo') |
+  ForEach-Object { "tool\librespot-build\bin\$_.dll" }
 
 $flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
 if (-not $flutter -and $env:FLUTTER_ROOT) {
@@ -29,13 +29,25 @@ Paso "Compilando los sidecars"
 $dartSdk = Join-Path (Split-Path -Parent $flutter) 'dart.bat'
 & powershell -ExecutionPolicy Bypass -File tool\build_librespot.ps1 -DartSdk $dartSdk
 if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de los sidecars" }
-foreach ($f in @($librespot, $sidecar)) {
+foreach ($f in $auxiliares) {
   if (-not (Test-Path $f)) { throw "No se encuentra $f" }
 }
 
+Paso "Preparando el audio de YouTube"
+& powershell -NoProfile -ExecutionPolicy Bypass -File tool\fetch_ytdlp.ps1
+if ($LASTEXITCODE -ne 0) { throw 'Falló fetch_ytdlp.ps1' }
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& $flutter pub get
+if ($LASTEXITCODE -ne 0) { throw 'Falló flutter pub get' }
+# Si YouTube no responde, la app lo analiza por su cuenta la primera vez.
+& $dartSdk run tool/preparar_reto.dart
+if ($LASTEXITCODE -ne 0) { Write-Host 'AVISO: el instalador no incluye el reproductor analizado' -ForegroundColor Yellow }
+$ErrorActionPreference = $prevPref
+
 Paso "Compilando NeoFy"
 if (-not $NoCerrarProcesos) {
-  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar')) {
+  foreach ($n in @('neofy', 'librespot', 'metadata-sidecar', 'audio-fallback-sidecar')) {
     Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force
   }
 }
@@ -67,12 +79,19 @@ try {
 $release = "build\windows\x64\runner\Release"
 
 Paso "Copiando los sidecars junto al ejecutable"
-Copy-Item $librespot $release -Force
-Copy-Item $sidecar   $release -Force
-foreach ($n in @('librespot.exe', 'metadata-sidecar.exe')) {
+Copy-Item $auxiliares $release -Force
+foreach ($f in $auxiliares) {
+  $n = Split-Path -Leaf $f
   if (-not (Test-Path (Join-Path $release $n))) { throw "No llegó $n al Release" }
 }
-Get-ChildItem $release -Filter *.exe | ForEach-Object {
+foreach ($n in @('yt-dlp.exe', 'qjs.exe', 'yt.solver.lib.min.js', 'yt.solver.core.min.js')) {
+  if (-not (Test-Path (Join-Path $release $n))) { throw "No llegó $n al Release" }
+}
+# Un .exe suelto volvería a salir aparte en el Administrador de tareas. yt-dlp y
+# qjs son de terceros y solo se ejecutan unos segundos.
+$sueltos = Get-ChildItem $release -Filter *.exe | Where-Object Name -notin 'neofy.exe', 'yt-dlp.exe', 'qjs.exe'
+if ($sueltos) { throw "Sobran ejecutables en el Release: $($sueltos.Name -join ', ')" }
+Get-ChildItem $release -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object {
   "  {0,-24} {1,7:N1} MB" -f $_.Name, ($_.Length / 1MB)
 }
 

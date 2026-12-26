@@ -5,7 +5,7 @@
 <h1 align="center">NeoFy</h1>
 
 <p align="center">
-  Cliente de Spotify nativo para Windows y Linux hecho con Flutter y <code>librespot</code>.<br>
+  Cliente de Spotify nativo para Windows, Linux y Android hecho con Flutter y <code>librespot</code>.<br>
   En torno a <b>150 MB</b> de RAM en uso normal, o por debajo de <b>100 MB</b> en modo rendimiento.
 </p>
 
@@ -13,9 +13,8 @@
 
 > Proyecto independiente sin afiliación con Spotify AB. Usa la Web API pública de Spotify.
 >
-> La reproducción usa **Spotify Premium** mediante Spotify Connect. Con una
-> cuenta gratuita puedes consultar las secciones del catálogo y la biblioteca
-> que permite la Web API de Spotify.
+> Con **Spotify Premium** el audio llega por Spotify Connect. Sin Premium, la app
+> de escritorio busca cada canción en YouTube y la reproduce dentro de NeoFy.
 
 ## Cómo funciona
 
@@ -25,6 +24,8 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 - **Audio (Premium)**: [`librespot`](https://github.com/librespot-org/librespot) implementa
   el protocolo abierto de Spotify Connect y registra el equipo como un dispositivo llamado
   `NeoFy`.
+- **Audio (sin Premium, escritorio)**: NeoFy empareja cada canción con YouTube Music por
+  artista, título, versión y duración. Si falla, puedes corregirla con **⋯ → Elegir en YouTube**.
 - **Interfaz y control**: la Web API oficial con OAuth PKCE gestiona biblioteca, búsqueda,
   playlists y reproducción sobre ese dispositivo (compatible también con Stream Deck o
   cualquier cliente que use la API de Spotify).
@@ -34,14 +35,17 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 - **Portada y catálogo**: inicio con historial reciente, temas más escuchados y artistas,
   biblioteca, «Canciones que te gustan», búsqueda paginada, álbumes, pódcasts y cola de
   reproducción.
+- **Descargas sin Premium**: guarda playlists, álbumes y favoritas en el equipo y consúltalas
+  en la vista Descargas.
 - **Playlists y carpetas**: creación, edición, seguimiento y organización en carpetas.
 - **Reproducción**: aleatorio inteligente y reanudación de la última pista al abrir la app.
 - **Letras sincronizadas**: resaltado por líneas o por palabras, ajuste manual de desfase por
   canción y sincronización adaptativa mediante detección de voz.
-- **Temas**: cinco temas integrados (`NeoFy Nocturno`, `NeoFy Claro`, `Liquid Glass`,
-  `Material claro` y `Material oscuro`), modo **Automático** según el tema del sistema,
-  personalización de paleta en los temas Material y soporte para temas de usuario en texto
-  que se recargan al guardar ([`TEMAS.md`](TEMAS.md)).
+- En **Ajustes → Apariencia e idioma** puedes elegir NeoFy, Reducido o Clásico.
+  El brillo puede ser claro, oscuro o automático. El acento y la densidad se guardan
+  por separado. Reducido deja la cola en el centro y carga solo el historial en Inicio.
+- **Modo Fluido** anima las portadas y señala los cambios de Me gusta y la cola.
+  Respeta la preferencia del sistema para reducir el movimiento y se pausa en modo rendimiento.
 - **Modo rendimiento**: sustituye las carátulas por mosaicos de color generados y reduce el
   uso de RAM por debajo de 100 MB sin afectar al audio.
 - **Integración con el escritorio**: teclas multimedia globales, bandeja del sistema, SMTC en

@@ -47,3 +47,4 @@ credentials.json
 # Herramientas descargadas para empaquetar AppImage
 tool/.appimage-cache/
 .ci-tools/
+apps/neofy_android/android/app/src/main/jniLibs/

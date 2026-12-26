@@ -8,14 +8,28 @@ class ControladorSincronizacionPorVoz {
   ControladorSincronizacionPorVoz({
     this.margenEsperaVozMs = 150,
     this.retardoAdelantoVozMs = 140,
-    this.maxSaltoAdelantoMs = 4500,
+    this.maxSaltoAdelantoMs = 1500,
+    this.maxDesfaseAdaptativoMs = 1500,
+    this.maxPasoCorreccionMs = 250,
     this.velocidadCorreccion = 0.25,
   });
 
   final int margenEsperaVozMs;
   final int retardoAdelantoVozMs;
+
+  /// Distancia máxima hasta la siguiente frontera para adelantar la letra al
+  /// detectar voz en pausa (evita saltos grandes por sonidos ajenos).
   final int maxSaltoAdelantoMs;
+
+  /// Tope absoluto (adelanto o retención) del desfase adaptativo por voz.
+  final int maxDesfaseAdaptativoMs;
+
+  /// Tope de corrección por tick para que un pico puntual no provoque un salto.
+  final int maxPasoCorreccionMs;
   final double velocidadCorreccion;
+
+  int get _limiteAdaptativoMs =>
+      maxDesfaseAdaptativoMs.clamp(0, kLimiteDesfaseLetraMs);
 
   int _desfaseAdaptativoMs = 0;
   int? _ultimoTiempoEfectivoMs;
@@ -82,14 +96,22 @@ class ControladorSincronizacionPorVoz {
           if (objetivoMs != null &&
               objetivoMs > candidatoMs &&
               objetivoMs - candidatoMs <= maxSaltoAdelantoMs) {
-            final paso = ((objetivoMs - candidatoMs) * velocidadCorreccion)
+            final distancia = objetivoMs - candidatoMs;
+            final topePaso = maxPasoCorreccionMs > 0
+                ? (distancia < maxPasoCorreccionMs
+                    ? distancia
+                    : maxPasoCorreccionMs)
+                : distancia;
+            final paso = (distancia * velocidadCorreccion)
                 .ceil()
-                .clamp(1, objetivoMs - candidatoMs);
+                .clamp(1, topePaso);
             candidatoMs += paso;
             _desfaseAdaptativoMs = (candidatoMs - posicionBaseMs).clamp(
-              -kLimiteDesfaseLetraMs,
-              kLimiteDesfaseLetraMs,
+              -_limiteAdaptativoMs,
+              _limiteAdaptativoMs,
             );
+            candidatoMs =
+                (posicionBaseMs + _desfaseAdaptativoMs).clamp(0, 1 << 30);
           }
         }
       } else {
@@ -108,7 +130,8 @@ class ControladorSincronizacionPorVoz {
     }
 
     // Si sin voz el reloj cruzaría hacia una nueva línea, palabra o letra,
-    // lo retenemos en la frontera hasta que vuelva a detectarse voz.
+    // lo retenemos en la frontera hasta que vuelva a detectarse voz, sin
+    // superar nunca el límite máximo de retención adaptativa.
     final frontera = _primeraFronteraCruzada(
       lineas,
       desdeMs: previoMs,
@@ -118,22 +141,26 @@ class ControladorSincronizacionPorVoz {
     if (frontera != null) {
       final retenido = frontera.clamp(0, candidatoMs);
       _desfaseAdaptativoMs = (retenido - posicionBaseMs).clamp(
-        -kLimiteDesfaseLetraMs,
-        kLimiteDesfaseLetraMs,
+        -_limiteAdaptativoMs,
+        _limiteAdaptativoMs,
       );
-      _ultimoTiempoEfectivoMs = retenido;
-      return retenido;
+      final acotado =
+          (posicionBaseMs + _desfaseAdaptativoMs).clamp(0, 1 << 30);
+      _ultimoTiempoEfectivoMs = acotado;
+      return acotado;
     }
 
     // Si ya estamos en el tramo activo de una palabra/letra y sigue sin haber voz,
-    // evitamos seguir avanzando hacia la siguiente unidad.
+    // evitamos seguir avanzando hacia la siguiente unidad hasta el límite.
     if (!enPausa && previoMs < candidatoMs) {
       _desfaseAdaptativoMs = (previoMs - posicionBaseMs).clamp(
-        -kLimiteDesfaseLetraMs,
-        kLimiteDesfaseLetraMs,
+        -_limiteAdaptativoMs,
+        _limiteAdaptativoMs,
       );
-      _ultimoTiempoEfectivoMs = previoMs;
-      return previoMs;
+      final acotado =
+          (posicionBaseMs + _desfaseAdaptativoMs).clamp(0, 1 << 30);
+      _ultimoTiempoEfectivoMs = acotado;
+      return acotado;
     }
 
     _ultimoTiempoEfectivoMs = candidatoMs;

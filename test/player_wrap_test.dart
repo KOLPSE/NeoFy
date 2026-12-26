@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/auth.dart';
+import 'package:neofy/core/librespot.dart';
 import 'package:neofy/core/models.dart';
 import 'package:neofy/core/player_state.dart';
 import 'package:neofy/core/spotify_api.dart';
@@ -546,20 +547,22 @@ void main() {
     Device neofy(String id) =>
         Device(id: id, name: kDeviceName, isActive: false, volumePercent: 50);
 
-    test('no se pilla el dispositivo del librespot que acabamos de matar',
+    test('el equipo se reconoce al reiniciar aunque conserve su identificador',
         () async {
-      api.dispositivos = [neofy('viejo')];
-      expect(
-        await player.resolveDevice(transfer: false, distintoDe: 'viejo'),
-        isFalse,
-      );
+      player.ourDeviceId = 'mismo';
+      player.olvidarDispositivo();
+      api.dispositivos = [];
+      expect(await player.resolveDevice(transfer: false), isFalse);
 
-      api.dispositivos = [neofy('viejo'), neofy('nuevo')];
-      expect(
-        await player.resolveDevice(transfer: false, distintoDe: 'viejo'),
-        isTrue,
-      );
-      expect(player.ourDeviceId, 'nuevo');
+      api.dispositivos = [neofy('mismo')];
+      expect(await player.resolveDevice(transfer: false), isTrue);
+      expect(player.ourDeviceId, 'mismo');
+    });
+
+    test('tras un corte largo librespot se sigue intentando arrancar', () {
+      expect(LibrespotManager.esperaDeReintento(0), const Duration(seconds: 1));
+      expect(LibrespotManager.esperaDeReintento(4), const Duration(seconds: 16));
+      expect(LibrespotManager.esperaDeReintento(50), const Duration(minutes: 1));
     });
 
     test('la canción se retoma donde iba, no donde crea Spotify', () async {

@@ -58,6 +58,9 @@ void main() {
     expect(ArtImage.pixelsDeCache(40, 1), 64);
     expect(ArtImage.pixelsDeCache(32, 2), ArtImage.pixelsDeCache(40, 2));
     expect(ArtImage.pixelsDeCache(56, 1), 56);
+    // Portadas medianas y grandes comparten escalones de 64 px y no superan 512 px.
+    expect(ArtImage.pixelsDeCache(180, 1), ArtImage.pixelsDeCache(195, 1));
+    expect(ArtImage.pixelsDeCache(400, 2), 512);
   });
 
   group('elige la variante por píxeles reales, no por tamaño lógico', () {

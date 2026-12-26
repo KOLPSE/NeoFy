@@ -28,6 +28,7 @@ class LineaDeArtistas extends StatefulWidget {
 class _LineaDeArtistasState extends State<LineaDeArtistas>
     with SingleTickerProviderStateMixin {
   late final AnimationController _avance;
+  bool _encima = false;
   int? _sobre;
   String? _textoMedido;
   TextStyle? _estiloMedido;
@@ -151,18 +152,36 @@ class _LineaDeArtistasState extends State<LineaDeArtistas>
           );
         }
 
+        final textoCompleto = widget.texto.isNotEmpty
+            ? widget.texto
+            : widget.artistas.map((a) => a.name).join(', ');
+
         return MouseRegion(
           onEnter: (_) {
+            if (!_encima) setState(() => _encima = true);
             _empezar(recorrido);
           },
           onExit: (_) {
-            _sobre = null;
+            if (_encima || _sobre != null) {
+              setState(() {
+                _encima = false;
+                _sobre = null;
+              });
+            }
             _volver();
           },
           child: AnimatedBuilder(
             animation: _avance,
             builder: (context, _) {
               final desplazado = _avance.value.clamp(0.0, recorrido);
+              if (!_encima && desplazado <= 0.5) {
+                return Text(
+                  textoCompleto,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: estilo,
+                );
+              }
               return SizedBox(
                 height: altoDelTexto,
                 child: ClipRect(

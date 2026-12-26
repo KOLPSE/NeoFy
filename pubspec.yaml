@@ -11,6 +11,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Lógica común con apps/neofy_android (Dart puro).
+  neofy_core:
+    path: packages/neofy_core
   http: ^1.2.0
   yaml: ^3.1.4
   crypto: ^3.0.3
@@ -24,7 +27,17 @@ dependencies:
   # puro, sin transitivas nativas, y sustituye a las ~60 lineas de C++ que en
   # Windows hicieron falta para lo mismo (windows/runner/flutter_window.cpp).
   dbus: ^0.7.10
+  desktop_webview_window: ^0.3.0
+  # Guarda cifrada la cuenta de YouTube del modo sin Premium: son cookies de
+  # Google y no deben quedar en un archivo legible.
+  flutter_secure_storage: ^11.2.0
   translator: ^1.0.4+1
+
+dependency_overrides:
+  # Misma copia que NeoTube.
+  flutter_secure_storage_linux:
+    path: packages/flutter_secure_storage_linux
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -33,8 +46,21 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - RELEASE_NOTES.md
     # Windows quiere .ico y Linux .png: un .ico en Linux no lo pinta ni GTK ni
     # el indicador de la bandeja. Los dos salen del mismo dibujo.
     - assets/tray.ico
     - assets/tray.png
     - assets/neofy.png
+    - assets/certs/cacert.pem
+  fonts:
+    - family: Figtree
+      fonts:
+        - asset: assets/fonts/Figtree-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Figtree-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Figtree-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Figtree-Bold.ttf
+          weight: 700

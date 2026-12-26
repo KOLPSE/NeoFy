@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Trazos de assets/neofy.png (lienzo de 512) sobre el lienzo adaptable de 108 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.158" android:scaleY="0.158" android:translateX="13.6" android:translateY="13.2">
+        <path android:strokeColor="#F6F3E9" android:strokeWidth="43" android:strokeLineCap="round" android:pathData="M121,229 Q285,129 389,192" />
+        <path android:strokeColor="#F6F3E9" android:strokeWidth="38" android:strokeLineCap="round" android:pathData="M153,289 Q272,206 363,260" />
+        <path android:strokeColor="#F6F3E9" android:strokeWidth="34" android:strokeLineCap="round" android:pathData="M186,346 Q268,289 326,325" />
+        <path android:fillColor="#DCF3AA" android:pathData="M382,320 a24,24 0 1,0 0.1,0 z" />
+    </group>
+</vector>

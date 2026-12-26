@@ -11,16 +11,26 @@ class VolumenLocal {
   VolumenLocal({
     MethodChannel? canal,
     this._pactl,
+    this.pidReproductor,
   }) : _canal = canal ?? kCanalVolumenSesion;
 
   final MethodChannel _canal;
   final Future<String> Function(List<String> args)? _pactl;
 
+  /// En Windows todos los procesos de NeoFy comparten ejecutable, así que la
+  /// sesión de audio se busca por pid.
+  final int? Function()? pidReproductor;
+
   Future<bool> aplicar(int percent) async {
     final nivel = percent.clamp(0, 100);
     try {
       if (Platform.isWindows) {
-        final ok = await _canal.invokeMethod<bool>('set', {'percent': nivel});
+        final pid = pidReproductor?.call();
+        if (pid == null) return false;
+        final ok = await _canal.invokeMethod<bool>('set', {
+          'pid': pid,
+          'percent': nivel,
+        });
         return ok == true;
       }
       if (Platform.isLinux) {
@@ -44,7 +54,13 @@ class VolumenLocal {
   }
 
   static Future<String> _pactlReal(List<String> args) async {
-    final r = await Process.run('pactl', args);
+    // pactl traduce sus cabeceras («Entrada del destino #12»): sin fijar el
+    // idioma no se encuentra el audio de librespot y el volumen no responde.
+    final r = await Process.run(
+      'pactl',
+      args,
+      environment: const {'LC_ALL': 'C'},
+    );
     if (r.exitCode != 0) return '';
     return r.stdout as String? ?? '';
   }

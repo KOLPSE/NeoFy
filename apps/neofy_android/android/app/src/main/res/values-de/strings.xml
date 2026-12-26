@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="canal">Wiedergabe</string>
+    <string name="anterior">Zurück</string>
+    <string name="pausa">Pause</string>
+    <string name="reproducir">Abspielen</string>
+    <string name="siguiente">Weiter</string>
+    <string name="disponible">Auf deinen anderen Geräten verfügbar</string>
+</resources>

@@ -3,10 +3,15 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'acceso_youtube.dart';
 import 'app_config.dart';
 import 'home_store.dart';
 import 'liked_store.dart';
+import 'descargas_free.dart';
 import 'models.dart';
+import 'playback_backend.dart';
+import 'reloj_posicion.dart';
+import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import 'spotify_api.dart';
 import 'ultima_reproduccion.dart';
 import 'volumen_local.dart';
@@ -26,8 +31,13 @@ class ReproduccionEnCurso {
 }
 
 class PlayerController extends ChangeNotifier {
-  PlayerController(this.api, this.config, {VolumenLocal? volumenLocal})
-      : _volumenLocal = volumenLocal ?? VolumenLocal();
+  PlayerController(
+    this.api,
+    this.config, {
+    VolumenLocal? volumenLocal,
+    this._fallbackBackend,
+    this._onEntrarModoFallback,
+  }) : _volumenLocal = volumenLocal ?? VolumenLocal();
 
   final SpotifyApi api;
 
@@ -37,9 +47,115 @@ class PlayerController extends ChangeNotifier {
 
   Playback state = Playback.empty;
   String? ourDeviceId;
+
+  /// Dispositivo que ya no responde aunque el último sondeo lo diera por activo.
+  String? _dispositivoCaido;
+
+  /// Donde está la música ahora: pausar, saltar o cambiar el volumen actúa
+  /// allí, y no la trae de vuelta a este equipo.
+  String? get _dispositivoActivo {
+    final id = state.deviceId;
+    return id == null || state.track == null || id == _dispositivoCaido
+        ? ourDeviceId
+        : id;
+  }
+
+  /// Música nueva: sigue en el otro dispositivo solo si está sonando allí.
+  String? get _dispositivoParaEmpezar =>
+      state.isPlaying ? _dispositivoActivo : ourDeviceId;
   String? lastError;
+
+  /// URI del último episodio que Spotify se negó a reproducir aquí incluso
+  /// dentro de su programa (episodios en vídeo o exclusivos de la app
+  /// oficial). La interfaz lo escucha para ofrecer «Abrir en Spotify».
+  final ValueNotifier<String?> episodioRestringido = ValueNotifier(null);
   bool premiumChecked = false;
   bool isPremium = true;
+  PlaybackBackend? _fallbackBackend;
+  void Function()? _onEntrarModoFallback;
+  String? avisoModoFallback;
+  bool _transicionFallbackHecha = false;
+  Future<void>? _transicionFallbackEnCurso;
+  int _versionCola = 0;
+
+  PlaybackMode get modoReproduccion =>
+      isPremium ? PlaybackMode.spotifyConnect : PlaybackMode.fallback;
+
+  bool get enModoFallback => !isPremium && _fallbackBackend != null;
+
+  /// Canciones guardadas en el equipo; `null` con Premium, donde no hacen falta.
+  DescargasFree? get descargas => enModoFallback ? descargasFree : null;
+  DescargasFree? descargasFree;
+
+  AccesoYouTube? get accesoYouTube =>
+      enModoFallback ? _fallbackBackend!.accesoYouTube : null;
+
+  bool get sesionYouTubeActiva =>
+      enModoFallback && _fallbackBackend!.sesionYouTubeActiva;
+
+  Future<void> iniciarSesionYouTube() async {
+    if (enModoFallback) await _fallbackBackend!.iniciarSesionYouTube();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> cerrarSesionYouTube() async {
+    if (enModoFallback) await _fallbackBackend!.cerrarSesionYouTube();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Diferencia de duración en ms entre el audio real del motor Free y la
+  /// duración declarada por Spotify (`real - spotify`). Vale 0 en Premium.
+  int get diferenciaDuracionFallbackMs =>
+      enModoFallback ? _fallbackBackend!.diferenciaDuracionMs : 0;
+
+  /// Verdadero cuando el audio resuelto en Free difiere más de 2 s de la pista
+  /// de Spotify (posible intro/outro distinto).
+  bool get audioFallbackDifiereDeSpotify =>
+      diferenciaDuracionFallbackMs.abs() > kToleranciaDuracionLetraMs;
+
+  bool get puedeReproducir => isPremium || _fallbackBackend != null;
+
+  bool get puedeElegirModoFree =>
+      !_disposed && isPremium && !premiumChecked && _fallbackBackend != null;
+
+  bool get iniciarEnModoFree =>
+      !isPremium || (puedeElegirModoFree && api.auth.modoFreeElegido);
+
+  Future<void> elegirModoFree() async {
+    if (!puedeElegirModoFree) return;
+    final cambio = activarModoFallback(autoPlay: false);
+    try {
+      await api.auth.recordarModoFree();
+    } catch (_) {
+      if (!_disposed && enModoFallback) {
+        avisoModoFallback = 'Modo Free activo. No se pudo guardar la preferencia.';
+        notifyListeners();
+      }
+    }
+    await cambio;
+  }
+
+  int get versionCola => _versionCola;
+
+  List<Track> get colaFallback =>
+      _fallbackBackend?.upNextTracks ?? const <Track>[];
+
+  void conectarFallbackBackend(
+    PlaybackBackend backend, {
+    void Function()? onEntrarModoFallback,
+  }) {
+    _fallbackBackend = backend;
+    if (onEntrarModoFallback != null) {
+      _onEntrarModoFallback = onEntrarModoFallback;
+    }
+    notifyListeners();
+  }
+
+  void limpiarAvisoModoFallback() {
+    if (avisoModoFallback == null) return;
+    avisoModoFallback = null;
+    notifyListeners();
+  }
 
   String? currentUserId;
   String? currentDisplayName;
@@ -50,19 +166,221 @@ class PlayerController extends ChangeNotifier {
     final producto = perfil['product'];
     final sinPremium = producto == 'free' || producto == 'open';
     premiumChecked = producto == 'premium' || sinPremium;
+    final estabaSonandoAntes = isPremium &&
+        (state.track != null || (state.contextUri?.isNotEmpty ?? false));
     isPremium = !sinPremium;
+    if (isPremium) _transicionFallbackHecha = false;
     if (sinPremium) {
       _pollTimer?.cancel();
       _reintentoVolumen?.cancel();
       _revisionPosicion++;
       _porRetomar = null;
       ourDeviceId = null;
-      state = Playback.empty;
-      _fijarPosicion(0);
-      currentUri.value = null;
-      _actualizarTickTimer();
+      if (_fallbackBackend == null) {
+        state = Playback.empty;
+        _fijarPosicion(0);
+        currentUri.value = null;
+        _actualizarTickTimer();
+      } else if (estabaSonandoAntes) {
+        unawaited(
+          activarModoFallback(
+            motivo:
+                'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
+            autoPlay: state.isPlaying,
+          ),
+        );
+        return;
+      } else {
+        _onEntrarModoFallback?.call();
+      }
     }
     notifyListeners();
+  }
+
+  /// Recibe instantaneas de estado del [LocalFallbackBackend] sin tocar Connect.
+  void aplicarEstadoFallback({
+    Track? track,
+    bool limpiarTrack = false,
+    bool? isPlaying,
+    int? progressMs,
+    bool? shuffle,
+    bool? smartShuffle,
+    String? repeat,
+    String? contextUri,
+    bool limpiarContextUri = false,
+    bool? canSkipNext,
+    bool? canSkipPrevious,
+    int? volume,
+    List<Track>? queue,
+  }) {
+    if (_disposed) return;
+    if (smartShuffle != null) {
+      _aleatorioInteligente = smartShuffle;
+    }
+    state = state.copyWith(
+      track: track,
+      limpiarTrack: limpiarTrack,
+      isPlaying: isPlaying,
+      progressMs: progressMs,
+      shuffle: shuffle,
+      repeat: repeat,
+      contextUri: contextUri,
+      limpiarContextUri: limpiarContextUri,
+      canSkipNext: canSkipNext,
+      canSkipPrevious: canSkipPrevious,
+      volumePercent: volume,
+    );
+    if (progressMs != null) {
+      _liberarConfirmacionReloj();
+      _fijarPosicion(progressMs);
+    }
+    currentUri.value = state.track?.uri;
+    if (queue != null) {
+      final nuevasUris = queue.map((t) => t.uri).toList(growable: false);
+      if (!listEquals(_lastUris, nuevasUris)) {
+        _lastUris = nuevasUris;
+        _versionCola++;
+      }
+    }
+    _actualizarTickTimer();
+    notifyListeners();
+  }
+
+  /// Activa el modo Free en caliente preservando pista, posicion y contexto.
+  Future<void> activarModoFallback({
+    String? motivo,
+    bool autoPlay = true,
+  }) {
+    final backend = _fallbackBackend;
+    if (backend == null || _disposed) return Future<void>.value();
+    if (!isPremium && _transicionFallbackHecha) {
+      if (motivo != null && motivo.isNotEmpty && avisoModoFallback != motivo) {
+        avisoModoFallback = motivo;
+        notifyListeners();
+      }
+      return _transicionFallbackEnCurso ?? Future<void>.value();
+    }
+    final enCurso = _transicionFallbackEnCurso;
+    if (enCurso != null) return enCurso;
+
+    final tarea = _activarModoFallbackInterno(
+      backend,
+      motivo: motivo,
+      autoPlay: autoPlay,
+    );
+    _transicionFallbackEnCurso = tarea;
+    return tarea.whenComplete(() {
+      if (identical(_transicionFallbackEnCurso, tarea)) {
+        _transicionFallbackEnCurso = null;
+      }
+    });
+  }
+
+  Future<void> _activarModoFallbackInterno(
+    PlaybackBackend backend, {
+    String? motivo,
+    required bool autoPlay,
+  }) async {
+    final arranqueReciente = _arranqueLocal != null &&
+        DateTime.now().difference(_arranqueLocal!) < const Duration(seconds: 15);
+    final antesContexto = state.contextUri ?? _lastContextUri;
+    final antesUris = _lastUris;
+    final antesIndiceUris = _indiceColaLocal;
+    final uriPedida = (arranqueReciente &&
+            _uriDeArranque != null &&
+            _uriDeArranque!.isNotEmpty)
+        ? _uriDeArranque
+        : state.track?.uri;
+    final offsetPedido = arranqueReciente ? _offsetDeArranque : null;
+    final mismaPistaQueEstado =
+        uriPedida != null && state.track?.uri == uriPedida;
+    final antesTrack = mismaPistaQueEstado
+        ? state.track
+        : (uriPedida != null
+              ? api.catalog.buscarPorUri(uriPedida)
+              : state.track);
+    final antesPosMs =
+        (antesTrack != null && antesTrack.uri == state.track?.uri)
+            ? posicionActualMs
+            : 0;
+    final antesEstabaSonando = state.isPlaying;
+    final antesShuffle = state.shuffle;
+    final antesRepeat = state.repeat;
+    final antesVol = state.volumePercent;
+
+    isPremium = false;
+    premiumChecked = true;
+    _transicionFallbackHecha = true;
+    _revisionPosicion++;
+    _pollTimer?.cancel();
+    _reintentoVolumen?.cancel();
+    _liberarConfirmacionReloj();
+    _porRetomar = null;
+    ourDeviceId = null;
+    lastError = null;
+    if (motivo != null && motivo.isNotEmpty) {
+      avisoModoFallback = motivo;
+    }
+    notifyListeners();
+
+    _onEntrarModoFallback?.call();
+
+    final queriaSonar = autoPlay &&
+        (antesEstabaSonando ||
+            arranqueReciente ||
+            antesTrack != null ||
+            (antesContexto?.isNotEmpty ?? false) ||
+            (antesUris != null && antesUris.isNotEmpty));
+
+    if (queriaSonar &&
+        antesUris != null &&
+        antesUris.isNotEmpty &&
+        (antesContexto == null || antesContexto.isEmpty)) {
+      await backend.playLista(
+        antesUris,
+        desde: antesIndiceUris.clamp(0, antesUris.length - 1),
+        posicionMs: antesPosMs,
+      );
+      return;
+    }
+    if (queriaSonar &&
+        antesTrack == null &&
+        antesContexto != null &&
+        antesContexto.isNotEmpty) {
+      await backend.playContext(
+        antesContexto,
+        offset: offsetPedido,
+        offsetUri: uriPedida,
+      );
+      return;
+    }
+    if (queriaSonar &&
+        antesTrack == null &&
+        uriPedida != null &&
+        uriPedida.isNotEmpty) {
+      await backend.playTrack(uriPedida);
+      return;
+    }
+    if (antesTrack != null || (antesContexto?.isNotEmpty ?? false)) {
+      await backend.seedAndResume(
+        track: antesTrack,
+        positionMs: antesPosMs,
+        contextUri: antesContexto,
+        autoPlay: queriaSonar,
+        shuffle: antesShuffle,
+        repeat: antesRepeat,
+        volume: antesVol,
+      );
+    }
+  }
+
+  Future<void> actualizarTransicionesFallback() async {
+    final backend = _fallbackBackend;
+    if (backend == null) return;
+    await backend.updateTransitionConfig(
+      modo: config.modoTransicion,
+      crossfadeSegundos: config.crossfadeSegundos,
+    );
   }
 
   void notificar() => notifyListeners();
@@ -86,11 +404,37 @@ class PlayerController extends ChangeNotifier {
     if (!state.isPlaying || pista == null || anclaje == null) {
       return progressMs.value;
     }
+    if (_esperandoConfirmacionReloj) {
+      final esperandoMs =
+          _relojDePosicion.elapsedMilliseconds - _inicioEsperaRelojMs;
+      if (esperandoMs < _limiteEsperaConfirmacionMs) {
+        return _posicionCongeladaMs;
+      }
+      _liberarConfirmacionReloj();
+      _lastSyncedProgress = _posicionCongeladaMs;
+      _ultimoAnclajeMs = _relojDePosicion.elapsedMilliseconds;
+    }
     final transcurrido = _relojDePosicion.elapsedMilliseconds - anclaje;
-    return (_lastSyncedProgress + transcurrido).clamp(0, pista.durationMs);
+    return interpolarPosicionMs(
+      anclaMs: _lastSyncedProgress,
+      transcurridoMs: transcurrido,
+      duracionMs: pista.durationMs,
+    );
   }
 
   final ValueNotifier<String?> currentUri = ValueNotifier(null);
+  final List<String> _colaManual = [];
+  List<String> get colaManual => List.unmodifiable(_colaManual);
+
+  void limpiarColaManual() {
+    if (_colaManual.isEmpty && !enModoFallback) return;
+    _colaManual.clear();
+    if (enModoFallback) {
+      _fallbackBackend!.limpiarColaManual();
+    }
+    _versionCola++;
+    notifyListeners();
+  }
 
   bool _windowVisible = true;
   Timer? _pollTimer;
@@ -103,6 +447,23 @@ class PlayerController extends ChangeNotifier {
   bool _disposed = false;
 
   static const _ventanaPendiente = Duration(seconds: 5);
+  static const List<Duration> _rafagaConfirmacion = [
+    Duration(milliseconds: 300),
+    Duration(milliseconds: 500),
+    Duration(milliseconds: 700),
+  ];
+  static const int _limiteEsperaConfirmacionMs = 2500;
+
+  bool _esperandoConfirmacionReloj = false;
+  int _posicionCongeladaMs = 0;
+  int _inicioEsperaRelojMs = 0;
+  int? _ultimoProgresoEnEsperaMs;
+  String? _pistaAnteriorAlSalto;
+  int _indiceRafagaSondeo = _rafagaConfirmacion.length;
+
+  /// Verdadero mientras un comando en Premium (reanudar, saltar, siguiente)
+  /// espera confirmación real del audio para no adelantar el reloj ni la letra.
+  bool get esperandoConfirmacionAudio => _esperandoConfirmacionReloj;
 
   int? _pendingVolume;
   DateTime _pendingVolumeAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -113,6 +474,7 @@ class PlayerController extends ChangeNotifier {
   int _inicioSaltoMs = 0;
 
   String? _uriDeArranque;
+  int? _offsetDeArranque;
   DateTime? _arranqueLocal;
   bool _yaCorregiArranque = false;
 
@@ -120,10 +482,115 @@ class PlayerController extends ChangeNotifier {
 
   bool get hayAlgoPorRetomar => _porRetomar != null;
 
+  // ── Cambios rápidos de canción ────────────────────────────────────────────
+  //
+  // Cada clic en una canción o en siguiente/anterior era una petición propia a
+  // /me/player sin esperar a la anterior: llegaban desordenadas, se pisaban en
+  // librespot y, con un 429, los reintentos apilados dejaban el audio mudo.
+
+  /// Generación de la última orden de «reproducir esto»: solo la más reciente
+  /// llega a Spotify; las que se quedaron esperando se descartan.
+  int _generacionPlay = 0;
+  Future<void>? _playEnCurso;
+
+  /// Saltos (siguiente = +1, anterior = −1) pulsados mientras otro salto
+  /// estaba en vuelo. Se envían después, uno a uno y con tope.
+  int _saltosPendientes = 0;
+  Future<void>? _saltoEnCurso;
+  static const int maxSaltosEncadenados = 4;
+
+  /// Pista para la que ya se intentó despertar el audio atascado.
+  String? _recuperacionIntentadaPara;
+
+  /// Ejecuta [accion] cuando termina la orden de reproducción anterior, y solo
+  /// si nadie ha pedido otra cosa mientras tanto («el último gana»). La
+  /// primera orden sale al instante: un clic suelto no espera nada.
+  Future<void> _ultimoGana(Future<void> Function() accion) async {
+    final mia = ++_generacionPlay;
+    while (_playEnCurso != null) {
+      try {
+        await _playEnCurso;
+      } catch (_) {
+        // El error ya se ha mostrado en su propia orden.
+      }
+      if (mia != _generacionPlay || _disposed) return;
+    }
+    if (mia != _generacionPlay || _disposed) return;
+    final tarea = accion();
+    _playEnCurso = tarea;
+    try {
+      await tarea;
+    } finally {
+      if (identical(_playEnCurso, tarea)) _playEnCurso = null;
+    }
+  }
+
+  /// `true` si hay órdenes de reproducción en vuelo o pendientes.
+  @visibleForTesting
+  bool get hayOrdenesEnCurso => _playEnCurso != null || _saltoEnCurso != null;
+
+  /// Serializa siguiente/anterior: si ya hay un salto en vuelo, el nuevo se
+  /// acumula (siguiente y anterior se compensan) y se envía al terminar.
+  Future<void> _saltoSerializado(int direccion) {
+    final enCurso = _saltoEnCurso;
+    if (enCurso != null) {
+      _saltosPendientes = (_saltosPendientes + direccion).clamp(
+        -maxSaltosEncadenados,
+        maxSaltosEncadenados,
+      );
+      return enCurso;
+    }
+    final tarea = _ejecutarSaltos(direccion);
+    _saltoEnCurso = tarea;
+    return tarea.whenComplete(() {
+      if (identical(_saltoEnCurso, tarea)) _saltoEnCurso = null;
+    });
+  }
+
+  Future<void> _ejecutarSaltos(int primera) async {
+    _saltosPendientes = 0;
+    try {
+      await (primera > 0 ? _nextAhora() : _previousAhora());
+      while (_saltosPendientes != 0 && !_disposed && !enModoFallback) {
+        // Spotify ha pedido frenar: los saltos acumulados ya no tienen sentido.
+        if (api.frenoCortoDe('/me/player') != null ||
+            api.esperaDe('/me/player') != null) {
+          break;
+        }
+        final dir = _saltosPendientes.sign;
+        _saltosPendientes -= dir;
+        await (dir > 0 ? _nextAhora() : _previousAhora());
+      }
+    } finally {
+      _saltosPendientes = 0;
+    }
+  }
+
   void _fijarPosicion(int ms) {
     _lastSyncedProgress = ms;
     _ultimoAnclajeMs = _relojDePosicion.elapsedMilliseconds;
     progressMs.value = ms;
+  }
+
+  void _congelarHastaConfirmar(int ms, {String? pistaAnterior}) {
+    _esperandoConfirmacionReloj = true;
+    _posicionCongeladaMs = ms < 0 ? 0 : ms;
+    _inicioEsperaRelojMs = _relojDePosicion.elapsedMilliseconds;
+    _ultimoProgresoEnEsperaMs = null;
+    _pistaAnteriorAlSalto = pistaAnterior;
+    _fijarPosicion(_posicionCongeladaMs);
+  }
+
+  void _liberarConfirmacionReloj() {
+    _esperandoConfirmacionReloj = false;
+    _ultimoProgresoEnEsperaMs = null;
+    _pistaAnteriorAlSalto = null;
+    _indiceRafagaSondeo = _rafagaConfirmacion.length;
+  }
+
+  void _programarRafagaSondeos() {
+    _indiceRafagaSondeo = 0;
+    _schedulePoll(_rafagaConfirmacion.first);
   }
 
   void restaurar(UltimaReproduccion ultima) {
@@ -146,6 +613,17 @@ class PlayerController extends ChangeNotifier {
     _fijarPosicion(ultima.posicionMs);
     _actualizarTickTimer();
     notifyListeners();
+    if (enModoFallback) {
+      unawaited(
+        _fallbackBackend!.seedAndResume(
+          track: ultima.track,
+          positionMs: ultima.posicionMs,
+          contextUri: ultima.contextUri,
+          autoPlay: false,
+          volume: config.initialVolume,
+        ),
+      );
+    }
   }
 
   UltimaReproduccion? paraRecordar() {
@@ -164,26 +642,30 @@ class PlayerController extends ChangeNotifier {
     if (ourDeviceId == null) await resolveDevice();
 
     state = state.copyWith(isPlaying: true);
-    _fijarPosicion(ultima.posicionMs);
+    _congelarHastaConfirmar(ultima.posicionMs);
     _actualizarTickTimer();
     notifyListeners();
 
     final cola = ultima.uris;
-    final ok = await _withDevice(() => ultima.contextUri == null
-        ? _reproducirUris(
-            cola != null && cola.isNotEmpty ? cola : [ultima.track.uri],
-            posicionMs: ultima.posicionMs,
-          )
-        : api.play(
-            deviceId: ourDeviceId,
-            contextUri: ultima.contextUri,
-            offsetUri: ultima.track.uri,
-            positionMs: ultima.posicionMs,
-          ));
+    final ok = await _withDevice(
+      () => ultima.contextUri == null
+          ? _reproducirUris(
+              cola != null && cola.isNotEmpty ? cola : [ultima.track.uri],
+              posicionMs: ultima.posicionMs,
+            )
+          : api.play(
+              deviceId: ourDeviceId,
+              contextUri: ultima.contextUri,
+              offsetUri: ultima.track.uri,
+              positionMs: ultima.posicionMs,
+            ),
+      usarRafaga: true,
+    );
 
     if (ok) {
       _porRetomar = null;
     } else {
+      _liberarConfirmacionReloj();
       state = state.copyWith(isPlaying: false);
       _actualizarTickTimer();
       notifyListeners();
@@ -193,7 +675,7 @@ class PlayerController extends ChangeNotifier {
   void _actualizarTickTimer() {
     final debeCorrer = !_disposed &&
         _windowVisible &&
-        isPremium &&
+        puedeReproducir &&
         state.isPlaying &&
         state.track != null;
     if (debeCorrer) {
@@ -233,10 +715,10 @@ class PlayerController extends ChangeNotifier {
     _windowVisible = visible;
     _actualizarTickTimer();
     if (visible) {
-      if (isPremium && state.isPlaying && state.track != null) {
+      if (puedeReproducir && state.isPlaying && state.track != null) {
         progressMs.value = posicionActualMs;
       }
-      _schedulePoll(Duration.zero);
+      if (isPremium) _schedulePoll(Duration.zero);
     }
   }
 
@@ -248,7 +730,7 @@ class PlayerController extends ChangeNotifier {
           : const Duration(minutes: 1);
     }
     if (!_windowVisible) return const Duration(seconds: 30);
-    if (!state.isPlaying) return const Duration(seconds: 15);
+    if (!state.isPlaying) return const Duration(seconds: 5);
     return const Duration(seconds: 3);
   }
 
@@ -316,18 +798,97 @@ class PlayerController extends ChangeNotifier {
       }
 
       next = _conservarVolumenPendiente(next);
+
+      final anterior = state;
+      final localAntes = posicionActualMs;
+      final teniaAnclaje = _ultimoAnclajeMs != null;
+      final habiaPendingSeek = _pendingSeekMs != null;
+      final esperandoAntes = _esperandoConfirmacionReloj;
+      final esperandoMs = esperandoAntes
+          ? _relojDePosicion.elapsedMilliseconds - _inicioEsperaRelojMs
+          : 0;
+
+      if (esperandoAntes) {
+        if (_pistaAnteriorAlSalto != null &&
+            next.track?.uri == _pistaAnteriorAlSalto &&
+            esperandoMs < 1800) {
+          lastError = null;
+          return;
+        }
+        if (_pistaAnteriorAlSalto == null &&
+            !habiaPendingSeek &&
+            anterior.isPlaying &&
+            !next.isPlaying &&
+            esperandoMs < 1500) {
+          lastError = null;
+          return;
+        }
+      }
+
       final aceptarProgreso = _aceptarProgresoDelServidor(next);
+
+      if (esperandoAntes && aceptarProgreso) {
+        final pistaCambio = _pistaAnteriorAlSalto != null &&
+            next.track?.uri != _pistaAnteriorAlSalto;
+        final avanzo = next.progressMs > _posicionCongeladaMs ||
+            (_ultimoProgresoEnEsperaMs != null &&
+                next.progressMs > _ultimoProgresoEnEsperaMs!);
+        final confirmado = !next.isPlaying ||
+            avanzo ||
+            (pistaCambio && next.progressMs > 0) ||
+            esperandoMs >= _limiteEsperaConfirmacionMs;
+        final atascado = next.isPlaying &&
+            !avanzo &&
+            esperandoMs >= _limiteEsperaConfirmacionMs;
+        if (atascado) _despertarAudioAtascado(next);
+        if (confirmado) {
+          _liberarConfirmacionReloj();
+        } else {
+          _ultimoProgresoEnEsperaMs = next.progressMs;
+        }
+      }
 
       if (next.contextUri != null) _lastContextUri = next.contextUri;
 
-      final anterior = state;
       final errorAntes = lastError;
       state = next;
-      if (aceptarProgreso) _fijarPosicion(next.progressMs);
+      if (aceptarProgreso && !_esperandoConfirmacionReloj) {
+        final cambioExplicito =
+            !teniaAnclaje || habiaPendingSeek || esperandoAntes;
+        final posicionFinal = reconciliarPosicionSondeoMs(
+          localMs: localAntes,
+          servidorMs: next.progressMs,
+          mismaPista: anterior.track?.uri == next.track?.uri,
+          estabaSonando: anterior.isPlaying,
+          estaSonando: next.isPlaying,
+          cambioExplicito: cambioExplicito,
+          duracionMs: next.track?.durationMs ?? 0,
+        );
+        _fijarPosicion(posicionFinal);
+      }
       currentUri.value = next.track?.uri;
+      if (next.track?.uri case final u? when u.isNotEmpty) {
+        _colaManual.remove(u);
+      }
       lastError = null;
       _actualizarTickTimer();
-      if (!_mismoEstadoVisible(anterior, next) || errorAntes != null) {
+      if (!_mismoEstadoVisible(anterior, next) ||
+          errorAntes != null ||
+          esperandoAntes != _esperandoConfirmacionReloj) {
+        notifyListeners();
+      }
+    } on ApiException catch (e) {
+      if (_disposed || !isPremium || revision != _revisionPosicion) return;
+      if (e.isPremiumRequired && _fallbackBackend != null) {
+        unawaited(
+          activarModoFallback(
+            motivo:
+                'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
+            autoPlay: state.isPlaying,
+          ),
+        );
+      } else {
+        lastError = '$e';
         notifyListeners();
       }
     } catch (e) {
@@ -337,10 +898,32 @@ class PlayerController extends ChangeNotifier {
       }
     } finally {
       _polling = false;
-      _schedulePoll(revision == _revisionPosicion
-          ? _pollInterval
-          : const Duration(milliseconds: 500));
+      final Duration siguienteEspera;
+      if (revision != _revisionPosicion) {
+        siguienteEspera = const Duration(milliseconds: 300);
+      } else if (_esperandoConfirmacionReloj &&
+          _indiceRafagaSondeo + 1 < _rafagaConfirmacion.length) {
+        _indiceRafagaSondeo++;
+        siguienteEspera = _rafagaConfirmacion[_indiceRafagaSondeo];
+      } else {
+        siguienteEspera = _pollInterval;
+      }
+      _schedulePoll(siguienteEspera);
     }
+  }
+
+  /// Spotify dice que suena pero la posición no avanza tras un cambio de
+  /// canción: librespot se ha quedado sin audio (típico tras varios saltos
+  /// seguidos). Un seek a la posición actual le obliga a reabrir el stream.
+  /// Se intenta una sola vez por pista para no entrar en bucle.
+  void _despertarAudioAtascado(Playback next) {
+    final uri = next.track?.uri;
+    if (uri == null || uri.isEmpty || _recuperacionIntentadaPara == uri) return;
+    if (_playEnCurso != null || _saltoEnCurso != null) return;
+    _recuperacionIntentadaPara = uri;
+    unawaited(
+      api.seek(next.progressMs).then((_) {}, onError: (Object _) {}),
+    );
   }
 
   Playback _conservarVolumenPendiente(Playback next) {
@@ -375,8 +958,11 @@ class PlayerController extends ChangeNotifier {
       _pendingSeekMs = null;
       return true;
     }
-    final esperado = objetivo + (next.isPlaying ? desde : 0);
-    if ((next.progressMs - esperado).abs() < 750) {
+    final aceptable = next.isPlaying
+        ? next.progressMs >= objetivo - 500 &&
+            next.progressMs <= objetivo + desde + 750
+        : (next.progressMs - objetivo).abs() < 750;
+    if (aceptable) {
       _pendingSeekMs = null;
       return true;
     }
@@ -403,43 +989,44 @@ class PlayerController extends ChangeNotifier {
     return local >= 2000 && local <= 12000 && next.progressMs < 1500;
   }
 
-  void _marcarArranque(String? uri) {
+  void _marcarArranque(String? uri, {int? offset}) {
     _revisionPosicion++;
     _uriDeArranque = uri;
+    _offsetDeArranque = offset;
     _arranqueLocal = DateTime.now();
     _yaCorregiArranque = false;
   }
 
   void _tick() {
-    if (!isPremium || !state.isPlaying || state.track == null) return;
+    if (!puedeReproducir || !state.isPlaying || state.track == null) return;
     progressMs.value = posicionActualMs;
   }
 
-  Future<bool> resolveDevice({bool transfer = true, String? distintoDe}) async {
+  Future<bool> resolveDevice({bool transfer = true}) async {
     if (!isPremium) return false;
     try {
       final list = await api.devices();
+      if (_disposed || !isPremium) return false;
       final ours = list
-          .where((d) => d.name == kDeviceName && d.id != distintoDe)
+          .where((d) => d.name == kDeviceName)
           .toList();
       if (ours.isEmpty) return false;
       ourDeviceId = ours.first.id;
       if (transfer && !ours.first.isActive) {
         await api.transfer(ourDeviceId!, play: false);
       }
-      return true;
+      return !_disposed && isPremium;
     } catch (e) {
+      if (_disposed || !isPremium) return false;
       lastError = '$e';
       notifyListeners();
       return false;
     }
   }
 
-  String? olvidarDispositivo() {
-    final anterior = ourDeviceId;
+  void olvidarDispositivo() {
     ourDeviceId = null;
     notifyListeners();
-    return anterior;
   }
 
   ReproduccionEnCurso instantanea() => ReproduccionEnCurso(
@@ -476,7 +1063,11 @@ class PlayerController extends ChangeNotifier {
     if (!antes.sonaba || uri == null) return;
     try {
       if (antes.contextUri == null) {
-        await _reproducirUris([uri], posicionMs: antes.posicionMs);
+        await _reproducirUris(
+          [uri],
+          posicionMs: antes.posicionMs,
+          destino: ourDeviceId,
+        );
       } else {
         await api.play(
           deviceId: ourDeviceId,
@@ -515,23 +1106,36 @@ class PlayerController extends ChangeNotifier {
   Future<bool> _withDevice(
     Future<void> Function() action, {
     Future<bool> Function()? siProhibido,
+    bool autoPlayEnFallback = true,
+    bool usarRafaga = false,
   }) async {
     if (!isPremium) return false;
     try {
       await action();
     } on ApiException catch (e) {
+      if (e.isDeviceNotFound) _dispositivoCaido = state.deviceId;
       if (e.isDeviceNotFound && await resolveDevice()) {
         try {
           await action();
+          _dispositivoCaido = null;
         } catch (e2) {
           lastError = '$e2';
           notifyListeners();
           return false;
         }
+      } else if (e.isPremiumRequired && _fallbackBackend != null) {
+        await activarModoFallback(
+          motivo:
+              'Tu suscripción Premium ha finalizado · Reproduciendo en modo Free',
+          autoPlay: autoPlayEnFallback,
+        );
+        return false;
       } else if (e.isForbidden && siProhibido != null && await siProhibido()) {
         return false;
       } else {
-        lastError = e.isForbidden
+        lastError = e.message == avisoEpisodioRestringido
+            ? e.message
+            : e.isForbidden
             ? 'Spotify rechazó la acción: ${e.message}'
             : '$e';
         notifyListeners();
@@ -542,11 +1146,16 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    _schedulePoll(const Duration(milliseconds: 500));
+    if (usarRafaga) {
+      _programarRafagaSondeos();
+    } else {
+      _schedulePoll(const Duration(milliseconds: 500));
+    }
     return true;
   }
 
   Future<void> togglePlay() async {
+    if (enModoFallback) return _fallbackBackend!.togglePlay();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -559,6 +1168,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    if (enModoFallback) return _fallbackBackend!.pause();
     if (!isPremium) return;
     if (!state.isPlaying) return;
     await _cambiarPausaSpotify();
@@ -571,16 +1181,24 @@ class PlayerController extends ChangeNotifier {
     final pista = state.track?.uri;
     final revision = ++_revisionPosicion;
     state = state.copyWith(isPlaying: !sonaba);
-    _fijarPosicion(posicion);
+    if (!sonaba) {
+      _congelarHastaConfirmar(posicion);
+    } else {
+      _liberarConfirmacionReloj();
+      _fijarPosicion(posicion);
+    }
     _actualizarTickTimer();
     notifyListeners();
     final ok = await _withDevice(
-      () => sonaba ? api.pause() : api.play(deviceId: ourDeviceId),
+      () => sonaba ? api.pause() : api.play(deviceId: _dispositivoActivo),
+      autoPlayEnFallback: !sonaba,
+      usarRafaga: !sonaba,
     );
     if (ok || _disposed || revision != _revisionPosicion ||
         state.track?.uri != pista) {
       return;
     }
+    _liberarConfirmacionReloj();
     state = state.copyWith(isPlaying: sonaba);
     final delta = sonaba ? _relojDePosicion.elapsedMilliseconds - inicio : 0;
     _fijarPosicion((posicion + delta).clamp(0, state.track?.durationMs ?? posicion));
@@ -590,6 +1208,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (enModoFallback) return _fallbackBackend!.next();
+    if (!isPremium) return;
+    return _saltoSerializado(1);
+  }
+
+  Future<void> _nextAhora() async {
+    if (enModoFallback) return _fallbackBackend!.next();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -602,13 +1227,31 @@ class PlayerController extends ChangeNotifier {
     if (sinSiguiente && await _volverAlPrincipio()) return;
 
     _revisionPosicion++;
-    _fijarPosicion(0);
-    if (await _withDevice(api.next, siProhibido: _volverAlPrincipio)) {
+    _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+    notifyListeners();
+    if (await _withDevice(
+      api.next,
+      siProhibido: _volverAlPrincipio,
+      autoPlayEnFallback: false,
+      usarRafaga: true,
+    )) {
       await _reanudarTrasSaltar();
+    } else if (enModoFallback) {
+      await _fallbackBackend!.next();
+    } else {
+      _liberarConfirmacionReloj();
+      notifyListeners();
     }
   }
 
   Future<void> previous() async {
+    if (enModoFallback) return _fallbackBackend!.previous();
+    if (!isPremium) return;
+    return _saltoSerializado(-1);
+  }
+
+  Future<void> _previousAhora() async {
+    if (enModoFallback) return _fallbackBackend!.previous();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -626,8 +1269,20 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     _revisionPosicion++;
-    _fijarPosicion(0);
-    if (await _withDevice(api.previous)) await _reanudarTrasSaltar();
+    _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+    notifyListeners();
+    if (await _withDevice(
+      api.previous,
+      autoPlayEnFallback: false,
+      usarRafaga: true,
+    )) {
+      await _reanudarTrasSaltar();
+    } else if (enModoFallback) {
+      await _fallbackBackend!.previous();
+    } else {
+      _liberarConfirmacionReloj();
+      notifyListeners();
+    }
   }
 
   Future<void> _avanzarColaLocalAutomatico() async {
@@ -661,8 +1316,8 @@ class PlayerController extends ChangeNotifier {
       _indiceColaLocal = siguiente;
       final cola = uris.sublist(siguiente);
       _marcarArranque(cola.first);
-      _fijarPosicion(0);
-      await _withDevice(() => _reproducirUris(cola));
+      _congelarHastaConfirmar(0, pistaAnterior: state.track?.uri);
+      await _withDevice(() => _reproducirUris(cola), usarRafaga: true);
     } finally {
       _avanzandoColaLocal = false;
     }
@@ -672,9 +1327,12 @@ class PlayerController extends ChangeNotifier {
     if (state.isPlaying) return;
     state = state.copyWith(isPlaying: true);
     _actualizarTickTimer();
-    _fijarPosicion(0);
+    _congelarHastaConfirmar(0, pistaAnterior: _pistaAnteriorAlSalto);
     notifyListeners();
-    await _withDevice(() => api.play(deviceId: ourDeviceId));
+    await _withDevice(
+      () => api.play(deviceId: _dispositivoActivo),
+      usarRafaga: true,
+    );
   }
 
   Future<bool> _volverAlPrincipio() async {
@@ -682,20 +1340,27 @@ class PlayerController extends ChangeNotifier {
     final uris = _lastUris;
     if (ctx == null && uris == null) return false;
     _revisionPosicion++;
-    _fijarPosicion(0);
-    await _withDevice(() => ctx != null
-        ? api.play(
-            deviceId: ourDeviceId,
-            contextUri: ctx,
-            offsetPosition: 0,
-          )
-        : _reproducirUris(uris!));
+    _congelarHastaConfirmar(0);
+    await _withDevice(
+      () => ctx != null
+          ? api.play(
+              deviceId: _dispositivoActivo,
+              contextUri: ctx,
+              offsetPosition: 0,
+            )
+          : _reproducirUris(uris!),
+      usarRafaga: true,
+    );
     return true;
   }
 
   void Function(int ms)? onSalto;
 
   Future<void> seek(int ms) async {
+    if (enModoFallback) {
+      onSalto?.call(ms);
+      return _fallbackBackend!.seek(ms);
+    }
     if (!isPremium) return;
     final guardada = _porRetomar;
     if (guardada != null) {
@@ -710,11 +1375,20 @@ class PlayerController extends ChangeNotifier {
     final anclajePrevio = _ultimoAnclajeMs;
     _pendingSeekMs = ms;
     _inicioSaltoMs = _relojDePosicion.elapsedMilliseconds;
-    _fijarPosicion(ms);
+    if (state.isPlaying) {
+      _congelarHastaConfirmar(ms);
+    } else {
+      _liberarConfirmacionReloj();
+      _fijarPosicion(ms);
+    }
     onSalto?.call(ms);
-    final ok = await _withDevice(() => api.seek(ms));
+    final ok = await _withDevice(
+      () => api.seek(ms),
+      usarRafaga: state.isPlaying,
+    );
     if (!ok && !_disposed && revision == _revisionPosicion) {
       _pendingSeekMs = null;
+      _liberarConfirmacionReloj();
       _lastSyncedProgress = posicionPrevia;
       _ultimoAnclajeMs = anclajePrevio;
       progressMs.value = state.isPlaying ? posicionActualMs : posicionPrevia;
@@ -739,9 +1413,35 @@ class PlayerController extends ChangeNotifier {
     }));
   }
 
+  /// librespot se ha pausado solo por falta de salida. El sondeo puede tardar
+  /// hasta 30 s en verlo y, mientras, reproducir no haría nada.
+  void marcarPausadoSinSalida() {
+    if (_disposed || !isPremium || !state.isPlaying) return;
+    final posicion = posicionActualMs;
+    state = state.copyWith(isPlaying: false);
+    _liberarConfirmacionReloj();
+    _fijarPosicion(posicion);
+    _actualizarTickTimer();
+    notifyListeners();
+  }
+
+  /// La salida se ha abierto de nuevo y el sistema puede haberla puesto al
+  /// 100 %: se le devuelve el volumen que muestra NeoFy.
+  void reaplicarVolumen() {
+    if (_disposed || !isPremium) return;
+    _aplicarVolumenAlAudio(muteado ? 0 : volumeShown);
+  }
+
   /// Solo el audio, sin hablar con Spotify. El arrastre del slider lo usa
   /// para no disparar un PUT por cada pixel (eso acaba en 429).
   void previsualizarVolumen(int percent) {
+    if (enModoFallback) {
+      final v = percent.clamp(0, 100);
+      if (_volumenAntesDeMutear != null) _volumenAntesDeMutear = null;
+      state = state.copyWith(volumePercent: v);
+      _fallbackBackend!.previsualizarVolumen(v);
+      return;
+    }
     if (!isPremium) return;
     final v = percent.clamp(0, 100);
     if (_volumenAntesDeMutear != null) {
@@ -752,6 +1452,19 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> alternarMute() async {
+    if (enModoFallback) {
+      if (muteado) {
+        final v = _volumenAntesDeMutear!;
+        _volumenAntesDeMutear = null;
+        await setVolume(v);
+      } else {
+        _volumenAntesDeMutear = volumeShown == 0 ? 50 : volumeShown;
+        state = state.copyWith(volumePercent: 0);
+        notifyListeners();
+        await _fallbackBackend!.setVolume(0);
+      }
+      return;
+    }
     if (!isPremium) return;
     if (muteado) {
       final v = _volumenAntesDeMutear!;
@@ -764,10 +1477,18 @@ class PlayerController extends ChangeNotifier {
     _aplicarVolumenAlAudio(0);
     _pendingVolume = 0;
     _pendingVolumeAt = DateTime.now();
-    await _withDevice(() => api.setVolume(0, deviceId: ourDeviceId));
+    await _withDevice(() => api.setVolume(0, deviceId: _dispositivoActivo));
   }
 
   Future<void> setVolume(int percent) async {
+    if (enModoFallback) {
+      _volumenAntesDeMutear = null;
+      final v = percent.clamp(0, 100);
+      state = state.copyWith(volumePercent: v);
+      notifyListeners();
+      await _fallbackBackend!.setVolume(v);
+      return;
+    }
     if (!isPremium) return;
     _volumenAntesDeMutear = null;
     final v = percent.clamp(0, 100);
@@ -780,7 +1501,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(config.save());
     }
     _aplicarVolumenAlAudio(v);
-    await _withDevice(() => api.setVolume(v, deviceId: ourDeviceId));
+    await _withDevice(() => api.setVolume(v, deviceId: _dispositivoActivo));
   }
 
   static List<int> calcularOffsetsEstratificados(
@@ -830,6 +1551,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> ciclarModoAleatorio({LikedStore? likes, HomeStore? home}) async {
+    if (enModoFallback) {
+      final activar = !state.shuffle;
+      _aleatorioInteligente = false;
+      await _fallbackBackend!.setShuffle(activar);
+      return;
+    }
     if (!isPremium) return;
     switch (modoAleatorio) {
       case ModoAleatorio.apagado:
@@ -857,6 +1584,11 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> activarAleatorioInteligente({LikedStore? likes, HomeStore? home}) async {
+    if (enModoFallback) {
+      _aleatorioInteligente = false;
+      await _fallbackBackend!.setShuffle(true);
+      return;
+    }
     if (!isPremium) return;
     try {
       final urisConocidas = <String>{};
@@ -1047,6 +1779,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> cycleRepeat() async {
+    if (enModoFallback) return _fallbackBackend!.cycleRepeat();
     if (!isPremium) return;
     const order = ['off', 'context', 'track'];
     final next = order[(order.indexOf(state.repeat) + 1) % order.length];
@@ -1059,37 +1792,60 @@ class PlayerController extends ChangeNotifier {
     String contextUri, {
     int? offset,
     String? offsetUri,
+    Track? pista,
   }) async {
+    if (pista != null) api.catalog.registrar(pista);
+    if (enModoFallback) {
+      return _fallbackBackend!.playContext(
+        contextUri,
+        offset: offset,
+        offsetUri: offsetUri,
+      );
+    }
     if (!isPremium) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
     _albumDeRespaldoActual = null;
-    _marcarArranque(offsetUri);
+    _marcarArranque(offsetUri, offset: offset);
     _aleatorioInteligente = false;
     _lastContextUri = contextUri;
     _lastUris = null;
-    await _withDevice(() async {
-      try {
-        await api.play(
-          deviceId: ourDeviceId,
-          contextUri: contextUri,
-          offsetPosition: offsetUri == null ? offset : null,
-          offsetUri: offsetUri,
-        );
-      } on ApiException catch (e) {
-        if (offsetUri == null ||
-            offset == null ||
-            (e.status != 400 && !e.isForbidden)) {
-          rethrow;
-        }
-        await api.play(
-          deviceId: ourDeviceId,
-          contextUri: contextUri,
-          offsetPosition: offset,
-        );
-      }
+    var enviadoAConnect = false;
+    await _ultimoGana(() async {
+      enviadoAConnect = await _withDevice(
+        () async {
+          try {
+            await api.play(
+              deviceId: _dispositivoParaEmpezar,
+              contextUri: contextUri,
+              offsetPosition: offsetUri == null ? offset : null,
+              offsetUri: offsetUri,
+            );
+          } on ApiException catch (e) {
+            if (offsetUri == null ||
+                offset == null ||
+                (e.status != 400 && !e.isForbidden) ||
+                e.isPremiumRequired) {
+              rethrow;
+            }
+            await api.play(
+              deviceId: _dispositivoParaEmpezar,
+              contextUri: contextUri,
+              offsetPosition: offset,
+            );
+          }
+        },
+        autoPlayEnFallback: false,
+      );
     });
+    if (enModoFallback && !enviadoAConnect) {
+      await _fallbackBackend!.playContext(
+        contextUri,
+        offset: offset,
+        offsetUri: offsetUri,
+      );
+    }
   }
 
   Future<void> playLista(
@@ -1097,15 +1853,27 @@ class PlayerController extends ChangeNotifier {
     int desde = 0,
     bool esInteligente = false,
     int? posicionMs,
+    List<Track>? pistas,
   }) async {
-    if (!isPremium || uris.isEmpty) return;
+    if (uris.isEmpty) return;
+    if (pistas != null) api.catalog.registrarTodas(pistas);
+    if (enModoFallback) {
+      return _fallbackBackend!.playLista(
+        uris,
+        desde: desde,
+        esInteligente: esInteligente,
+        posicionMs: posicionMs,
+        pistas: pistas,
+      );
+    }
+    if (!isPremium) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
     _albumDeRespaldoActual = null;
     final inicio = desde.clamp(0, uris.length - 1);
     _indiceColaLocal = inicio;
-    _marcarArranque(uris[inicio]);
+    _marcarArranque(uris[inicio], offset: inicio);
     if (!esInteligente) {
       _aleatorioInteligente = false;
     }
@@ -1114,10 +1882,27 @@ class PlayerController extends ChangeNotifier {
     // Spotify solo admite offset con un contexto de álbum o playlist.
     // Para una cola de URIs, la primera de la petición es la que debe sonar.
     final cola = uris.sublist(inicio);
-    await _withDevice(() => _reproducirUris(cola, posicionMs: posicionMs));
+    var enviadoAConnect = false;
+    await _ultimoGana(() async {
+      enviadoAConnect = await _withDevice(
+        () => _reproducirUris(cola, posicionMs: posicionMs),
+        autoPlayEnFallback: false,
+      );
+    });
+    if (enModoFallback && !enviadoAConnect) {
+      await _fallbackBackend!.playLista(
+        uris,
+        desde: desde,
+        esInteligente: esInteligente,
+        posicionMs: posicionMs,
+        pistas: pistas,
+      );
+    }
   }
 
-  Future<void> playTrack(String uri) async {
+  Future<void> playTrack(String uri, {Track? pista}) async {
+    if (pista != null) api.catalog.registrar(pista);
+    if (enModoFallback) return _fallbackBackend!.playTrack(uri, pista: pista);
     if (!isPremium) return;
     _mandoDelUsuario = true;
     _porRetomar = null;
@@ -1127,25 +1912,101 @@ class PlayerController extends ChangeNotifier {
     _aleatorioInteligente = false;
     _lastContextUri = null;
     _lastUris = null;
-    await _withDevice(() => _reproducirUris([uri]));
+    var enviadoAConnect = false;
+    await _ultimoGana(() async {
+      enviadoAConnect = await _withDevice(
+        () => _reproducirUris([uri]),
+        autoPlayEnFallback: false,
+      );
+    });
+    if (enModoFallback && !enviadoAConnect) {
+      await _fallbackBackend!.playTrack(uri, pista: pista);
+    }
   }
 
-  Future<void> _reproducirUris(List<String> uris, {int? posicionMs}) async {
+  /// Reproduce un episodio de pódcast. Con [programaUri] (la ficha del
+  /// pódcast ya lo conoce) se envía como `context_uri` del programa con el
+  /// episodio de `offset`, que es como lo hace la app oficial; sin él se
+  /// prueba la URI suelta y, si Spotify responde «Restriction violated», se
+  /// busca su programa y se reintenta con ese contexto.
+  Future<void> playEpisodio(Track episodio, {String? programaUri}) async {
+    if (enModoFallback) {
+      return _fallbackBackend!.playTrack(episodio.uri, pista: episodio);
+    }
+    if (!isPremium) return;
+    _mandoDelUsuario = true;
+    _porRetomar = null;
+    _colaLocalActiva = false;
+    _albumDeRespaldoActual = null;
+    _marcarArranque(episodio.uri);
+    _aleatorioInteligente = false;
+    episodioRestringido.value = null;
+    final programa = programaUri != null &&
+            programaUri.startsWith('spotify:show:')
+        ? programaUri
+        : null;
+    _lastContextUri = programa;
+    _lastUris = null;
+    await _ultimoGana(() => _withDevice(
+      () async {
+        if (programa != null) {
+          try {
+            await api.play(
+              deviceId: _dispositivoParaEmpezar,
+              contextUri: programa,
+              offsetUri: episodio.uri,
+            );
+            return;
+          } on ApiException catch (e) {
+            if (!e.isPlaybackRestriction) rethrow;
+            // Algunos programas no aceptan offset por URI: se prueba la URI
+            // suelta (y su propio respaldo) antes de rendirse.
+          }
+        }
+        await _reproducirUris([episodio.uri]);
+      },
+      autoPlayEnFallback: false,
+    ));
+  }
+
+  /// Mensaje claro cuando ni la URI suelta ni el programa funcionan.
+  static const String avisoEpisodioRestringido =
+      'Spotify no permite reproducir este episodio fuera de su app '
+      '(suele pasar con episodios en vídeo o exclusivos). Ábrelo en Spotify.';
+
+  static const _maxUrisPorEnvio = 500;
+
+  Future<void> _reproducirUris(
+    List<String> uris, {
+    int? posicionMs,
+    String? destino,
+  }) async {
     final revision = _revisionPosicion;
+    destino ??= _dispositivoParaEmpezar;
     try {
-      await api.play(deviceId: ourDeviceId, uris: uris, positionMs: posicionMs);
+      // Una petición con miles de canciones puede rechazarse por su tamaño.
+      await api.play(
+        deviceId: destino,
+        uris: uris.length > _maxUrisPorEnvio
+            ? uris.sublist(0, _maxUrisPorEnvio)
+            : uris,
+        positionMs: posicionMs,
+      );
       _colaLocalActiva = false;
       _albumDeRespaldoActual = null;
     } on ApiException catch (e) {
-      if (!e.isPlaybackRestriction || !uris.first.startsWith('spotify:track:')) {
-        rethrow;
+      if (!e.isPlaybackRestriction) rethrow;
+      if (uris.first.startsWith('spotify:episode:')) {
+        await _reproducirEpisodioEnPrograma(uris.first, e, revision, posicionMs);
+        return;
       }
+      if (!uris.first.startsWith('spotify:track:')) rethrow;
       if (_disposed || revision != _revisionPosicion) return;
       final contexto = await api.contextoDePista(uris.first);
       if (_disposed || revision != _revisionPosicion) return;
       if (contexto == null) rethrow;
       await api.play(
-        deviceId: ourDeviceId,
+        deviceId: destino,
         contextUri: contexto.album,
         offsetUri: contexto.pista,
         positionMs: posicionMs,
@@ -1157,18 +2018,70 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> addToQueue(String uri) {
-    return _withDevice(() => api.addToQueue(uri));
+  Future<void> _reproducirEpisodioEnPrograma(
+    String episodio,
+    ApiException original,
+    int revision,
+    int? posicionMs,
+  ) async {
+    if (_disposed || revision != _revisionPosicion) return;
+    final programa = await api.programaDeEpisodio(episodio);
+    if (_disposed || revision != _revisionPosicion) return;
+    if (programa == null) {
+      _marcarEpisodioRestringido(episodio);
+      throw ApiException(original.status, avisoEpisodioRestringido);
+    }
+    try {
+      await api.play(
+        deviceId: _dispositivoParaEmpezar,
+        contextUri: programa,
+        offsetUri: episodio,
+        positionMs: posicionMs,
+      );
+      _lastContextUri = programa;
+      _lastUris = null;
+      _colaLocalActiva = false;
+      _albumDeRespaldoActual = null;
+    } on ApiException catch (e) {
+      if (!e.isPlaybackRestriction) rethrow;
+      _marcarEpisodioRestringido(episodio);
+      throw ApiException(e.status, avisoEpisodioRestringido);
+    }
+  }
+
+  void _marcarEpisodioRestringido(String uri) {
+    // Se pone a null antes para que dos fallos seguidos con el mismo episodio
+    // vuelvan a avisar.
+    episodioRestringido.value = null;
+    episodioRestringido.value = uri;
+  }
+
+  Future<void> addToQueue(String uri, {Track? pista}) async {
+    if (_disposed || uri.isEmpty || !puedeReproducir) return;
+    if (enModoFallback) return _fallbackBackend!.addToQueue(uri, pista: pista);
+    if (!isPremium) return;
+    await _withDevice(() => api.addToQueue(uri));
+    if (enModoFallback) return _fallbackBackend!.addToQueue(uri, pista: pista);
+    if (uri.isEmpty) return;
+    _colaManual.add(uri);
+    if (_colaManual.length > 100) {
+      _colaManual.removeRange(0, _colaManual.length - 100);
+    }
+    notifyListeners();
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _pollTimer?.cancel();
     _tickTimer?.cancel();
     _reintentoVolumen?.cancel();
+    _liberarConfirmacionReloj();
+    _fallbackBackend?.dispose();
     progressMs.dispose();
     currentUri.dispose();
+    episodioRestringido.dispose();
     super.dispose();
   }
 }

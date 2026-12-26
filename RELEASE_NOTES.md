@@ -1,11 +1,18 @@
 ## Features
 
-- Unificado el repositorio público de NeoFy en `git.neogex.xyz/apps/neofy` con ramas separadas para **Estable** (`main`) y **Preview** (`PREVIEW`).
-- Añadido **Crossfade** en Ajustes (de 1 a 12 segundos) para mezclar pistas consecutivas de Spotify Premium en el dispositivo NeoFy.
-- Retirado el soporte de YouTube Music (`media_kit`, `libmpv` y `yt-dlp`) para ofrecer un cliente más ligero basado en Spotify Connect.
+- Escucha música sin Premium con el audio de YouTube.
+- Descarga playlists, álbumes y favoritas si no tienes Premium.
+- Corrige una canción equivocada desde «Elegir en YouTube».
+- Nuevo diseño con modo claro u oscuro, color de acento y letras a pantalla completa. Reducido y Clásico siguen en Ajustes.
+- «Últimas primero» invierte playlists, álbumes, favoritas y descargas.
+- La vista Descargas permite buscar, ordenar y abrir la carpeta con tu música.
+- En la ficha de un pódcast puedes elegir su audio en YouTube si no tienes Premium.
 
 ## Fixes
 
-- Actualizado el comprobador de actualizaciones para consultar y filtrar las releases del canal seleccionado directamente desde `apps/neofy`.
-- Las preferencias de Crossfade se aplican en caliente al motor de Spotify Connect durante la reproducción y la pista precargada se actualiza cuando cambia la cola.
-- Si una configuración previa tenía AutoMix activo desde Preview, el canal estable lo adapta automáticamente a Crossfade conservando la duración elegida.
+- Las canciones mezcladas con Crossfade ya no se cortan.
+- La música deja de entrecortarse en Linux.
+- NeoFy usa menos memoria al navegar y reproducir.
+- Menos confusiones entre originales, remixes y canciones con el mismo título.
+- Las descargas antiguas siguen sonando aunque YouTube no responda.
+- El actualizador encuentra la versión estable aunque haya muchas Previews.

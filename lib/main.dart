@@ -1,40 +1,58 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:neofy_core/novedades.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'core/ambito_linux.dart';
 import 'core/app_config.dart';
 import 'core/art_cache.dart';
+import 'core/audio_con_sesion.dart';
 import 'core/audio_device.dart';
+import 'core/audio_fallback_sidecar.dart';
+import 'core/audio_stream_resolver.dart';
 import 'core/artistas_favoritos_store.dart';
 import 'core/auth.dart';
 import 'core/carpetas_store.dart';
+import 'core/certificados_tls.dart';
+import 'core/descargas_free.dart';
 import 'core/discord_rpc.dart';
 import 'core/followed_playlists_store.dart';
 import 'core/home_store.dart';
 import 'core/idiomas_spotify.dart';
 import 'core/librespot.dart';
 import 'core/liked_store.dart';
+import 'core/local_fallback_backend.dart';
 import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
+import 'core/precarga_pistas.dart';
 import 'core/resource_monitor.dart';
+import 'core/servidor_sonido.dart';
+import 'core/sesion_youtube.dart';
 import 'core/settings.dart';
 import 'core/smtc.dart';
 import 'core/spotify_api.dart';
+import 'core/spotify_web_auth.dart';
 import 'core/tema_store.dart';
+import 'core/track_matcher.dart';
 import 'core/traductor.dart';
 import 'core/ultima_reproduccion.dart';
 import 'core/updater.dart';
+import 'core/volumen_local.dart';
 import 'ui/atajos.dart';
 import 'ui/cristal.dart';
 import 'ui/login_screen.dart';
 import 'ui/shell.dart';
+import 'ui/novedades_screen.dart';
+import 'ui/version_audio.dart';
 
 final _lockPort = kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1' ? 53331 : 53330;
 
@@ -63,13 +81,22 @@ Future<bool> _acquireSingleInstance({VoidCallback? alMostrar}) async {
 
 VoidCallback? _onMostrarOtraInstancia;
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
+  if (runWebViewTitleBarWidget(args)) return;
   WidgetsFlutterBinding.ensureInitialized();
 
   if (!await _acquireSingleInstance(alMostrar: () => _onMostrarOtraInstancia?.call())) {
     exit(0);
   }
 
+  await agruparProcesosEnLinux();
+  await instalarCertificadosTls();
+
+  final novedades = await Novedades.pendientes(
+    directorio: appDataDir(), version: kVersion,
+    archivosPrevios: const ['config.json', 'tokens.json'],
+    leerNotas: () => rootBundle.loadString('RELEASE_NOTES.md'),
+  );
   final config = await AppConfig.load();
   final enDebug =
       kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1';
@@ -95,11 +122,13 @@ Future<void> main() async {
   await temas.cargar();
   unawaited(ArtCache.prune());
 
-  runApp(SpotifyNativeApp(config: config, temas: temas));
+  runApp(SpotifyNativeApp(config: config, temas: temas, novedades: novedades));
 }
 
 class SpotifyNativeApp extends StatelessWidget {
-  const SpotifyNativeApp({super.key, required this.config, required this.temas});
+  const SpotifyNativeApp({super.key, required this.config, required this.temas, this.novedades});
+
+  final Novedades? novedades;
 
   final AppConfig config;
   final TemaStore temas;
@@ -117,14 +146,16 @@ class SpotifyNativeApp extends StatelessWidget {
         themeAnimationDuration: Duration.zero,
         builder: (context, hijo) =>
             FondoDelTema(child: hijo ?? const SizedBox.shrink()),
-        home: RootScreen(config: config, temas: temas),
+        home: RootScreen(config: config, temas: temas, novedades: novedades),
       ),
     );
   }
 }
 
 class RootScreen extends StatefulWidget {
-  const RootScreen({super.key, required this.config, required this.temas});
+  const RootScreen({super.key, required this.config, required this.temas, this.novedades});
+
+  final Novedades? novedades;
 
   final AppConfig config;
   final TemaStore temas;
@@ -134,12 +165,16 @@ class RootScreen extends StatefulWidget {
 }
 
 class _RootScreenState extends State<RootScreen> with WindowListener, TrayListener {
+  late Novedades? _novedades = widget.novedades;
   late final SpotifyAuth _auth = SpotifyAuth(widget.config);
   late final Settings _settings = Settings(widget.config)
     ..onCambioDeModo = _alCambiarDeModo
     ..onCambioDiscord = _alCambiarDiscord
     ..onCambioCanalActualizacion = _alCambiarCanalActualizacion
-    ..onCambioTransiciones = _librespot.actualizarTransiciones
+    ..onCambioTransiciones = () async {
+      await _librespot.actualizarTransiciones();
+      await _player.actualizarTransicionesFallback();
+    }
     ..onCambioIdioma = () {
       _traductor.refrescar();
     };
@@ -149,13 +184,58 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   late final LibrespotManager _librespot = LibrespotManager(widget.config);
   late final MetadataSidecar _sidecar = MetadataSidecar(
     localeEfectivo: () => localeSpotifyEfectivo(widget.config.idiomaPreferido),
-    puedeArrancar: () => _sessionStarted && _librespot.hasCredentials,
+    puedeArrancar: () =>
+        _sessionStarted && _player.isPremium && _librespot.hasCredentials,
+  );
+  final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
+  final TrackMatcher _trackMatcher = TrackMatcher();
+  final SesionYouTube _sesionYouTube = SesionYouTube();
+  final RegistroDeArranque _registroFree = RegistroDeArranque();
+  late final AudioConSesion _audioConSesion = AudioConSesion(
+    sesion: _sesionYouTube,
+    anotar: _registroFree.anotar,
+    visitorData: () => _streamResolver.obtenerVisitorData(),
+  );
+  late final AudioStreamResolver _streamResolver = AudioStreamResolver(
+    conSesion: _audioConSesion.resolver,
+    visitanteDeSesion: _audioConSesion.visitanteDeSesion,
+    archivoCache: () => File(p.join(cacheDir().path, 'audio_direcciones.json')),
+    anotar: _registroFree.anotar,
   );
   late final SpotifyApi _api = SpotifyApi(
     _auth,
     localeEfectivo: () => localeSpotifyEfectivo(widget.config.idiomaPreferido),
   );
-  late final PlayerController _player = PlayerController(_api, widget.config);
+  late final PlayerController _player = PlayerController(
+    _api,
+    widget.config,
+    volumenLocal: VolumenLocal(pidReproductor: () => _librespot.pid),
+  );
+  late final DescargasFree _descargas = DescargasFree(
+    buscar: (pista, {renovar = false}) async {
+      final match = await _trackMatcher.resolveTrack(pista);
+      if (match == null) return null;
+      final stream =
+          await _streamResolver.resolve(match.videoId, forceRefresh: renovar);
+      return stream == null ? null : (match: match, stream: stream);
+    },
+  );
+  late final LocalFallbackBackend _fallbackBackend = LocalFallbackBackend(
+    api: _api,
+    config: widget.config,
+    catalog: _api.catalog,
+    matcher: _trackMatcher,
+    streamResolver: _streamResolver,
+    sesion: _sesionYouTube,
+    registro: _registroFree,
+    descargas: _descargas,
+    sidecar: _audioFallbackSidecar,
+    onEstado: _player.aplicarEstadoFallback,
+    onError: (msg) {
+      _player.lastError = msg.isEmpty ? null : msg;
+      _player.notificar();
+    },
+  );
   late final LikedStore _likes =
       LikedStore(api: _api, auth: _auth, onReauth: _reauth)
         ..cargarUrisDesdeDisco();
@@ -175,8 +255,30 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   final UltimaReproduccionStore _memoria = UltimaReproduccionStore();
 
   late final ResourceMonitor _ram = ResourceMonitor(
-    pidsDeSidecars: () => [_librespot.pid, _sidecar.pid],
+    pidsDeSidecars: () => [
+      _audioFallbackSidecar.pid ?? _librespot.pid,
+      _sidecar.pid,
+    ],
+    pidsParaPodar: _procesosPodables,
+    antesDePodar: _soltarLoQueSobra,
   );
+
+  /// Procesos cuya memoria se puede devolver al sistema. El del audio queda
+  /// fuera mientras suena: vaciar su working set cada 30 s (Modo
+  /// rendimiento) o al minimizar obliga a recargar del disco los búferes y,
+  /// en equipos justos de RAM o con el archivo de paginación tocado, se oye
+  /// a tirones o se queda en silencio unos segundos.
+  /// Al acercarse al tope se sueltan de verdad las portadas que no están en
+  /// pantalla y el proceso de metadatos si no trabaja, no solo el working set.
+  void _soltarLoQueSobra() {
+    PaintingBinding.instance.imageCache.clear();
+    unawaited(_sidecar.detenerSiInactivo(inmediato: true));
+  }
+
+  List<int?> _procesosPodables() => [
+    if (!_player.state.isPlaying) _audioFallbackSidecar.pid ?? _librespot.pid,
+    _sidecar.pid,
+  ];
 
   late final DiscordRpc _discordRpc = DiscordRpc();
   late final Updater _updater = Updater(
@@ -262,6 +364,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   Timer? _podaAlEsconder;
   Timer? _podaAlEsconderTardia;
   DateTime _ultimoReinicioDeAudio = DateTime.fromMillisecondsSinceEpoch(0);
+  static const _pausaEntreReinicios = Duration(seconds: 20);
+  Timer? _reinicioAplazado;
 
   @override
   void initState() {
@@ -283,8 +387,36 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       _smtc.notificarSalto(ms);
     };
     _audio.start();
-    _librespot.onFalloDeAudio = (linea) =>
-        unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
+    _player.conectarFallbackBackend(
+      _fallbackBackend,
+      onEntrarModoFallback: _alEntrarModoFallback,
+    );
+    _librespot.onCuentaSinPremium = (_) {
+      if (!_sessionStarted || _player.enModoFallback) return;
+      unawaited(
+        _player.activarModoFallback(
+          motivo: 'Spotify Connect requiere Premium. Se activó el modo Free.',
+          autoPlay: false,
+        ),
+      );
+    };
+    _librespot.onClavesRechazadas = () {
+      unawaited(
+        _player.activarModoFallback(
+          motivo:
+              'Spotify no entrega el audio a tu cuenta · Reproduciendo con el motor alternativo',
+          autoPlay: true,
+        ),
+      );
+    };
+    _librespot.onSalidaReabierta = _player.reaplicarVolumen;
+    _librespot.onFalloDeAudio = (linea) {
+      if (Platform.isLinux) {
+        unawaited(_esperarServidorDeSonido());
+        return;
+      }
+      unawaited(_reiniciarAudio(motivo: 'error en el log: $linea'));
+    };
     _ram.start();
     unawaited(_updater.buscar());
     _aplicarTechoDeMemoria(_settings.performanceMode);
@@ -297,6 +429,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _onMostrarOtraInstancia = null;
     _podaAlEsconder?.cancel();
     _podaAlEsconderTardia?.cancel();
+    _reinicioAplazado?.cancel();
     windowManager.removeListener(this);
     trayManager.removeListener(this);
     _mediaKeys.stop();
@@ -318,6 +451,10 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _updater.dispose();
     _librespot.dispose();
     _sidecar.dispose();
+    _audioFallbackSidecar.dispose();
+    _descargas.dispose();
+    _trackMatcher.dispose();
+    _streamResolver.dispose();
     _api.close();
     _auth.close();
     super.dispose();
@@ -350,7 +487,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       track: _player.state.track,
       sonando: _player.state.isPlaying,
       progresoMs: _player.progressMs.value,
-      obtenerCola: _api.queue,
+      obtenerCola: _player.enModoFallback || !_player.isPremium
+          ? () async => _player.colaFallback
+          : _api.queue,
     );
   }
 
@@ -362,61 +501,200 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (mounted) setState(() => _booting = false);
   }
 
-  Future<void> _startSession() async {
+  Future<void> _startSession({bool interactivo = false}) async {
     if (_sessionStarted) return;
     _sessionStarted = true;
     final generacion = ++_generacionSesion;
-    _player.aplicarPerfilSpotify(const {});
+    _player.aplicarPerfilSpotify(
+      _auth.isWebSession ? const {'product': 'free'} : const {},
+    );
 
+    // Preparar Free antes de mostrar la biblioteca. Si el perfil tarda,
+    // inicializar el motor después podría interrumpir la primera canción.
+    if (_auth.isWebSession) {
+      await _player.activarModoFallback(autoPlay: false);
+      if (!mounted || generacion != _generacionSesion) return;
+    }
     unawaited(_favoritos.cargar());
-    unawaited(_iniciarReproduccionSpotify(generacion));
+    unawaited(_iniciarReproduccionSpotify(generacion, interactivo));
   }
 
-  Future<void> _iniciarReproduccionSpotify(int generacion) async {
+  void _alEntrarModoFallback() {
+    unawaited(_sidecar.stop());
+    unawaited(_librespot.stop());
+    _fallbackBackend.precalentar();
+    _player.descargasFree = _descargas;
+    unawaited(_descargas.cargar());
+    prepararPista = (pista, {visible = false}) {
+      if (_player.enModoFallback) {
+        _fallbackBackend.prepararPista(pista, visible: visible);
+      }
+    };
+    unawaited(_audioConSesion.preparar().then((_) => _player.notificar()));
+  }
+
+  Future<void> _entrarEnFreeLimpio(UltimaReproduccion? ultima) async {
+    unawaited(_sidecar.stop());
+    unawaited(_librespot.stop());
+    await _player.activarModoFallback(autoPlay: false);
+    if (ultima != null) _player.restaurar(ultima);
+  }
+
+  Future<void> _iniciarReproduccionSpotify(int generacion, bool interactivo) async {
+    // Una renovación fallida puede borrar el modo de la sesión guardada.
+    final sesionFree = _auth.isWebSession;
     try {
-      final perfil = await _api.me();
+      final perfil = await _api.perfilReproduccion();
       if (!mounted || generacion != _generacionSesion) return;
       _player.aplicarPerfilSpotify(perfil);
-    } catch (_) {}
+    } catch (_) {
+      // Un fallo de perfil no determina la suscripción del usuario.
+    }
 
-    if (!mounted || generacion != _generacionSesion || !_player.isPremium) {
+    if (!mounted || generacion != _generacionSesion) return;
+    if (!_auth.isLoggedIn) {
+      setState(() => _sessionStarted = false);
       return;
     }
+
     final ultima = await _memoria.cargar();
     if (!mounted || generacion != _generacionSesion) return;
+
+    if (sesionFree) {
+      if (ultima != null) _player.restaurar(ultima);
+      return;
+    }
+    if (_player.iniciarEnModoFree) {
+      await _entrarEnFreeLimpio(ultima);
+      return;
+    }
+
+    // Si falta product, solo una respuesta explícita de Connect confirma
+    // que la cuenta no admite reproducción directa.
+    if (!_player.premiumChecked) {
+      var requierePremium = false;
+      try {
+        await _api.playbackState();
+      } on ApiException catch (e) {
+        requierePremium = e.isPremiumRequired;
+      } catch (_) {}
+      if (!mounted || generacion != _generacionSesion) return;
+      if (requierePremium || !_player.isPremium) {
+        await _entrarEnFreeLimpio(ultima);
+        return;
+      }
+    }
+
     if (ultima != null) _player.restaurar(ultima);
 
-    await _librespot.start();
+    if (!_auth.isLoggedIn) return;
+    await _librespot.start(interactivo: interactivo);
     if (!mounted || generacion != _generacionSesion) return;
+    if (!_player.isPremium) {
+      unawaited(_librespot.stop());
+      return;
+    }
     _player.start();
     await _waitForDevice(generacion);
   }
 
+  bool _esperandoSonido = false;
+  DateTime _ultimaVueltaDelSonido = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// En Linux librespot abre la salida cada vez que reproduce, así que
+  /// reiniciarlo no aporta nada si PipeWire o PulseAudio se han caído: se avisa,
+  /// se espera a que vuelvan y se sigue si estaba sonando.
+  Future<void> _esperarServidorDeSonido() async {
+    if (_esperandoSonido || !_sessionStarted || _player.enModoFallback) return;
+    _esperandoSonido = true;
+    // Si acaba de volver y falla otra vez, el servidor contesta pero no
+    // funciona: insistir solo repetiría el error cada pocos segundos.
+    final seguir = _player.state.isPlaying &&
+        DateTime.now().difference(_ultimaVueltaDelSonido) >
+            _pausaEntreReinicios;
+    _player.marcarPausadoSinSalida();
+    try {
+      for (var i = 0; i < 30; i++) {
+        _player.lastError =
+            'El servidor de sonido no responde. Inicia PipeWire o PulseAudio.';
+        _player.notificar();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted || _player.enModoFallback) return;
+        if (await servidorDeSonidoResponde() == false) continue;
+        if (!mounted) return;
+        _ultimaVueltaDelSonido = DateTime.now();
+        _player.lastError = null;
+        _player.notificar();
+        if (seguir) await _reproducirSiEstaParado();
+        return;
+      }
+    } finally {
+      _esperandoSonido = false;
+    }
+  }
+
   Future<void> _reiniciarAudio({bool porElUsuario = false, String motivo = '?'}) async {
-    if (!_sessionStarted || _reiniciandoAudio || !_player.isPremium) return;
+    if (!_sessionStarted || _reiniciandoAudio || !_player.puedeReproducir) {
+      return;
+    }
+    if (_player.enModoFallback) {
+      _reiniciandoAudio = true;
+      try {
+        final track = _player.state.track;
+        final pos = _player.posicionActualMs;
+        final sonaba = _player.state.isPlaying;
+        await _audioFallbackSidecar.stop();
+        if (track != null) {
+          await _fallbackBackend.seedAndResume(
+            track: track,
+            positionMs: pos,
+            contextUri: _player.state.contextUri,
+            autoPlay: sonaba,
+            shuffle: _player.state.shuffle,
+            repeat: _player.state.repeat,
+            volume: _player.state.volumePercent,
+          );
+        }
+      } finally {
+        _reiniciandoAudio = false;
+      }
+      return;
+    }
+    if (!_player.isPremium || !_auth.isLoggedIn || _auth.isWebSession) return;
     debugPrint('Reiniciando el audio (motivo: $motivo)');
     final desde = DateTime.now().difference(_ultimoReinicioDeAudio);
-    if (!porElUsuario && desde < const Duration(seconds: 20)) return;
+    if (!porElUsuario && desde < _pausaEntreReinicios) {
+      // Antes el segundo cambio de altavoz en menos de 20 s se ignoraba y el
+      // audio seguía saliendo por el dispositivo viejo (o por ninguno). Ahora
+      // se aplaza hasta que termina la pausa.
+      _reinicioAplazado ??= Timer(_pausaEntreReinicios - desde, () {
+        _reinicioAplazado = null;
+        unawaited(_reiniciarAudio(motivo: '$motivo (aplazado)'));
+      });
+      return;
+    }
+    _reinicioAplazado?.cancel();
+    _reinicioAplazado = null;
 
     _reiniciandoAudio = true;
     _ultimoReinicioDeAudio = DateTime.now();
     try {
       final antes = _player.instantanea();
-      final viejo = _player.olvidarDispositivo();
-      await _librespot.reiniciar();
+      _player.olvidarDispositivo();
+      await _librespot.reiniciar(interactivo: porElUsuario);
+      // El identificador del equipo no cambia al reiniciar: hasta que el proceso
+      // nuevo entra en la cuenta, Spotify puede listar todavía al anterior.
+      final conectada = await _librespot.esperarSesion(const Duration(seconds: 20));
+      if (!conectada) return;
 
       for (var i = 0; i < 20; i++) {
-        if (!mounted) return;
-        if (await _player.resolveDevice(transfer: false, distintoDe: viejo)) {
+        if (!mounted || !_player.isPremium) return;
+        if (await _player.resolveDevice(transfer: false)) {
           break;
         }
         await Future<void>.delayed(const Duration(seconds: 1));
       }
-      if (!mounted) return;
-      if (_player.ourDeviceId == null) {
-        await _player.resolveDevice(transfer: false);
-      }
-      if (!mounted) return;
+      if (!mounted || !_player.isPremium) return;
       await _player.retomar(antes);
     } finally {
       _reiniciandoAudio = false;
@@ -427,7 +705,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _aplicarTechoDeMemoria(activo);
     if (activo) {
       unawaited(_sidecar.stop());
-      ResourceMonitor.devolverMemoriaAlSistema([_librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     }
   }
 
@@ -465,11 +743,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   }
 
   static const _techoRendimiento = 75 << 20;
+  static const _techoNormal = 140 << 20; // para no pasar de 150 MB
 
   void _aplicarTechoDeMemoria(bool activo) {
-    _ram.techoBytes = activo ? _techoRendimiento : null;
+    _ram.techoBytes = activo ? _techoRendimiento : _techoNormal;
     if (activo) {
-      ResourceMonitor.devolverMemoriaAlSistema([_librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     }
   }
 
@@ -500,19 +779,42 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
   Future<void> _onLoggedIn() async {
     _smtc.start();
-    await _startSession();
+    await _startSession(interactivo: true);
     if (mounted) setState(() {});
   }
 
   Future<void> _reauth() async {
     try {
-      await _auth.login();
+      await (_auth.isWebSession || widget.config.clientId.isEmpty
+          ? _auth.loginWithWeb()
+          : _auth.login());
       unawaited(_favoritos.cargar(forzar: true));
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('No se pudo reautorizar: $e')));
+      }
+    }
+  }
+
+  Future<void> _conectarCatalogoWeb() async {
+    try {
+      await _auth.vincularSesionWebCatalogo();
+      _api.limpiarCacheHomeWeb();
+      if (widget.temas.preset == PresetDeInterfaz.reducido) {
+        unawaited(_home.cargarRecientes(forzar: true));
+      } else {
+        unawaited(_home.cargar(forzar: true));
+      }
+      unawaited(_likes.cargarBiblioteca(forzar: true));
+      unawaited(_favoritos.cargar(forzar: true));
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo conectar la sesión web: $e')),
+        );
       }
     }
   }
@@ -603,6 +905,10 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     await _recordarReproduccion(forzar: true);
     await _sidecar.stop();
     await _librespot.stop();
+    await _audioFallbackSidecar.stop();
+    await _streamResolver.guardarPendientes().timeout(
+      const Duration(seconds: 2), onTimeout: () {},
+    );
     await _mpris.stop();
     await _smtc.stop();
     try {
@@ -663,7 +969,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     final cache = PaintingBinding.instance.imageCache;
     cache.clear();
     cache.clearLiveImages();
-    ResourceMonitor.devolverMemoriaAlSistema([_librespot.pid, _sidecar.pid]);
+    ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
 
     _podaAlEsconder?.cancel();
     _podaAlEsconder = Timer(const Duration(milliseconds: 500), () {
@@ -671,7 +977,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       final c = PaintingBinding.instance.imageCache;
       c.clear();
       c.clearLiveImages();
-      ResourceMonitor.devolverMemoriaAlSistema([_librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     });
 
     _podaAlEsconderTardia?.cancel();
@@ -681,7 +987,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       c.clear();
       c.clearLiveImages();
       _liberarBibliotecaAlEsconder();
-      ResourceMonitor.devolverMemoriaAlSistema([_librespot.pid, _sidecar.pid]);
+      ResourceMonitor.devolverMemoriaAlSistema(_procesosPodables());
     });
   }
 
@@ -697,7 +1003,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       notifier: _traductor,
       child: TickerMode(
         enabled: _ventanaVisible,
-        child: _buildContenido(),
+        child: _novedades == null
+            ? _buildContenido()
+            : NovedadesScreen(
+                resumen: _novedades!,
+                continuar: () => setState(() => _novedades = null),
+              ),
       ),
     );
   }
@@ -713,7 +1024,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         onLoggedIn: _onLoggedIn,
       );
     }
-    return AtajosDeReproduccion(
+    return VersionesAudio(
+      player: _player,
+      matcher: _trackMatcher,
+      cambiar: _fallbackBackend.cambiarVersion,
+      child: AtajosDeReproduccion(
       onPlayPause: () => unawaited(_alternar()),
       onNext: () => unawaited(_siguiente()),
       onPrevious: () => unawaited(_anterior()),
@@ -736,17 +1051,22 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         librespot: _librespot,
         sidecar: _sidecar,
         onReauth: _reauth,
+        onConectarWebCatalogo: _conectarCatalogoWeb,
         onLogout: () async {
           ++_generacionSesion;
           await _sidecar.stop();
           await _librespot.stop();
+          await _fallbackBackend.detener();
+          _player.limpiarAvisoModoFallback();
           _player.olvidarDispositivo();
           await _auth.logout();
+          await SpotifyWebAuth.limpiarCache();
           _favoritos.limpiar();
           await _smtc.stop();
           _sessionStarted = false;
           if (mounted) setState(() {});
         },
+      ),
       ),
     );
   }

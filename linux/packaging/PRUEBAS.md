@@ -57,6 +57,9 @@ solo y no hace falta nada. Si esto falla, el port necesita otra solución.
       exactamente el fallo que buscamos: dilo y pega la salida de
       `journalctl --user -n 50` o lo que haya escrito la terminal.
 - [ ] Ajustes → botón de reiniciar el audio: ¿lo recupera?
+- [ ] Con música sonando, mata y vuelve a lanzar PipeWire (`pipewire`, `wireplumber` y
+      `pipewire-pulse`). Si vuelve antes de 10 s, ¿sigue sola? Si tarda más, ¿avisa y
+      continúa cuando vuelve?
 
 ## 5. Teclas multimedia y widget del escritorio
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_config.dart';
 import '../core/settings.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 class ConfiguracionDeTransiciones extends StatelessWidget {
@@ -26,53 +27,47 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: settings,
       builder: (context, _) {
-        final activo = settings.modoTransicion == ModoTransicion.crossfade;
+        final modo = settings.modoTransicion;
         final segundos = settings.crossfadeSegundos;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            SwitchListTile(
+            ListTile(
               contentPadding: EdgeInsets.zero,
-              title: const T('Crossfade entre canciones'),
+              title: const T('Transiciones entre canciones'),
               subtitle: const T(
-                'Se aplica al reproducir en el dispositivo NeoFy.',
+                'Se aplican al reproducir en el dispositivo NeoFy.',
               ),
-              value: activo,
-              onChanged: (valor) => _guardar(
-                context,
-                valor ? ModoTransicion.crossfade : ModoTransicion.desactivado,
-                segundos,
+              trailing: SelectorNeoFy<ModoTransicion>(
+                valor: modo,
+                etiquetaSemantica: 'Transiciones entre canciones',
+                opciones: const [
+                  OpcionSelector(
+                    valor: ModoTransicion.desactivado,
+                    etiqueta: 'Desactivado',
+                  ),
+                  OpcionSelector(
+                    valor: ModoTransicion.crossfade,
+                    etiqueta: 'Crossfade',
+                  ),
+                ],
+                onChanged: (valor) => _guardar(context, valor, segundos),
               ),
             ),
-            if (activo) ...[
+            if (modo != ModoTransicion.desactivado) ...[
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: T(
-                      'Duración de Crossfade',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ),
-                  Text('$segundos s', style: theme.textTheme.labelMedium),
-                ],
-              ),
-              Slider(
-                value: segundos.toDouble(),
+              DeslizadorNeoFy(
+                etiqueta: 'Duración de Crossfade',
+                textoValor: '$segundos s',
+                valor: segundos.toDouble(),
                 min: kCrossfadeMinSegundos.toDouble(),
                 max: kCrossfadeMaxSegundos.toDouble(),
-                divisions: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
-                label: '$segundos s',
-                onChanged: (valor) => _guardar(
-                  context,
-                  ModoTransicion.crossfade,
-                  valor.round(),
-                ),
+                divisiones: kCrossfadeMaxSegundos - kCrossfadeMinSegundos,
+                onChanged: (valor) => _guardar(context, modo, valor.round()),
               ),
             ],
           ],

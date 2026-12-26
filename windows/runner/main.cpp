@@ -3,10 +3,17 @@
 #include <windows.h>
 
 #include "flutter_window.h"
+#include "proceso_auxiliar.h"
 #include "utils.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Antes de tocar Flutter o COM: un auxiliar no abre ventana.
+  int codigo_auxiliar = EXIT_SUCCESS;
+  if (EjecutarProcesoAuxiliar(&codigo_auxiliar)) {
+    return codigo_auxiliar;
+  }
+
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }

@@ -177,7 +177,8 @@ void FlutterWindow::OnVolumenSesionCall(
     return;
   }
   result->Success(flutter::EncodableValue(
-      SetVolumenLibrespot(static_cast<int>(LeerEntero(*mapa, "percent")))));
+      SetVolumenProceso(static_cast<unsigned long>(LeerEntero(*mapa, "pid")),
+                        static_cast<int>(LeerEntero(*mapa, "percent")))));
 }
 
 void FlutterWindow::OnSystemMediaCall(

@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../core/idiomas_spotify.dart';
 import '../core/settings.dart';
+import 'controles_neofy.dart';
 import 'texto_traducido.dart';
+import 'paneles_neofy.dart';
 
 class BotonDeIdioma extends StatelessWidget {
   const BotonDeIdioma({super.key, required this.settings});
@@ -47,9 +49,18 @@ class BotonDeIdioma extends StatelessWidget {
 }
 
 Future<void> mostrarSelectorDeIdioma(BuildContext context, Settings settings) {
-  return showDialogTraducido<void>(
+  return mostrarPanelNeoFy<void>(
     context: context,
-    builder: (context) => _DialogoDeIdioma(settings: settings),
+    key: const ValueKey('panel-idioma-spotify'),
+    titulo: 'Idioma de Spotify',
+    ancho: 468,
+    contenido: (ctx) => _DialogoDeIdioma(settings: settings),
+    acciones: (ctx) => [
+      TextButton(
+        onPressed: () => Navigator.of(ctx).pop(),
+        child: T('Cerrar'),
+      ),
+    ],
   );
 }
 
@@ -101,9 +112,7 @@ class _DialogoDeIdiomaState extends State<_DialogoDeIdioma> {
     final preferido = widget.settings.idiomaPreferido;
     final lista = _filtrados;
 
-    return AlertDialog(
-      title: T('Idioma de Spotify'),
-      content: SizedBox(
+    return SizedBox(
         width: 420,
         height: 460,
         child: Column(
@@ -161,14 +170,7 @@ class _DialogoDeIdiomaState extends State<_DialogoDeIdioma> {
             ),
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: T('Cerrar'),
-        ),
-      ],
-    );
+      );
   }
 }
 
@@ -187,47 +189,12 @@ class _FilaDeIdioma extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return InkWell(
+    return FilaOpcionNeoFy(
+      titulo: nombre,
+      detalle: codigo,
+      traducirDetalle: codigo == 'Automático',
+      elegida: elegido,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-        child: Row(
-          children: [
-            Icon(
-              elegido ? Icons.check_circle : Icons.circle_outlined,
-              size: 18,
-              color: elegido
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(nombre, style: theme.textTheme.bodyMedium),
-                  if (codigo == 'Automático')
-                    T(
-                      codigo,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    )
-                  else
-                    Text(
-                      codigo,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

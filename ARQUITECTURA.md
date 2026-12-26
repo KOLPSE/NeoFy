@@ -33,7 +33,18 @@ es opcional — es lo que mantiene la interfaz sincronizada cuando el mando act�
     y respeto de `Retry-After` en 429.
   - `player_state.dart` — Sondeo adaptativo + interpolación local del progreso.
   - `librespot.dart` — Arranque, vigilancia y muerte del sidecar; resolución del `device_id`.
-  - `metadata_sidecar.dart` — Cliente y supervisor de `metadata-sidecar.exe`.
+  - `metadata_sidecar.dart` — Cliente y supervisor del auxiliar de metadatos.
+  - `local_fallback_backend.dart` — Reproducción sin Premium: empareja cada pista con YouTube
+    Music, resuelve su audio directo y lo reproduce con `audio-fallback-sidecar`.
+  - `audio_stream_resolver.dart` — Audio directo sin cuenta. Si YouTube exige una, pasa a
+    `audio_con_sesion.dart`: petición como TV con el reto resuelto por `qjs` sobre un análisis
+    guardado (`analisis_reproductor.dart`, ~1 s) y, si falla, yt-dlp con las cookies (~10 s).
+    Mismo método que NeoTube. Nunca pasa por el reproductor web, que trae anuncios.
+    Antes de todo eso prueba la vía inmediata (`VISIONOS` con el visitante de la cuenta, ~0,2 s).
+  - `precarga_pistas.dart` — Prepara canciones antes del clic y anota los tiempos de arranque
+    en `audio_free.log`, sin títulos ni datos de la cuenta.
+  - `sesion_youtube.dart` — Cuenta de YouTube: se inicia en una ventana web, se guarda en el
+    almacén cifrado del sistema y se borra el perfil de esa ventana.
   - `liked_store.dart` — Qué canciones están en favoritos **y la biblioteca entera**, en un
     único sitio para toda la app. Agrupa las consultas de las filas visibles en lotes de 50
     cada 120 ms. Tras la primera lectura completa se queda en `biblioteca.json`; un me gusta
@@ -92,7 +103,7 @@ es opcional — es lo que mantiene la interfaz sincronizada cuando el mando act�
   menú de acciones reales (`...`), arte animado o Canvas, compartir junto al corazón, vista
   previa de letras desplegable inline, ficha de artista (verificado, oyentes mensuales,
   seguir y biografía), créditos inclusivos (`or/A`), fechas de gira y siguiente en la cola.
-- **`tool/build_librespot.ps1`** — Compila los dos sidecars. Se ejecuta una vez.
+- **`tool/build_librespot.ps1`** — Compila los auxiliares de Windows como DLL. Se ejecuta una vez.
 - **`tool/metadata-sidecar/`** — Binario Rust con sesión de librespot + servidor HTTP en
   `127.0.0.1:8900`. Sirve `GET /playlist/{id}?offset=&limit=` **con la forma de JSON de la
   Web API**, `GET /artist/{id}`, `GET /album/{id}` y los endpoints de enriquecimiento para el
@@ -101,12 +112,25 @@ es opcional — es lo que mantiene la interfaz sincronizada cuando el mando act�
   Ojo al pin de `vergen 9.0.6` en su `Cargo.lock`: sin él, `vergen-gitcl` arrastra dos
   versiones de `vergen-lib` y el build script de `librespot-core` no compila.
 
-## Tres procesos, no uno
+## Varios procesos, un solo grupo
 
-`neofy.exe` (~105 MB) + `librespot.exe` (~27 MB, audio) + `metadata-sidecar.exe`
-(~12 MB, playlists ajenas) ≈ **145 MB**. Los dos sidecars se lanzan y se matan desde la app;
-ambos hacen `taskkill` de instancias huérfanas al arrancar, porque un cierre a lo bruto los
-deja vivos. El de metadatos necesita que librespot haya cacheado credenciales antes.
+La app (~105 MB), el reproductor (librespot, ~27 MB) y los metadatos (~12 MB) son procesos
+separados: si el audio falla, la ventana sigue viva. Lo que se ve es un único NeoFy:
+
+- **Windows.** El Administrador de tareas agrupa los procesos hijos que comparten `.exe` con
+  la app; los de otro `.exe` salen sueltos (así se ven Steam y su WebHelper). Por eso los
+  auxiliares son **DLL** (`neofy_reproductor`, `neofy_metadatos`, `neofy_respaldo`) que
+  ejecuta otra instancia de `neofy.exe`, elegida con la variable `NEOFY_PROCESO`
+  (`windows/runner/proceso_auxiliar.cpp`). Cada una vigila a su padre (`NEOFY_PADRE`) y se
+  cierra con él. Flutter va con carga diferida para que los auxiliares no paguen su memoria.
+  **No añadas otro `.exe` al paquete:** `build_installer.ps1` lo rechaza.
+- **Linux.** Siguen siendo binarios hijos de `neofy`. `core/ambito_linux.dart` mete la app en
+  `app-xyz.neogex.neofy-PID.scope` antes de lanzarlos, y los monitores que agrupan por ámbito
+  de systemd los muestran juntos.
+- **Android.** Un solo proceso: el motor es una biblioteca dentro de la app.
+
+El de metadatos necesita que librespot haya cacheado credenciales antes.
+
 
 ## Nombre, marca e instalador
 
@@ -124,8 +148,8 @@ sus Términos para Desarrolladores prohíben además cualquier cosa que sugiera 
 Como el proyecto va a publicarse en GitHub, esto pasa de ser un detalle a ser un riesgo real
 de retirada. Que el nombre no contenga "Spotify" es, por lo mismo, correcto.
 
-`tool\build_installer.ps1` compila los sidecars (si falta alguno), compila la app, copia los
-tres binarios juntos y llama a Inno Setup: sale un único `dist\NeoFy-x.y.z-windows-x64.exe`
+`tool\build_installer.ps1` compila los auxiliares, compila la app, copia sus DLL junto
+al ejecutable y llama a Inno Setup: sale un único `dist\NeoFy-x.y.z-windows-x64.exe`
 de ~14 MB. Es **por usuario** (`PrivilegesRequired=lowest`), así que no pide administrador ni
 firma: la app solo escribe en `%APPDATA%`. El instalador mata los tres procesos antes de
 copiar —si no, el ejecutable en uso bloquea la instalación— y el desinstalador borra las
@@ -462,9 +486,9 @@ El refresh token vive en `%APPDATA%\neofy\tokens.json`; las credenciales de libr
   sesión**. `probe_top.dart` lo devuelve a `tokens.json`; hay que hacer lo mismo en cualquier
   sonda nueva, y ejecutarlas con la app cerrada.
 - **librespot sobrevive si la app muere de golpe.** El cierre ordenado lo mata, pero un
-  cuelgue o un kill deja el proceso sonando y ocupando el nombre del dispositivo. Por eso
-  `start()` hace `taskkill /F /IM librespot.exe` antes de lanzar el suyo. Es seguro porque
-  la app es de instancia única.
+  cuelgue o un kill deja el proceso sonando y ocupando el nombre del dispositivo. En Windows
+  cada auxiliar vigila a la app y se cierra con ella; en Linux `start()` busca el pid anotado
+  y mata al huérfano antes de lanzar el suyo.
 
 ## Reproducción Spotify Connect
 
@@ -474,10 +498,8 @@ según los permisos de la Web API. La reproducción y sus controles requieren Pr
 
 ## RAM: cómo se mide
 
-**El Administrador de tareas engaña.** Agrupa por ventanas de nivel superior, y los dos
-sidecars son procesos de consola sin ventana: aparecen sueltos entre los de segundo plano,
-no bajo `neofy.exe`. Mirar solo esa fila se deja fuera cerca de un 25 % del gasto,
-y no hay forma de cambiar cómo agrupa Windows (los Job Objects no alteran esa vista).
+El Administrador de tareas suma los procesos en el grupo de NeoFy (ver «Varios procesos, un
+solo grupo»), pero la app necesita su propia cuenta para vigilar el tope de memoria.
 
 Por eso `core/ram_monitor.dart` suma los tres cada 5 s y `ui/ram_badge.dart` lo enseña al pie
 del panel lateral, con el desglose en el tooltip y en rojo si pasa del objetivo. El propio
@@ -823,6 +845,17 @@ en tres de los cuatro casos **la solución de Linux es mejor que la de Windows**
   librespot con el backend de **PulseAudio** y PipeWire mueve el flujo solo al cambiar de
   dispositivo. Se conservan las otras dos vías por si acaso: el log (`esFalloDeAudio()`
   reconoce también `pulseaudio` y `alsa`) y el botón de Ajustes.
+- **El servidor de sonido se puede morir, y en distros sin systemd (Void) nadie lo levanta.**
+  Una conexión de libpulse que falla no vuelve a funcionar nunca: hay que soltarla y abrir
+  otra. El parche de librespot espera 10 s a que vuelva y, si no, pausa sin cerrarse (antes
+  `stop()` fallaba al vaciar y el reproductor hacía `exit(1)`). Entonces la app avisa, vigila el
+  socket (`core/servidor_sonido.dart`) durante un minuto y sigue sola. El motor alternativo
+  suelta la salida y `LocalFallbackBackend` reintenta la misma pista: `audio_device_error` es
+  un fallo del equipo, no de la canción, y no debe saltar a la siguiente.
+- **`error audio key 0 1` no es un fallo de audio.** Spotify niega las claves a algunas cuentas
+  (librespot #1649) y no hay reintento que valga; `0 2` es pasajero y se repite hasta tres
+  veces. Un rechazo suelto no cambia nada, pero tres pistas seguidas sin que cargue ninguna
+  pasan al motor alternativo.
 - **Matar sidecars huérfanos va por fichero de PID** (`core/procesos.dart`), no por nombre.
   ⚠️ La traducción obvia de `taskkill /F /IM` sería `pkill librespot`, y **sería un error
   grave**: mataría el `spotifyd` del usuario o cualquier otro librespot del sistema. Se anota

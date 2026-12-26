@@ -3,7 +3,7 @@
 
 pkgname=neofy-bin
 _pkgname=neofy
-pkgver=1.7.3
+pkgver=1.7.3.103
 pkgrel=1
 pkgdesc="Cliente de Spotify ligero y nativo (Flutter + librespot)"
 arch=('x86_64')
@@ -15,6 +15,7 @@ depends=(
   'libayatana-appindicator'
   'libpulse'
   'openssl'
+  'webkit2gtk-4.1'
 )
 optdepends=(
   'gnome-shell-extension-appindicator: icono de bandeja en GNOME'
@@ -24,7 +25,7 @@ conflicts=("$_pkgname")
 options=('!strip')
 
 _tarball="NeoFy-$pkgver-linux-x86_64"
-source=("$_tarball.tar.gz::https://git.neogex.xyz/api/v4/projects/apps%2Fneofy/packages/generic/neofy/$pkgver/$_tarball.tar.gz")
+source=("$_tarball.tar.gz::https://git.neogex.xyz/api/v4/projects/apps%2Fneofy/packages/generic/neofy-preview/$pkgver/$_tarball.tar.gz")
 sha256sums=('SKIP')
 
 package() {
@@ -35,6 +36,9 @@ package() {
   install -Dm755 neofy "$pkgdir/opt/$_pkgname/neofy"
   install -Dm755 librespot "$pkgdir/opt/$_pkgname/librespot"
   install -Dm755 metadata-sidecar "$pkgdir/opt/$_pkgname/metadata-sidecar"
+  if [ -f audio-fallback-sidecar ]; then
+    install -Dm755 audio-fallback-sidecar "$pkgdir/opt/$_pkgname/audio-fallback-sidecar"
+  fi
 
   install -dm755 "$pkgdir/usr/bin"
   ln -s "/opt/$_pkgname/neofy" "$pkgdir/usr/bin/$_pkgname"

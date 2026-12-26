@@ -1,12 +1,263 @@
-Backport de Crossfade de librespot (revolutionxk, PR #1756, f4ab4aa).
-https://github.com/librespot-org/librespot/pull/1756
-Adaptado a librespot v0.8.0. El módulo AutoMix de NeoFy se copia por separado.
-
 diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
-index 3f9a06f..908dc43 100644
+index 3f9a06f..b9c44fd 100644
 --- a/connect/src/spirc.rs
 +++ b/connect/src/spirc.rs
-@@ -1561,8 +1561,14 @@ impl SpircTask {
+@@ -18,7 +18,9 @@ use crate::{
+     },
+     protocol::{
+         connect::{Cluster, ClusterUpdate, LogoutCommand, SetVolumeCommand},
++        player::{PlayerState, ProvidedTrack},
+         context::Context,
++        context_track::ContextTrack,
+         explicit_content_pubsub::UserAttributesUpdate,
+         playlist4_external::PlaylistModificationInfo,
+         social_connect_v2::SessionUpdate,
+@@ -41,7 +43,10 @@ use std::{
+     time::{Duration, SystemTime, UNIX_EPOCH},
+ };
+ use thiserror::Error;
+-use tokio::{sync::mpsc, time::sleep};
++use tokio::{
++    sync::mpsc,
++    time::{sleep, timeout},
++};
+ 
+ #[derive(Debug, Error)]
+ enum SpircError {
+@@ -100,6 +105,14 @@ struct SpircTask {
+     /// is set when transferring, and used after resolving the contexts to finish the transfer
+     pub transfer_state: Option<TransferState>,
+ 
++    /// tracks another device plays from a list without a resolvable context, so that a
++    /// transfer can continue the list instead of ending after the current track
++    foreign_tracks: Vec<ContextTrack>,
++
++    /// NeoFy: current track that could not be loaded before its context was resolved, it is
++    /// skipped as soon as the context tells which track is next
++    skip_when_resolved: Option<String>,
++
+     /// when set to true, it will update the volume after [VOLUME_UPDATE_DELAY],
+     /// when no other future resolves, otherwise resets the delay
+     update_volume: bool,
+@@ -136,9 +149,56 @@ enum SpircCommand {
+ 
+ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+ 
++/// made up context of a list that was loaded by its tracks
++const WEB_API_URI: &str = "spotify:web-api";
++
++/// lists that were loaded by their tracks have a context that spotify can't resolve
++fn is_resolvable(context_uri: &str) -> bool {
++    !matches!(context_uri, "" | "-" | WEB_API_URI | "spotify:unknown")
++}
++
++/// the list around the current track, as another device reports it
++fn tracks_of(player: &PlayerState) -> Vec<ContextTrack> {
++    if is_resolvable(&player.context_uri) {
++        return Vec::new();
++    }
++    let playable = |t: &&ProvidedTrack| {
++        t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:")
++    };
++    player
++        .prev_tracks
++        .iter()
++        .chain(player.track.as_ref())
++        .chain(player.next_tracks.iter())
++        .filter(playable)
++        .map(|t| ContextTrack {
++            uri: Some(t.uri.clone()),
++            uid: Some(t.uid.clone()),
++            ..Default::default()
++        })
++        .collect()
++}
++
++/// prefers the longest list that contains the current track
++fn tracks_for_transfer(
++    sent: Vec<ContextTrack>,
++    seen: Vec<ContextTrack>,
++    current_uri: &str,
++) -> Vec<ContextTrack> {
++    let usable = |l: &Vec<ContextTrack>| l.iter().any(|t| t.uri.as_deref() == Some(current_uri));
++    [sent, seen]
++        .into_iter()
++        .filter(usable)
++        // on a tie, the one that came with the transfer
++        .reduce(|a, b| if b.len() > a.len() { b } else { a })
++        .unwrap_or_default()
++}
++
+ // delay to update volume after a certain amount of time, instead on each update request
+ const VOLUME_UPDATE_DELAY: Duration = Duration::from_millis(500);
+ // to reduce updates to remote, we group some request by waiting for a set amount of time
++const DEALER_START_TIMEOUT: Duration = Duration::from_secs(30);
++const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+ const UPDATE_STATE_DELAY: Duration = Duration::from_millis(200);
+ 
+ /// The spotify connect handle
+@@ -251,6 +311,8 @@ impl Spirc {
+             session,
+ 
+             transfer_state: None,
++            foreign_tracks: Vec::new(),
++            skip_when_resolved: None,
+             update_volume: false,
+             update_state: false,
+ 
+@@ -433,9 +495,16 @@ impl SpircTask {
+             };
+         }
+ 
+-        if let Err(why) = self.session.dealer().start().await {
+-            error!("starting dealer failed: {why}");
+-            return;
++        match timeout(DEALER_START_TIMEOUT, self.session.dealer().start()).await {
++            Ok(Ok(())) => (),
++            Ok(Err(why)) => {
++                error!("starting dealer failed: {why}");
++                return;
++            }
++            Err(_) => {
++                error!("starting dealer timed out");
++                return;
++            }
+         }
+ 
+         while !self.session.is_invalid() && !self.shutdown {
+@@ -560,6 +629,9 @@ impl SpircTask {
+                         }
+                     }
+                 },
++                // NeoFy: the session can become invalid without waking any of the
++                // branches above. Look again so that the loop always ends.
++                _ = sleep(SESSION_CHECK_INTERVAL) => (),
+                 else => break
+             }
+         }
+@@ -585,6 +657,10 @@ impl SpircTask {
+                 self.context_resolver.mark_next_unavailable();
+                 self.context_resolver.remove_used_and_invalid();
+                 error!("{why}");
++                if !self.context_resolver.has_next() && self.skip_when_resolved.take().is_some() {
++                    self.handle_stop();
++                    return true;
++                }
+                 return false;
+             }
+             Ok(ctx) => ctx,
+@@ -617,6 +693,18 @@ impl SpircTask {
+         };
+ 
+         self.context_resolver.remove_used_and_invalid();
++
++        if update_state {
++            if let Some(uri) = self.skip_when_resolved.take() {
++                if self.connect_state.current_track(|t| t.uri == uri) {
++                    if let Err(why) = self.handle_next(None) {
++                        error!("couldn't skip the unavailable track: {why}");
++                        self.handle_stop();
++                    }
++                }
++            }
++        }
++
+         update_state
+     }
+ 
+@@ -805,8 +893,17 @@ impl SpircTask {
+                 return Ok(());
+             }
+             PlayerEvent::Unavailable { track_id, .. } => {
+-                self.handle_unavailable(&track_id)?;
+-                if self.connect_state.current_track(|t| &t.uri) == &track_id.to_uri()? {
++                let uri = track_id.to_uri()?;
++                let is_current = self.connect_state.current_track(|t| t.uri == uri);
++                if let Err(why) = self.handle_unavailable(&track_id) {
++                    if !is_current || !self.context_resolver.has_next() {
++                        return Err(why);
++                    }
++                    debug!("skipping <{uri}> once its context is resolved");
++                    self.skip_when_resolved = Some(uri);
++                    return Ok(());
++                }
++                if is_current {
+                     self.handle_next(None)?
+                 }
+             }
+@@ -840,6 +937,7 @@ impl SpircTask {
+         );
+ 
+         self.connect_established = true;
++        self.remember_foreign_tracks(&cluster);
+ 
+         let same_session = cluster.player_state.session_id == self.session.session_id()
+             || cluster.player_state.session_id.is_empty();
+@@ -915,6 +1013,15 @@ impl SpircTask {
+         }
+     }
+ 
++    fn remember_foreign_tracks(&mut self, cluster: &Cluster) {
++        // the update that makes us active may arrive before the transfer that needs the list
++        if cluster.active_device_id != self.session.device_id() {
++            if let Some(player) = cluster.player_state.as_ref() {
++                self.foreign_tracks = tracks_of(player);
++            }
++        }
++    }
++
+     async fn handle_cluster_update(
+         &mut self,
+         mut cluster_update: ClusterUpdate,
+@@ -928,6 +1035,7 @@ impl SpircTask {
+         );
+ 
+         if let Some(cluster) = cluster_update.cluster.take() {
++            self.remember_foreign_tracks(&cluster);
+             let became_inactive = self.connect_state.is_active()
+                 && cluster.active_device_id != self.session.device_id();
+             if became_inactive {
+@@ -1094,7 +1202,8 @@ impl SpircTask {
+         let mut ctx_uri = match transfer.current_session.context.uri {
+             None => Err(SpircError::NoUri("transfer context"))?,
+             // can apparently happen when a state is transferred and was started with "uris" via the api
+-            Some(ref uri) if uri == "-" || uri.is_empty() => None,
++            // the same goes for a list loaded by librespot, which has a made up uri
++            Some(ref uri) if !is_resolvable(uri) => None,
+             Some(ref uri) => Some(uri.clone()),
+         };
+ 
+@@ -1131,7 +1240,7 @@ impl SpircTask {
+                 ));
+             }
+             None => {
+-                let all_tracks = transfer
++                let sent = transfer
+                     .current_session
+                     .context
+                     .pages
+@@ -1139,9 +1248,12 @@ impl SpircTask {
+                     .cloned()
+                     .flat_map(|p| p.tracks)
+                     .collect::<Vec<_>>();
++                let all_tracks =
++                    tracks_for_transfer(sent, std::mem::take(&mut self.foreign_tracks), &fallback);
+ 
+                 if !all_tracks.is_empty() {
+                     self.load_context_from_tracks(all_tracks)?;
++                    ctx_uri = Some(WEB_API_URI.to_string());
+                 } else {
+                     warn!(
+                         "tried to transfer with an invalid state, using fallback as ctx_uri ({fallback})"
+@@ -1420,7 +1532,6 @@ impl SpircTask {
+     }
+ 
+     fn load_context_from_tracks(&mut self, tracks: impl Into<ContextPage>) -> Result<(), Error> {
+-        const WEB_API_URI: &str = "spotify:web-api";
+         let ctx = Context {
+             // by providing values for uri/url the player in the official client's isn't frozen
+             uri: Some(WEB_API_URI.into()),
+@@ -1561,8 +1672,14 @@ impl SpircTask {
              _ => (),
          }
  
@@ -21,7 +272,15 @@ index 3f9a06f..908dc43 100644
          }
      }
  
-@@ -1788,6 +1794,19 @@ impl SpircTask {
+@@ -1771,6 +1888,7 @@ impl SpircTask {
+             return Ok(());
+         }
+ 
++        self.skip_when_resolved = None;
+         let current_uri = self.connect_state.current_track(|t| &t.uri);
+         let id = SpotifyUri::from_uri(current_uri)?;
+         self.player.load(id, start_playing, position_ms);
+@@ -1788,6 +1906,19 @@ impl SpircTask {
      }
  
      async fn notify(&mut self) -> Result<(), Error> {
@@ -41,6 +300,375 @@ index 3f9a06f..908dc43 100644
          self.connect_state.set_status(&self.play_status);
  
          if self.connect_state.is_playing() {
+@@ -1828,3 +1959,58 @@ impl Drop for SpircTask {
+         debug!("drop Spirc[{}]", self.spirc_id);
+     }
+ }
++
++#[cfg(test)]
++mod transfer_tests {
++    use super::*;
++
++    fn player(context: &str) -> PlayerState {
++        let track = |n: &str| ProvidedTrack {
++            uri: format!("spotify:track:{n}"),
++            ..Default::default()
++        };
++        PlayerState {
++            context_uri: context.to_string(),
++            prev_tracks: vec![track("a")],
++            track: MessageField::some(track("b")),
++            next_tracks: vec![
++                track("c"),
++                ProvidedTrack {
++                    uri: "spotify:delimiter".to_string(),
++                    ..Default::default()
++                },
++                track("d"),
++            ],
++            ..Default::default()
++        }
++    }
++
++    fn uris(tracks: &[ContextTrack]) -> Vec<&str> {
++        tracks
++            .iter()
++            .map(|t| t.uri.as_deref().unwrap_or_default().rsplit(':').next().unwrap())
++            .collect()
++    }
++
++    #[test]
++    fn a_list_without_context_keeps_its_tracks() {
++        let seen = tracks_of(&player(WEB_API_URI));
++        assert_eq!(uris(&seen), ["a", "b", "c", "d"]);
++        let list = tracks_for_transfer(Vec::new(), seen.clone(), "spotify:track:b");
++        assert_eq!(uris(&list), ["a", "b", "c", "d"]);
++        // only the current track was sent
++        let list = tracks_for_transfer(vec![seen[1].clone()], seen, "spotify:track:b");
++        assert_eq!(list.len(), 4);
++    }
++
++    #[test]
++    fn a_stale_list_is_not_used() {
++        let seen = tracks_of(&player(WEB_API_URI));
++        assert!(tracks_for_transfer(Vec::new(), seen, "spotify:track:z").is_empty());
++    }
++
++    #[test]
++    fn a_real_context_is_left_to_spotify() {
++        assert!(tracks_of(&player("spotify:playlist:x")).is_empty());
++    }
++}
+diff --git a/core/src/audio_key.rs b/core/src/audio_key.rs
+index 42cad43..dcb1e1b 100644
+--- a/core/src/audio_key.rs
++++ b/core/src/audio_key.rs
+@@ -12,8 +12,8 @@ pub struct AudioKey(pub [u8; 16]);
+ 
+ #[derive(Debug, Error)]
+ pub enum AudioKeyError {
+-    #[error("audio key error")]
+-    AesKey,
++    #[error("audio key error {0:#06x}")]
++    AesKey(u16),
+     #[error("other end of channel disconnected")]
+     Channel,
+     #[error("unexpected packet type {0}")]
+@@ -27,7 +27,7 @@ pub enum AudioKeyError {
+ impl From<AudioKeyError> for Error {
+     fn from(err: AudioKeyError) -> Self {
+         match err {
+-            AudioKeyError::AesKey => Error::unavailable(err),
++            AudioKeyError::AesKey(_) => Error::unavailable(err),
+             AudioKeyError::Channel => Error::aborted(err),
+             AudioKeyError::Sequence(_) => Error::aborted(err),
+             AudioKeyError::Packet(_) => Error::unimplemented(err),
+@@ -36,10 +36,16 @@ impl From<AudioKeyError> for Error {
+     }
+ }
+ 
++// NeoFy: Spotify denies some requests with this code and grants the same request moments
++// later. Any other code is permanent, see librespot issue 1649.
++const AUDIO_KEY_ERROR_TRANSIENT: u16 = 0x0002;
++const AUDIO_KEY_ATTEMPTS: u32 = 3;
++const AUDIO_KEY_RETRY_DELAY: Duration = Duration::from_secs(1);
++
+ component! {
+     AudioKeyManager : AudioKeyManagerInner {
+         sequence: SeqGenerator<u32> = SeqGenerator::new(0),
+-        pending: HashMap<u32, oneshot::Sender<Result<AudioKey, Error>>> = HashMap::new(),
++        pending: HashMap<u32, oneshot::Sender<Result<AudioKey, AudioKeyError>>> = HashMap::new(),
+     }
+ }
+ 
+@@ -66,7 +72,7 @@ impl AudioKeyManager {
+                     data.as_ref()[1]
+                 );
+                 sender
+-                    .send(Err(AudioKeyError::AesKey.into()))
++                    .send(Err(AudioKeyError::AesKey(BigEndian::read_u16(data.as_ref()))))
+                     .map_err(|_| AudioKeyError::Channel)?
+             }
+             _ => {
+@@ -79,6 +85,25 @@ impl AudioKeyManager {
+     }
+ 
+     pub async fn request(&self, track: SpotifyId, file: FileId) -> Result<AudioKey, Error> {
++        let mut attempt = 1;
++        loop {
++            match self.request_once(track, file).await? {
++                Err(AudioKeyError::AesKey(AUDIO_KEY_ERROR_TRANSIENT))
++                    if attempt < AUDIO_KEY_ATTEMPTS =>
++                {
++                    attempt += 1;
++                    tokio::time::sleep(AUDIO_KEY_RETRY_DELAY).await;
++                }
++                key => return key.map_err(Error::from),
++            }
++        }
++    }
++
++    async fn request_once(
++        &self,
++        track: SpotifyId,
++        file: FileId,
++    ) -> Result<Result<AudioKey, AudioKeyError>, Error> {
+         let (tx, rx) = oneshot::channel();
+ 
+         let seq = self.lock(move |inner| {
+@@ -94,7 +119,7 @@ impl AudioKeyManager {
+                 error!("Audio key response timeout");
+                 Err(AudioKeyError::Timeout.into())
+             }
+-            Ok(k) => k?,
++            Ok(k) => Ok(k?),
+         }
+     }
+ 
+diff --git a/core/src/http_client.rs b/core/src/http_client.rs
+index bbd6383..e74c7aa 100644
+--- a/core/src/http_client.rs
++++ b/core/src/http_client.rs
+@@ -38,6 +38,10 @@ use crate::{
+ // and may change at any time.
+ pub const RATE_LIMIT_INTERVAL: Duration = Duration::from_secs(30);
+ pub const RATE_LIMIT_MAX_WAIT: Duration = Duration::from_secs(10);
++
++/// NeoFy: a request on a connection that died silently (network change, sleep)
++/// would otherwise wait forever and leave the device without a session.
++const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+ pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
+ 
+ #[derive(Debug, Error)]
+@@ -195,7 +199,10 @@ impl HttpClient {
+             *req.headers_mut() = parts.headers.clone();
+ 
+             let request = self.request_fut(req)?;
+-            let response = request.await;
++            let response = match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
++                Ok(response) => response,
++                Err(_) => return Err(Error::deadline_exceeded("request timed out")),
++            };
+ 
+             if let Ok(response) = &response {
+                 let code = response.status();
+@@ -223,7 +230,10 @@ impl HttpClient {
+ 
+     pub async fn request_body(&self, req: Request<Bytes>) -> Result<Bytes, Error> {
+         let response = self.request(req).await?;
+-        Ok(response.into_body().collect().await?.to_bytes())
++        match tokio::time::timeout(REQUEST_TIMEOUT, response.into_body().collect()).await {
++            Ok(body) => Ok(body?.to_bytes()),
++            Err(_) => Err(Error::deadline_exceeded("response timed out")),
++        }
+     }
+ 
+     pub fn request_stream(&self, req: Request<Bytes>) -> Result<IntoStream<ResponseFuture>, Error> {
+diff --git a/playback/src/audio_backend/pulseaudio.rs b/playback/src/audio_backend/pulseaudio.rs
+index 0cc0850..bf86944 100644
+--- a/playback/src/audio_backend/pulseaudio.rs
++++ b/playback/src/audio_backend/pulseaudio.rs
+@@ -5,9 +5,21 @@ use crate::decoder::AudioPacket;
+ use crate::{NUM_CHANNELS, SAMPLE_RATE};
+ use libpulse_binding::{self as pulse, error::PAErr, stream::Direction};
+ use libpulse_simple_binding::Simple;
+-use std::env;
++use std::{
++    env, thread,
++    time::{Duration, Instant},
++};
+ use thiserror::Error;
+ 
++// NeoFy: how long to wait for a sound server that went away while playing.
++const RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
++const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
++// NeoFy: explicit PulseAudio/PipeWire buffer targets so pipewire-pulse does not
++// default to a tiny latency buffer that underruns under normal desktop load.
++const BUFFER_TLENGTH_MS: u64 = 250;
++const BUFFER_PREBUF_MS: u64 = 80;
++const BUFFER_MINREQ_MS: u64 = 40;
++
+ #[derive(Debug, Error)]
+ enum PulseError {
+     #[error(
+@@ -81,55 +93,20 @@ impl Open for PulseAudioSink {
+ impl Sink for PulseAudioSink {
+     fn start(&mut self) -> SinkResult<()> {
+         if self.sink.is_none() {
+-            // PulseAudio calls S24 and S24_3 different from the rest of the world
+-            let pulse_format = match self.format {
+-                AudioFormat::F32 => pulse::sample::Format::FLOAT32NE,
+-                AudioFormat::S32 => pulse::sample::Format::S32NE,
+-                AudioFormat::S24 => pulse::sample::Format::S24_32NE,
+-                AudioFormat::S24_3 => pulse::sample::Format::S24NE,
+-                AudioFormat::S16 => pulse::sample::Format::S16NE,
+-                _ => unreachable!(),
+-            };
+-
+-            let sample_spec = pulse::sample::Spec {
+-                format: pulse_format,
+-                channels: NUM_CHANNELS,
+-                rate: SAMPLE_RATE,
+-            };
+-
+-            if !sample_spec.is_valid() {
+-                let pulse_error = PulseError::InvalidSampleSpec {
+-                    pulse_format,
+-                    format: self.format,
+-                    channels: NUM_CHANNELS,
+-                    rate: SAMPLE_RATE,
+-                };
+-
+-                return Err(SinkError::from(pulse_error));
+-            }
+-
+-            let sink = Simple::new(
+-                None,                   // Use the default server.
+-                &self.app_name,         // Our application's name.
+-                Direction::Playback,    // Direction.
+-                self.device.as_deref(), // Our device (sink) name.
+-                &self.stream_desc,      // Description of our stream.
+-                &sample_spec,           // Our sample format.
+-                None,                   // Use default channel map.
+-                None,                   // Use default buffering attributes.
+-            )
+-            .map_err(PulseError::ConnectionRefused)?;
+-
+-            self.sink = Some(sink);
++            self.sink = Some(self.connect()?);
+         }
+ 
+         Ok(())
+     }
+ 
+     fn stop(&mut self) -> SinkResult<()> {
+-        let sink = self.sink.take().ok_or(PulseError::NotConnected)?;
+-
+-        sink.drain().map_err(PulseError::DrainFailure)?;
++        // NeoFy: the player exits when a sink can't be stopped. Without a sound server
++        // there is nothing left to drain, and the next start opens a new connection.
++        if let Some(sink) = self.sink.take() {
++            if let Err(e) = sink.drain() {
++                warn!("{}", PulseError::DrainFailure(e));
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -139,9 +116,17 @@ impl Sink for PulseAudioSink {
+ impl SinkAsBytes for PulseAudioSink {
+     #[inline]
+     fn write_bytes(&mut self, data: &[u8]) -> SinkResult<()> {
+-        let sink = self.sink.as_mut().ok_or(PulseError::NotConnected)?;
+-
+-        sink.write(data).map_err(PulseError::OnWrite)?;
++        let sink = self.sink.as_ref().ok_or(PulseError::NotConnected)?;
++
++        if let Err(e) = sink.write(data) {
++            // NeoFy: a connection that failed once never works again.
++            self.sink = None;
++            warn!("<PulseAudioSink> {e}, waiting for the sound server");
++            let sink = self.reconnect().ok_or(PulseError::OnWrite(e))?;
++            info!("<PulseAudioSink> Reconnected to the sound server");
++            sink.write(data).map_err(PulseError::OnWrite)?;
++            self.sink = Some(sink);
++        }
+ 
+         Ok(())
+     }
+@@ -149,4 +134,72 @@ impl SinkAsBytes for PulseAudioSink {
+ 
+ impl PulseAudioSink {
+     pub const NAME: &'static str = "pulseaudio";
++
++    fn connect(&self) -> SinkResult<Simple> {
++        // PulseAudio calls S24 and S24_3 different from the rest of the world
++        let pulse_format = match self.format {
++            AudioFormat::F32 => pulse::sample::Format::FLOAT32NE,
++            AudioFormat::S32 => pulse::sample::Format::S32NE,
++            AudioFormat::S24 => pulse::sample::Format::S24_32NE,
++            AudioFormat::S24_3 => pulse::sample::Format::S24NE,
++            AudioFormat::S16 => pulse::sample::Format::S16NE,
++            _ => unreachable!(),
++        };
++
++        let sample_spec = pulse::sample::Spec {
++            format: pulse_format,
++            channels: NUM_CHANNELS,
++            rate: SAMPLE_RATE,
++        };
++
++        if !sample_spec.is_valid() {
++            let pulse_error = PulseError::InvalidSampleSpec {
++                pulse_format,
++                format: self.format,
++                channels: NUM_CHANNELS,
++                rate: SAMPLE_RATE,
++            };
++
++            return Err(SinkError::from(pulse_error));
++        }
++
++        let frame_bytes = sample_spec.frame_size().max(1) as u64;
++        let bytes_for_ms = |ms: u64| {
++            ((u64::from(SAMPLE_RATE) * ms / 1000).max(1) * frame_bytes).min(u32::MAX as u64) as u32
++        };
++        let buffer_attr = pulse::def::BufferAttr {
++            maxlength: u32::MAX,
++            tlength: bytes_for_ms(BUFFER_TLENGTH_MS),
++            prebuf: bytes_for_ms(BUFFER_PREBUF_MS),
++            minreq: bytes_for_ms(BUFFER_MINREQ_MS),
++            fragsize: u32::MAX,
++        };
++
++        let sink = Simple::new(
++            None,                   // Use the default server.
++            &self.app_name,         // Our application's name.
++            Direction::Playback,    // Direction.
++            self.device.as_deref(), // Our device (sink) name.
++            &self.stream_desc,      // Description of our stream.
++            &sample_spec,           // Our sample format.
++            None,                   // Use default channel map.
++            Some(&buffer_attr),     // NeoFy: stable PipeWire/PulseAudio cushion.
++        )
++        .map_err(PulseError::ConnectionRefused)?;
++
++        Ok(sink)
++    }
++
++    fn reconnect(&self) -> Option<Simple> {
++        let start = Instant::now();
++        loop {
++            if let Ok(sink) = self.connect() {
++                return Some(sink);
++            }
++            if start.elapsed() >= RECONNECT_TIMEOUT {
++                return None;
++            }
++            thread::sleep(RECONNECT_INTERVAL);
++        }
++    }
+ }
 diff --git a/playback/src/config.rs b/playback/src/config.rs
 index 95d4871..46e34f7 100644
 --- a/playback/src/config.rs
@@ -62,19 +690,19 @@ index 95d4871..46e34f7 100644
              normalisation_threshold_dbfs: -2.0,
              normalisation_attack_cf: duration_to_coefficient(Duration::from_millis(5)),
 diff --git a/playback/src/lib.rs b/playback/src/lib.rs
-index a637f00..0972751 100644
+index a637f00..5196e37 100644
 --- a/playback/src/lib.rs
 +++ b/playback/src/lib.rs
 @@ -12,6 +12,7 @@ pub mod decoder;
  pub mod dither;
  mod local_file;
  pub mod mixer;
-+mod automix;
++mod transitions;
  pub mod player;
  mod symphonia_util;
  
 diff --git a/playback/src/player.rs b/playback/src/player.rs
-index 9c09be5..4eddc39 100644
+index 9c09be5..eb2d8ab 100644
 --- a/playback/src/player.rs
 +++ b/playback/src/player.rs
 @@ -1,5 +1,6 @@
@@ -89,7 +717,7 @@ index 9c09be5..4eddc39 100644
  use crate::{
      audio::{AudioDecrypt, AudioFetchParams, AudioFile, StreamLoaderController},
      audio_backend::Sink,
-+    automix::{self, Envelope, Intro, Mode, Settings as TransitionSettings},
++    transitions::{Mode, Settings as TransitionSettings},
      config::{Bitrate, NormalisationMethod, NormalisationType, PlayerConfig},
      convert::Converter,
      core::{Error, Session, SpotifyId, SpotifyUri, util::SeqGenerator},
@@ -220,21 +848,19 @@ index 9c09be5..4eddc39 100644
  pub const DB_VOLTAGE_RATIO: f64 = 20.0;
  pub const PCM_AT_0DBFS: f64 = 1.0;
  
-@@ -95,6 +213,13 @@ struct PlayerInternal {
+@@ -95,6 +213,11 @@ struct PlayerInternal {
      last_progress_update: Instant,
  
      local_file_lookup: Arc<LocalFileLookup>,
 +
 +    transitions: TransitionSettings,
-+    envelope: Envelope,
-+    auto_cue: Option<u32>,
 +    outgoing: Option<Outgoing>,
 +    fade_in: Option<Ramp>,
 +    adopting: Option<SpotifyUri>,
  }
  
  static PLAYER_COUNTER: AtomicUsize = AtomicUsize::new(0);
-@@ -106,7 +231,7 @@ enum PlayerCommand {
+@@ -106,7 +229,7 @@ enum PlayerCommand {
          position_ms: u32,
      },
      Preload {
@@ -243,7 +869,7 @@ index 9c09be5..4eddc39 100644
      },
      Play,
      Pause,
-@@ -117,6 +242,7 @@ enum PlayerCommand {
+@@ -117,6 +240,7 @@ enum PlayerCommand {
      SetSinkEventCallback(Option<SinkEventCallback>),
      EmitVolumeChangedEvent(u16),
      SetAutoNormaliseAsAlbum(bool),
@@ -251,7 +877,7 @@ index 9c09be5..4eddc39 100644
      EmitSessionDisconnectedEvent {
          connection_id: String,
          user_name: String,
-@@ -483,6 +609,8 @@ impl Player {
+@@ -483,6 +607,8 @@ impl Player {
              let local_file_lookup =
                  create_local_file_lookup(config.local_file_directories.as_slice());
  
@@ -260,21 +886,19 @@ index 9c09be5..4eddc39 100644
              let internal = PlayerInternal {
                  session,
                  config,
-@@ -510,6 +638,13 @@ impl Player {
+@@ -510,6 +636,11 @@ impl Player {
                  last_progress_update: Instant::now(),
  
                  local_file_lookup: Arc::new(local_file_lookup),
 +
 +                transitions: TransitionSettings::new(crossfade),
-+                envelope: Envelope::default(),
-+                auto_cue: None,
 +                outgoing: None,
 +                fade_in: None,
 +                adopting: None,
              };
  
              // While PlayerInternal is written as a future, it still contains blocking code.
-@@ -550,7 +685,13 @@ impl Player {
+@@ -550,7 +681,13 @@ impl Player {
      }
  
      pub fn preload(&self, track_id: SpotifyUri) {
@@ -289,7 +913,7 @@ index 9c09be5..4eddc39 100644
      }
  
      pub fn play(&self) {
-@@ -603,6 +744,10 @@ impl Player {
+@@ -603,6 +740,10 @@ impl Player {
          self.command(PlayerCommand::SetAutoNormaliseAsAlbum(setting));
      }
  
@@ -300,68 +924,48 @@ index 9c09be5..4eddc39 100644
      pub fn emit_filter_explicit_content_changed_event(&self, filter: bool) {
          self.command(PlayerCommand::EmitFilterExplicitContentChangedEvent(filter));
      }
-@@ -670,6 +815,7 @@ struct PlayerLoadedTrackData {
-     duration_ms: u32,
-     stream_position_ms: u32,
-     is_explicit: bool,
-+    intro: Option<Intro>,
- }
- 
- enum PlayerPreload {
-@@ -686,6 +832,28 @@ enum PlayerPreload {
- 
- type Decoder = Box<dyn AudioDecoder + Send>;
- 
-+struct PrefetchedDecoder {
-+    inner: Decoder,
-+    captured: VecDeque<(AudioPacketPosition, AudioPacket)>,
-+}
+@@ -1059,9 +1200,14 @@ impl PlayerTrackLoader {
+         // This is only a loop to be able to reload the file if an error occurred
+         // while opening a cached file.
+         loop {
+-            let encrypted_file = AudioFile::open(&self.session, file_id, bytes_per_second);
+-
+-            let encrypted_file = match encrypted_file.await {
++            // Request the audio decryption key over the AP concurrently while opening the HTTP stream.
++            let (encrypted_file, key) = future::join(
++                AudioFile::open(&self.session, file_id, bytes_per_second),
++                self.session.audio_key().request(track_id, file_id),
++            )
++            .await;
 +
-+impl AudioDecoder for PrefetchedDecoder {
-+    fn seek(&mut self, position_ms: u32) -> crate::decoder::DecoderResult<u32> {
-+        let result = self.inner.seek(position_ms)?;
-+        self.captured.clear();
-+        Ok(result)
-+    }
-+
-+    fn next_packet(
-+        &mut self,
-+    ) -> crate::decoder::DecoderResult<Option<(AudioPacketPosition, AudioPacket)>> {
-+        if let Some(packet) = self.captured.pop_front() {
-+            return Ok(Some(packet));
-+        }
-+        self.inner.next_packet()
-+    }
-+}
-+
- enum PlayerState {
-     Stopped,
-     Loading {
-@@ -794,6 +962,7 @@ impl PlayerState {
-                     track_id,
-                     play_request_id,
-                     loaded_track: PlayerLoadedTrackData {
-+                        intro: None,
-                         decoder,
-                         normalisation_data,
-                         stream_loader_controller,
-@@ -1201,6 +1370,7 @@ impl PlayerTrackLoader {
-             info!("<{}> ({} ms) loaded", audio_item.name, duration_ms);
++            let mut encrypted_file = match encrypted_file {
+                 Ok(encrypted_file) => encrypted_file,
+                 Err(e) => {
+                     error!("Unable to load encrypted file: {e:?}");
+@@ -1073,12 +1219,18 @@ impl PlayerTrackLoader {
  
-             return Some(PlayerLoadedTrackData {
-+                intro: None,
-                 decoder,
-                 normalisation_data,
-                 stream_loader_controller,
-@@ -1281,6 +1451,7 @@ impl PlayerTrackLoader {
-         info!("Loaded <{name}> from path <{}>", path.display());
+             let stream_loader_controller = encrypted_file.get_stream_loader_controller().ok()?;
  
-         Some(PlayerLoadedTrackData {
-+            intro: None,
-             decoder,
-             normalisation_data,
-             stream_loader_controller,
-@@ -1545,8 +1716,13 @@ impl Future for PlayerInternal {
+-            // Not all audio files are encrypted. If we can't get a key, try loading the track
+-            // without decryption. If the file was encrypted after all, the decoder will fail
+-            // parsing and bail out, so we should be safe from outputting ear-piercing noise.
+-            let key = match self.session.audio_key().request(track_id, file_id).await {
++            // Fail fast when Spotify refuses the audio key and the stream header is encrypted,
++            // avoiding downloading the full ciphertext or deleting a valid cache file.
++            let key = match key {
+                 Ok(key) => Some(key),
+                 Err(e) => {
++                    if is_encrypted(&mut encrypted_file, format) {
++                        error!(
++                            "Unable to play <{}>: no audio key ({e}) and the file is encrypted",
++                            audio_item.name
++                        );
++                        return None;
++                    }
+                     warn!("Unable to load key, continuing without decryption: {e}");
+                     None
+                 }
+@@ -1545,8 +1697,13 @@ impl Future for PlayerInternal {
                      error!("PlayerInternal poll: Invalid PlayerState");
                      exit(1);
                  };
@@ -375,7 +979,7 @@ index 9c09be5..4eddc39 100644
              if let PlayerState::Playing {
                  ref track_id,
                  play_request_id,
-@@ -1581,7 +1757,10 @@ impl Future for PlayerInternal {
+@@ -1581,7 +1738,10 @@ impl Future for PlayerInternal {
                  }
              }
  
@@ -387,7 +991,7 @@ index 9c09be5..4eddc39 100644
                  return Poll::Pending;
              }
          }
-@@ -1639,6 +1818,7 @@ impl PlayerInternal {
+@@ -1639,6 +1799,7 @@ impl PlayerInternal {
      }
  
      fn handle_player_stop(&mut self) {
@@ -395,7 +999,7 @@ index 9c09be5..4eddc39 100644
          match self.state {
              PlayerState::Playing {
                  ref track_id,
-@@ -1706,6 +1886,7 @@ impl PlayerInternal {
+@@ -1706,6 +1867,7 @@ impl PlayerInternal {
      }
  
      fn handle_pause(&mut self) {
@@ -403,7 +1007,7 @@ index 9c09be5..4eddc39 100644
          match self.state {
              PlayerState::Paused { .. } => self.ensure_sink_stopped(false),
              PlayerState::Playing {
-@@ -1735,110 +1916,288 @@ impl PlayerInternal {
+@@ -1735,110 +1897,272 @@ impl PlayerInternal {
          }
      }
  
@@ -423,7 +1027,6 @@ index 9c09be5..4eddc39 100644
 +        self.outgoing = None;
 +        self.fade_in = None;
 +        self.adopting = None;
-+        self.auto_cue = None;
 +    }
 +
 +    fn write_packet(&mut self, packet: AudioPacket) {
@@ -531,10 +1134,7 @@ index 9c09be5..4eddc39 100644
 +    }
 +
 +    fn maybe_begin_crossfade(&mut self) {
-+        if self.transitions.refresh() {
-+            self.auto_cue = None;
-+            self.envelope = Envelope::default();
-+        }
++        self.transitions.refresh();
 +        let crossfade = self.crossfade();
 +        if crossfade.is_zero() || self.crossfading() {
 +            return;
@@ -558,17 +1158,8 @@ index 9c09be5..4eddc39 100644
 +        let duration = (crossfade.as_millis() as u32)
 +            .min(end / 2)
 +            .min(loaded_track.duration_ms / 2);
-+        let fallback = end.saturating_sub(duration);
-+        let start = match (self.transitions.mode, loaded_track.intro) {
-+            (Mode::AutoMix(_), Some(intro)) => *self.auto_cue.get_or_insert_with(|| {
-+                automix::cue(&self.envelope, intro, end, duration)
-+                    .max(end.saturating_sub(loaded_track.duration_ms / 2))
-+                    .max(end / 2)
-+            }),
-+            _ => fallback,
-+        };
-+        if position >= start {
-+            let overlap = remaining.min(duration.max(end.saturating_sub(start)));
++        if remaining <= duration {
++            let overlap = remaining;
 +            info!(
 +                "NeoFy transition {:?}: {} ms",
 +                self.transitions.mode, overlap
@@ -675,7 +1266,7 @@ index 9c09be5..4eddc39 100644
      ) {
          match packet {
 -            Some((_, mut packet)) => {
-+            Some((position, packet)) => {
++            Some((_, packet)) => {
                  if !packet.is_empty() {
 -                    if let AudioPacket::Samples(ref mut data) = packet {
 -                        // Get the volume for the packet. In the case of hardware volume control
@@ -695,11 +1286,7 @@ index 9c09be5..4eddc39 100644
 -                                        *sample *= volume;
 -                                    }
 -                                }
-+                    match packet {
-+                        AudioPacket::Samples(mut data) => {
-+                            if matches!(self.transitions.mode, Mode::AutoMix(_)) {
-+                                self.envelope.add(position.position_ms, &data);
-                             }
+-                            }
 -                            (true, NormalisationMethod::Dynamic) => {
 -                                // zero-cost shorthands
 -                                let threshold_db = self.config.normalisation_threshold_dbfs;
@@ -707,6 +1294,8 @@ index 9c09be5..4eddc39 100644
 -                                let attack_cf = self.config.normalisation_attack_cf;
 -                                let release_cf = self.config.normalisation_release_cf;
 -
++                    match packet {
++                        AudioPacket::Samples(mut data) => {
 +                            if self.config.normalisation && normalisation_factor != 1.0 {
                                  for sample in data.iter_mut() {
 -                                    // Feedforward limiter in the log domain
@@ -783,16 +1372,7 @@ index 9c09be5..4eddc39 100644
                      }
                  }
              }
-@@ -1870,6 +2229,8 @@ impl PlayerInternal {
-         loaded_track: PlayerLoadedTrackData,
-         start_playback: bool,
-     ) {
-+        self.envelope = Envelope::default();
-+        self.auto_cue = None;
-         let audio_item = Box::new(loaded_track.audio_item.clone());
- 
-         self.send_event(PlayerEvent::TrackChanged { audio_item });
-@@ -1949,7 +2310,7 @@ impl PlayerInternal {
+@@ -1949,7 +2273,7 @@ impl PlayerInternal {
  
          self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
  
@@ -801,7 +1381,7 @@ index 9c09be5..4eddc39 100644
              self.ensure_sink_stopped(play);
          }
  
-@@ -1960,6 +2321,12 @@ impl PlayerInternal {
+@@ -1960,6 +2284,12 @@ impl PlayerInternal {
              )));
          }
  
@@ -814,54 +1394,39 @@ index 9c09be5..4eddc39 100644
          // Now we check at different positions whether we already have a pre-loaded version
          // of this track somewhere. If so, use it and return.
  
-@@ -2046,6 +2413,7 @@ impl PlayerInternal {
-                 } = old_state
-                 {
-                     let loaded_track = PlayerLoadedTrackData {
-+                        intro: None,
-                         decoder,
-                         normalisation_data,
-                         stream_loader_controller,
-@@ -2134,8 +2502,8 @@ impl PlayerInternal {
+@@ -2134,8 +2464,8 @@ impl PlayerInternal {
          self.preload = PlayerPreload::None;
  
          // If we don't have a loader yet, create one from scratch.
 -        let loader =
 -            loader.unwrap_or_else(|| Box::pin(self.load_track(track_id.clone(), position_ms)));
 +        let loader = loader
-+            .unwrap_or_else(|| Box::pin(self.load_track(track_id.clone(), position_ms, false)));
++            .unwrap_or_else(|| Box::pin(self.load_track(track_id.clone(), position_ms)));
  
          // Set ourselves to a loading state.
          self.state = PlayerState::Loading {
-@@ -2167,6 +2535,7 @@ impl PlayerInternal {
-             } else {
-                 // we're preloading something else - cancel it.
-                 self.preload = PlayerPreload::None;
-+                self.auto_cue = None;
+@@ -2170,7 +2500,11 @@ impl PlayerInternal {
              }
          }
  
-@@ -2191,7 +2560,9 @@ impl PlayerInternal {
- 
-         // schedule the preload of the current track if desired.
-         if preload_track {
--            let loader = self.load_track(track_id.clone(), 0);
-+            self.auto_cue = None;
-+            let analyze = matches!(self.transitions.mode, Mode::AutoMix(_));
-+            let loader = self.load_track(track_id.clone(), 0, analyze);
-             self.preload = PlayerPreload::Loading {
-                 track_id,
-                 loader: Box::pin(loader),
-@@ -2200,6 +2571,8 @@ impl PlayerInternal {
+-        if let PlayerState::Playing {
++        if let PlayerState::Loading {
++            track_id: current_track_id,
++            ..
++        }
++        | PlayerState::Playing {
+             track_id: current_track_id,
+             ..
+         }
+@@ -2200,6 +2534,7 @@ impl PlayerInternal {
      }
  
      fn handle_command_seek(&mut self, position_ms: u32) -> PlayerResult {
 +        self.drop_crossfade();
-+        self.envelope = Envelope::default();
          // When we are still loading, the user may immediately ask to
          // seek to another position yet the decoder won't be ready for
          // that. In this case just restart the loading process but
-@@ -2274,7 +2647,13 @@ impl PlayerInternal {
+@@ -2274,7 +2609,12 @@ impl PlayerInternal {
                  position_ms,
              } => self.handle_command_load(track_id, None, play, position_ms)?,
  
@@ -871,12 +1436,11 @@ index 9c09be5..4eddc39 100644
 +            } => self.handle_command_preload(track_id),
 +            PlayerCommand::Preload { track_id: None } => {
 +                self.preload = PlayerPreload::None;
-+                self.auto_cue = None;
 +            }
  
              PlayerCommand::Seek(position_ms) => self.handle_command_seek(position_ms)?,
  
-@@ -2337,6 +2716,14 @@ impl PlayerInternal {
+@@ -2337,6 +2677,13 @@ impl PlayerInternal {
              PlayerCommand::SetAutoNormaliseAsAlbum(setting) => {
                  self.auto_normalise_as_album = setting
              }
@@ -886,51 +1450,11 @@ index 9c09be5..4eddc39 100644
 +                } else {
 +                    Mode::Crossfade(crossfade.min(CROSSFADE_MAX).as_millis() as u32)
 +                };
-+                self.auto_cue = None;
 +            }
  
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
                  self.send_event(PlayerEvent::FilterExplicitContentChanged { filter });
-@@ -2383,6 +2770,7 @@ impl PlayerInternal {
-         &mut self,
-         spotify_uri: SpotifyUri,
-         position_ms: u32,
-+        analyze: bool,
-     ) -> impl FusedFuture<Output = Result<PlayerLoadedTrackData, ()>> + Send + 'static {
-         // This method creates a future that returns the loaded stream and associated info.
-         // Ideally all work should be done using asynchronous code. However, seek() on the
-@@ -2403,7 +2791,29 @@ impl PlayerInternal {
- 
-         let load_handle = thread::spawn(move || {
-             let data = handle.block_on(loader.load_track(spotify_uri, position_ms));
--            if let Some(data) = data {
-+            if let Some(mut data) = data {
-+                if analyze && !loader.config.passthrough {
-+                    let mut envelope = Envelope::default();
-+                    let cap = data.duration_ms.min(6_000);
-+                    let mut captured = VecDeque::new();
-+                    while let Ok(Some((position, packet))) = data.decoder.next_packet() {
-+                        if let Ok(samples) = packet.samples() {
-+                            envelope.add(position.position_ms, samples);
-+                        }
-+                        let position_ms = position.position_ms;
-+                        captured.push_back((position, packet));
-+                        if position_ms >= cap || captured.len() >= 700 || result_tx.is_closed() {
-+                            break;
-+                        }
-+                    }
-+                    data.intro = envelope.intro();
-+                    if !captured.is_empty() {
-+                        data.decoder = Box::new(PrefetchedDecoder {
-+                            inner: data.decoder,
-+                            captured,
-+                        });
-+                    }
-+                }
-                 let _ = result_tx.send(data);
-             }
- 
-@@ -2494,6 +2904,9 @@ impl fmt::Debug for PlayerCommand {
+@@ -2494,6 +2841,9 @@ impl fmt::Debug for PlayerCommand {
                  .debug_tuple("SetAutoNormaliseAsAlbum")
                  .field(&setting)
                  .finish(),
@@ -940,10 +1464,50 @@ index 9c09be5..4eddc39 100644
              PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => f
                  .debug_tuple("EmitFilterExplicitContentChangedEvent")
                  .field(&filter)
-@@ -2647,3 +3060,136 @@ where
+@@ -2647,3 +2997,202 @@ where
          Some(self.length)
      }
  }
++
++fn head_is_encrypted(format: AudioFileFormat, head: &[u8]) -> bool {
++    if AudioFiles::is_ogg_vorbis(format) {
++        if head.len() < 4 {
++            return false;
++        }
++        let plain_at_zero = head.starts_with(b"OggS");
++        let ogg_off = SPOTIFY_OGG_HEADER_END as usize;
++        let plain_at_spotify_off =
++            head.len() >= ogg_off + 4 && &head[ogg_off..ogg_off + 4] == b"OggS";
++        !plain_at_zero && !plain_at_spotify_off
++    } else if AudioFiles::is_mp3(format) {
++        let id3 = head.starts_with(b"ID3");
++        let frame_sync = head.len() >= 2 && head[0] == 0xff && (head[1] & 0xe0) == 0xe0;
++        head.len() >= 3 && !id3 && !frame_sync
++    } else if AudioFiles::is_flac(format) {
++        head.len() >= 4 && !head.starts_with(b"fLaC")
++    } else {
++        false
++    }
++}
++
++fn is_encrypted<T: Read + Seek>(file: &mut T, format: AudioFileFormat) -> bool {
++    let mut head = [0u8; 176];
++    let mut filled = 0usize;
++    if file.seek(SeekFrom::Start(0)).is_ok() {
++        while filled < head.len() {
++            match file.read(&mut head[filled..]) {
++                Ok(0) => break,
++                Ok(n) => filled += n,
++                Err(_) => break,
++            }
++        }
++    }
++    let encrypted = filled >= 4 && head_is_encrypted(format, &head[..filled]);
++    if file.seek(SeekFrom::Start(0)).is_err() {
++        return false;
++    }
++    encrypted
++}
 +
 +#[cfg(test)]
 +mod tests {
@@ -1076,9 +1640,35 @@ index 9c09be5..4eddc39 100644
 +            crossfade_frames(CROSSFADE_MAX)
 +        );
 +    }
++    #[test]
++    fn ciphertext_is_detected_as_encrypted() {
++        use std::io::Cursor;
++        use super::{AudioFileFormat, SPOTIFY_OGG_HEADER_END, head_is_encrypted, is_encrypted};
++
++        let ogg = AudioFileFormat::OGG_VORBIS_320;
++        let mp3 = AudioFileFormat::MP3_320;
++        let flac = AudioFileFormat::FLAC_FLAC;
++        let cipher = [0x39u8, 0x3b, 0xbd, 0x46, 0x81, 0xba, 0xd7, 0x43];
++
++        assert!(!head_is_encrypted(ogg, b"OggS "));
++        assert!(!head_is_encrypted(mp3, b"ID3 "));
++        assert!(!head_is_encrypted(flac, b"fLaC "));
++        assert!(head_is_encrypted(ogg, &cipher));
++        assert!(head_is_encrypted(mp3, &cipher));
++        assert!(head_is_encrypted(flac, &cipher));
++
++        let mut spot_plain = vec![0u8; (SPOTIFY_OGG_HEADER_END as usize) + 8];
++        spot_plain[SPOTIFY_OGG_HEADER_END as usize..SPOTIFY_OGG_HEADER_END as usize + 4]
++            .copy_from_slice(b"OggS");
++        assert!(!head_is_encrypted(ogg, &spot_plain));
++
++        let mut cur = Cursor::new(vec![0x81u8; 200]);
++        assert!(is_encrypted(&mut cur, ogg));
++        assert_eq!(cur.position(), 0);
++    }
 +}
 diff --git a/src/main.rs b/src/main.rs
-index fb85803..3b48ef8 100644
+index fb85803..243974a 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -225,6 +225,7 @@ struct Setup {
@@ -1142,3 +1732,47 @@ index fb85803..3b48ef8 100644
              passthrough,
              normalisation,
              normalisation_type,
+@@ -1883,6 +1902,7 @@ async fn main() {
+     const RECONNECT_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(600);
+     const DISCOVERY_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
+     const RECONNECT_RATE_LIMIT: usize = 5;
++    const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+ 
+     if env::var(RUST_BACKTRACE).is_err() {
+         set_env_var(RUST_BACKTRACE, "full").await;
+@@ -2047,16 +2067,28 @@ async fn main() {
+ 
+                 let connect_config = setup.connect_config.clone();
+ 
+-                let (spirc_, spirc_task_) = match Spirc::new(connect_config,
+-                                                                session.clone(),
+-                                                                last_credentials.clone().unwrap_or_default(),
+-                                                                player.clone(),
+-                                                                mixer.clone()).await {
+-                    Ok((spirc_, spirc_task_)) => (spirc_, spirc_task_),
+-                    Err(e) => {
++                // NeoFy: exit instead of waiting forever; NeoFy starts it again.
++                let (spirc_, spirc_task_) = match tokio::time::timeout(
++                    CONNECT_TIMEOUT,
++                    Spirc::new(
++                        connect_config,
++                        session.clone(),
++                        last_credentials.clone().unwrap_or_default(),
++                        player.clone(),
++                        mixer.clone(),
++                    ),
++                )
++                .await
++                {
++                    Ok(Ok((spirc_, spirc_task_))) => (spirc_, spirc_task_),
++                    Ok(Err(e)) => {
+                         error!("could not initialize spirc: {e}");
+                         exit(1);
+                     }
++                    Err(_) => {
++                        error!("could not initialize spirc: timed out");
++                        exit(1);
++                    }
+                 };
+                 spirc = Some(spirc_);
+                 spirc_task = Some(Box::pin(spirc_task_));

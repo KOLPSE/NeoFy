@@ -158,6 +158,37 @@ else()
   message(WARNING "No se encuentra metadata-sidecar; compilalo con: cargo build --release --manifest-path tool/metadata-sidecar/Cargo.toml")
 endif()
 
+# audio-fallback-sidecar: motor de audio ligero para cuentas Free y respaldo.
+set(AUDIO_FALLBACK_SIDECAR_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../tool/audio-fallback-sidecar/target/release/audio-fallback-sidecar")
+if(EXISTS "${AUDIO_FALLBACK_SIDECAR_BIN}")
+  install(PROGRAMS "${AUDIO_FALLBACK_SIDECAR_BIN}"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}"
+    COMPONENT Runtime)
+else()
+  message(WARNING "No se encuentra audio-fallback-sidecar; compilalo con: cargo build --release --manifest-path tool/audio-fallback-sidecar/Cargo.toml")
+endif()
+
+
+# yt-dlp, QuickJS y el solucionador de retos: audio de YouTube con la cuenta del
+# usuario cuando no hay Premium (lib/core/audio_con_sesion.dart).
+foreach(_yt yt-dlp qjs)
+  set(_yt_ruta "${CMAKE_CURRENT_SOURCE_DIR}/../tool/ytdlp-build/bin/${_yt}")
+  if(EXISTS "${_yt_ruta}")
+    install(PROGRAMS "${_yt_ruta}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
+      COMPONENT Runtime)
+  else()
+    message(WARNING "No se encuentra ${_yt}; ejecuta tool/fetch_ytdlp.sh antes de empaquetar.")
+  endif()
+endforeach()
+foreach(_yt yt.solver.lib.min.js yt.solver.core.min.js reproductor_youtube.js)
+  set(_yt_ruta "${CMAKE_CURRENT_SOURCE_DIR}/../tool/ytdlp-build/bin/${_yt}")
+  if(EXISTS "${_yt_ruta}")
+    install(FILES "${_yt_ruta}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
+      COMPONENT Runtime)
+  else()
+    message(WARNING "No se encuentra ${_yt}; ejecuta tool/fetch_ytdlp.sh antes de empaquetar.")
+  endif()
+endforeach()
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")

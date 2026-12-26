@@ -394,7 +394,7 @@ void main() {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
-        timeoutPausa: const Duration(milliseconds: 50),
+        timeoutPausa: const Duration(milliseconds: 500),
       );
       Future<List<Track>> colaVacia() async => const [];
 
@@ -408,19 +408,19 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(transporte.envios, 1);
 
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
       rpc.actualizarActividad(
           track: pista, sonando: false, progresoMs: 10000, obtenerCola: colaVacia);
       await Future<void>.delayed(Duration.zero);
       expect(transporte.envios, 1);
 
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
       rpc.actualizarActividad(
           track: pista, sonando: false, progresoMs: 10000, obtenerCola: colaVacia);
       await Future<void>.delayed(Duration.zero);
       expect(transporte.envios, 1);
 
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
       expect(transporte.envios, 2);
       final payloadLimpio = jsonDecode(transporte.payloads.last) as Map<String, dynamic>;
       expect((payloadLimpio['args'] as Map<String, dynamic>)['activity'], isNull);
