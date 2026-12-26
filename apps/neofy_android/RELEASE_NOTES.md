@@ -1,12 +1,10 @@
 ## Features
 
-- Usa «Últimas primero» para invertir una lista.
-- Verás las novedades una sola vez al actualizar.
+- Escucha música sin Premium con el audio de YouTube.
+- Conecta tus cuentas con el código QR de NeoFy en el PC.
+- Descarga playlists y álbumes si no tienes Premium.
 
 ## Fixes
 
-- NeoFy ya no se cierra al entrar con una cuenta sin Premium.
-- Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.
-- Inicio mantiene las portadas si Android cierra NeoFy en segundo plano.
-- Si usabas AutoMix, Crossfade conserva los segundos elegidos.
-- El botón de reproducción respeta el orden elegido.
+- Si suena otra versión, cámbiala desde «Elegir en YouTube».
+- La música sin Premium sigue al cerrar la pantalla de NeoFy.

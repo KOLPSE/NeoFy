@@ -65,6 +65,16 @@ class PlayerController extends ChangeNotifier {
       state.isPlaying ? _dispositivoActivo : ourDeviceId;
   String? lastError;
 
+  /// La última canción sin audio en YouTube: la barra ofrece elegir otra versión.
+  Track? get pistaSinAudio => enModoFallback ? _pistaSinAudio : null;
+  Track? _pistaSinAudio;
+
+  void fijarPistaSinAudio(Track? pista) {
+    if (_disposed || _pistaSinAudio?.uri == pista?.uri) return;
+    _pistaSinAudio = pista;
+    notifyListeners();
+  }
+
   /// URI del último episodio que Spotify se negó a reproducir aquí incluso
   /// dentro de su programa (episodios en vídeo o exclusivos de la app
   /// oficial). La interfaz lo escucha para ofrecer «Abrir en Spotify».

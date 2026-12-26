@@ -64,7 +64,7 @@ class AudioService : Service() {
     private val ruidoso = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             if (i?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                NativeEngine.nativeCommand("pausa", "")
+                NativeEngine.orden("pausa", "")
             }
         }
     }
@@ -74,9 +74,9 @@ class AudioService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACCION_PARAR -> detener()
-            ACCION_ALTERNAR -> NativeEngine.nativeCommand("alternar", "")
-            ACCION_SIGUIENTE -> NativeEngine.nativeCommand("siguiente", "")
-            ACCION_ANTERIOR -> NativeEngine.nativeCommand("anterior", "")
+            ACCION_ALTERNAR -> NativeEngine.orden("alternar", "")
+            ACCION_SIGUIENTE -> NativeEngine.orden("siguiente", "")
+            ACCION_ANTERIOR -> NativeEngine.orden("anterior", "")
             ACCION_TEMPORIZADOR -> programarApagado(intent.getIntExtra("minutos", 0))
             else -> iniciar()
         }
@@ -99,7 +99,7 @@ class AudioService : Service() {
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> perderFoco(volvera = true)
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         tieneFoco = true
-                        if (reanudar) NativeEngine.nativeCommand("play", "")
+                        if (reanudar) NativeEngine.orden("play", "")
                         reanudar = false
                     }
                 }
@@ -110,11 +110,11 @@ class AudioService : Service() {
 
         sesion = MediaSession(this, "NeoFy").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { NativeEngine.nativeCommand("play", "") }
-                override fun onPause() { NativeEngine.nativeCommand("pausa", "") }
-                override fun onSkipToNext() { NativeEngine.nativeCommand("siguiente", "") }
-                override fun onSkipToPrevious() { NativeEngine.nativeCommand("anterior", "") }
-                override fun onSeekTo(pos: Long) { NativeEngine.nativeCommand("posicion", pos.toString()) }
+                override fun onPlay() { NativeEngine.orden("play", "") }
+                override fun onPause() { NativeEngine.orden("pausa", "") }
+                override fun onSkipToNext() { NativeEngine.orden("siguiente", "") }
+                override fun onSkipToPrevious() { NativeEngine.orden("anterior", "") }
+                override fun onSeekTo(pos: Long) { NativeEngine.orden("posicion", pos.toString()) }
             })
             isActive = true
         }
@@ -165,7 +165,7 @@ class AudioService : Service() {
     }
 
     private fun apagarPorTiempo() {
-        NativeEngine.nativeCommand("pausa", "")
+        NativeEngine.orden("pausa", "")
         programarApagado(0)
     }
 
@@ -176,13 +176,13 @@ class AudioService : Service() {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         tieneFoco = audio.requestAudioFocus(f) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         // Durante una llamada el sistema lo niega: no sonar encima.
-        if (!tieneFoco && estado == PlaybackState.STATE_PLAYING) NativeEngine.nativeCommand("pausa", "")
+        if (!tieneFoco && estado == PlaybackState.STATE_PLAYING) NativeEngine.orden("pausa", "")
     }
 
     private fun perderFoco(volvera: Boolean) {
         tieneFoco = false
         reanudar = volvera && estado == PlaybackState.STATE_PLAYING
-        NativeEngine.nativeCommand("pausa", "")
+        NativeEngine.orden("pausa", "")
     }
 
     private fun bucle(atributos: AudioAttributes) {
@@ -207,11 +207,11 @@ class AudioService : Service() {
         var sonando = false
         try {
             while (activo) {
-                if (!NativeEngine.nativeSonando()) {
+                if (NativeEngine.externo || !NativeEngine.nativeSonando()) {
                     if (sonando) { pista?.pause(); sonando = false }
                     // Sin audio: dormir hasta que un evento despierte el hilo. Si esta a
                     // punto de sonar se mira a menudo: el motor no espera a la salida.
-                    val pronto = estado == PlaybackState.STATE_PLAYING || estado == PlaybackState.STATE_BUFFERING
+                    val pronto = !NativeEngine.externo && (estado == PlaybackState.STATE_PLAYING || estado == PlaybackState.STATE_BUFFERING)
                     synchronized(lock) { if (activo) lock.wait(if (pronto) 50 else 2000) }
                     continue
                 }
@@ -252,6 +252,8 @@ class AudioService : Service() {
             }
             "posicion" -> posicion = e.optLong("pos")
             "reconectando" -> {
+                // Lo que suena no depende de la sesion de Spotify.
+                if (NativeEngine.externo) return
                 // El servicio sigue vivo para continuar cuando vuelva la red.
                 if (estado == PlaybackState.STATE_PLAYING) estado = PlaybackState.STATE_BUFFERING
                 programarOcio()
@@ -326,7 +328,7 @@ class AudioService : Service() {
         cpu?.release()
         wifi?.release()
         NativeEngine.quitar(oyente)
-        NativeEngine.nativeCommand("pausa", "")
+        NativeEngine.orden("pausa", "")
         NativeEngine.nativeTone(false)
         synchronized(lock) { lock.notifyAll() }
         hilo?.join(800)
@@ -340,8 +342,11 @@ class AudioService : Service() {
         sesion?.release()
         sesion = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        ReproductorYouTube.liberar()
         NativeEngine.dormirSiSobra()
         stopSelf()
+        // Sin pantalla ni musica no hace falta conservar la interfaz.
+        principal.post { MainActivity.soltarMotor() }
     }
 
     /** App cerrada desde recientes: la musica sigue; en pausa no queda nada. */

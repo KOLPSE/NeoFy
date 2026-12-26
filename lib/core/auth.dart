@@ -57,6 +57,9 @@ class SpotifyAuth {
     return _spDc;
   }
 
+  /// Sesión web para el móvil del usuario, que la pide con el código QR.
+  Future<String?> cookieParaMovil() => _spDcDisponible();
+
   void close() {
     if (_httpPropio) _http.close();
     webCatalogRequired.dispose();

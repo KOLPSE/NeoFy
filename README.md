@@ -13,8 +13,8 @@
 
 > Proyecto independiente sin afiliación con Spotify AB. Usa la Web API pública de Spotify.
 >
-> Con **Spotify Premium** el audio llega por Spotify Connect. Sin Premium, la app
-> de escritorio busca cada canción en YouTube y la reproduce dentro de NeoFy.
+> Con **Spotify Premium** el audio llega por Spotify Connect. Sin Premium, NeoFy
+> busca cada canción en YouTube y la reproduce en la propia app.
 
 ## Cómo funciona
 
@@ -35,8 +35,11 @@ navegador embebido. Para evitar ese consumo de memoria, NeoFy separa el audio de
 - **Portada y catálogo**: inicio con historial reciente, temas más escuchados y artistas,
   biblioteca, «Canciones que te gustan», búsqueda paginada, álbumes, pódcasts y cola de
   reproducción.
-- **Descargas sin Premium**: guarda playlists, álbumes y favoritas en el equipo y consúltalas
-  en la vista Descargas.
+- **Descargas sin Premium**: guarda playlists, álbumes y favoritas en el equipo o en el móvil y
+  consúltalas en Descargas.
+- **Conectar el móvil**: en **Ajustes → Conectar el móvil**, un código QR pasa a NeoFy para Android
+  tus cuentas de Spotify y YouTube Music, o solo la que falte. Viajan cifradas por la red local y el
+  código sirve una vez durante dos minutos.
 - **Playlists y carpetas**: creación, edición, seguimiento y organización en carpetas.
 - **Reproducción**: aleatorio inteligente y reanudación de la última pista al abrir la app.
 - **Letras sincronizadas**: resaltado por líneas o por palabras, ajuste manual de desfase por

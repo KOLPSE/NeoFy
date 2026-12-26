@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -134,6 +135,15 @@ class Ajustes extends ChangeNotifier {
   int calidad = 160;
   int cacheMb = 256;
 
+  /// Tipo de la cuenta de Spotify la última vez: `premium`, `free`…
+  String? cuenta;
+
+  void recordarCuenta(String? tipo) {
+    if (tipo == cuenta) return;
+    cuenta = tipo;
+    unawaited(_guardar());
+  }
+
   static String _modo(Object? valor) => switch (valor) {
     'crossfade' || 'automix' => 'crossfade',
     _ => 'desactivado',
@@ -162,6 +172,7 @@ class Ajustes extends ChangeNotifier {
           acento: kAcentos.containsKey(j['acento']) ? j['acento'] as String : '',
         );
         a.idiomaElegido = kIdiomas.containsKey(j['idioma']) ? j['idioma'] as String : '';
+        a.cuenta = j['cuenta'] as String?;
         if (kCalidades.containsKey(j['calidad'])) a.calidad = j['calidad'] as int;
         if (kTamanosCacheMb.contains(j['cacheMb'])) a.cacheMb = j['cacheMb'] as int;
         a.transicion = _modo(j['transicion']);
@@ -279,6 +290,7 @@ class Ajustes extends ChangeNotifier {
       'acento': aspecto.value.acento,
       'idioma': idiomaElegido,
       'calidad': calidad,
+      if (cuenta != null) 'cuenta': cuenta,
       'cacheMb': cacheMb,
       'transicion': transicion,
       'segundos': segundosTransicion,

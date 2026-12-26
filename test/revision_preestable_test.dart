@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:neofy/core/acceso_youtube.dart';
 import 'package:neofy/core/app_config.dart';
 import 'package:neofy/core/auth.dart';
 import 'package:neofy/core/models.dart';
@@ -18,6 +19,8 @@ import 'package:neofy/core/updater.dart';
 import 'package:neofy/ui/novedades_screen.dart';
 import 'package:neofy/core/temas.dart';
 import 'package:neofy/core/temas_incluidos.dart';
+import 'package:neofy/core/librespot.dart';
+import 'package:neofy/ui/now_playing_bar.dart';
 import 'package:neofy/ui/podcast_screen.dart';
 import 'package:neofy/ui/track_tile.dart';
 import 'package:neofy/ui/version_audio.dart';
@@ -58,6 +61,15 @@ class _Programas extends Fake implements SpotifyApi {
 
 class _Motor extends Fake implements PlaybackBackend {
   Track? ultima;
+  @override
+  AccesoYouTube? get accesoYouTube => null;
+  @override
+  bool get sesionYouTubeActiva => false;
+  @override
+  List<Track> get upNextTracks => const [];
+  @override
+  int get diferenciaDuracionMs => 0;
+
   @override
   Future<void> playTrack(String uri, {Track? pista}) async {
     ultima = pista;
@@ -152,6 +164,29 @@ void main() {
           opcion('Luz de enero', canal: 'Luna'),
         ),
         isNotNull,
+      );
+      // Quién colabora no cambia la canción; que sea un remix, sí.
+      final remix = pista.copyWith(name: 'Luz de enero - Remix', artists: 'Sol, Luna, Mar');
+      for (final titulo in [
+        'Luz de enero (Remix) (con Luna y Mar)',
+        'Luz de enero (Remix) [Official Video]',
+        'Sol - Luz de enero (Remix) ft. Luna, Mar',
+      ]) {
+        expect(TrackMatcher.scoreCandidate(remix, opcion(titulo)), isNotNull, reason: titulo);
+        expect(TrackMatcher.scoreCandidate(pista, opcion(titulo)), isNull, reason: titulo);
+      }
+      expect(
+        TrackMatcher.scoreCandidate(pista, opcion('Luz de enero (Live with Luna)')),
+        isNull,
+      );
+      expect(
+        const InnertubeTrackCandidate(
+          videoId: 'v',
+          title: 'Luz',
+          channel: '',
+          subtitle: 'Vídeo • Sol y Luna • 38 M de visualizaciones • 4:40',
+        ).autor,
+        'Sol y Luna',
       );
       expect(TrackMatcher.normalizeText('東京'), '東京');
       expect(
@@ -344,6 +379,46 @@ void main() {
       player.dispose();
     },
   );
+
+  testWidgets('la barra ofrece elegir en YouTube la canción que falta', (t) async {
+    final config = ConfigFreeTest();
+    final player = PlayerController(SpotifyApi(SpotifyAuth(config)), config)
+      ..isPremium = false
+      ..conectarFallbackBackend(_Motor())
+      ..lastError = 'No se encontró una fuente de audio para «Luz de enero».';
+    final matcher = TrackMatcher(
+      cache: MatchCache(persistToDisk: false),
+      searchFn: (q, {params}) async => resultados(q),
+    );
+    final librespot = LibrespotManager(config);
+    await t.pumpWidget(
+      MaterialApp(
+        home: VersionesAudio(
+          player: player,
+          matcher: matcher,
+          cambiar: matcher.elegir,
+          child: Scaffold(
+            bottomNavigationBar: NowPlayingBar(player: player, librespot: librespot),
+          ),
+        ),
+      ),
+    );
+    player.fijarPistaSinAudio(pista);
+    await t.pump();
+    expect(find.textContaining('fuente de audio'), findsNothing);
+    await t.tap(find.text('Elegir en YouTube'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sol Luz de enero b'));
+    await t.pumpAndSettle();
+    expect((await matcher.resolveTrack(pista))?.videoId, 'b');
+    player.lastError = null;
+    player.fijarPistaSinAudio(null);
+    await t.pump();
+    expect(find.text('Elegir en YouTube'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    matcher.dispose();
+    player.dispose();
+  });
 
   testWidgets('los tres puntos dejan buscar otro título y guardar una opción', (
     t,

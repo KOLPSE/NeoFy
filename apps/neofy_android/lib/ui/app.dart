@@ -1,25 +1,33 @@
-import 'dart:io' show Directory;
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Directory, File;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:neofy_core/lrclib.dart';
 import 'package:neofy_core/novedades.dart';
+import 'package:neofy_core/traspaso_cuentas.dart';
 
 import '../core/almacen.dart';
 import '../core/auth.dart';
+import '../core/boveda.dart';
 import '../core/canal.dart';
 import '../core/clave.dart';
 import '../core/despensa.dart';
 import '../core/gustos.dart';
 import '../core/idioma.dart';
 import '../core/inicio_store.dart';
+import '../core/libre.dart';
 import '../core/motor.dart';
 import '../core/paginador.dart';
 import '../core/portadas.dart';
+import '../core/red.dart';
+import '../core/sesion_web.dart';
 import '../core/updater.dart';
 import '../core/version.dart';
 import '../core/web_api.dart';
+import '../core/youtube.dart';
 import 'biblioteca.dart';
 import 'buscar.dart';
 import 'home.dart';
@@ -104,6 +112,101 @@ class Servicios {
   }
 
   Novedades? novedades;
+
+  /// Sin ella (pruebas) las cuentas sin Premium solo ven su biblioteca.
+  AudioYouTube? youtube;
+  DescargasMovil? get descargas => youtube?.descargas;
+
+  /// Lo descargado se reproduce aunque Spotify no conteste.
+  Future<Item?> _ficha(String uri) async {
+    final guardada = descargas?.pistas.where((t) => t.uri == uri).firstOrNull;
+    return guardada == null ? api.fichaDe(uri) : itemDe(guardada);
+  }
+
+  /// Prepara la reproducción sin Premium y recupera las cuentas del PC.
+  Future<void> _conYouTube(String datos, String cache) async {
+    final boveda = Boveda(datos);
+    final web = SesionWeb(boveda: boveda, meta: api.metadatos, http: api.cliente);
+    await web.abrir();
+    api.web = web;
+    final yt = youtube = AudioYouTube(
+      sesion: SesionYouTube(boveda),
+      datos: datos,
+      cache: cache,
+      cliente: crearCliente(),
+    );
+    unawaited(yt.sesion.cargar());
+    unawaited(yt.descargas.cargar());
+    motor.libre = ReproductorLibre(
+      nativo: motor.nativo,
+      buscar: yt.audio,
+      ficha: _ficha,
+      lista: api.pistasDe,
+      alFallarHttp: (via, video) => yt.resolver.reportarErrorHttp403(via, videoId: video),
+    );
+    motor
+      ..cuenta = ajustes.cuenta
+      ..alSaberCuenta = ajustes.recordarCuenta;
+  }
+
+  /// Lo que se pide al PC: solo las cuentas que no están ya en este móvil.
+  Set<CuentaTraspaso> get cuentasQueFaltan {
+    final faltan = {
+      if (!motor.conCuenta || (api.web?.caducada ?? false)) CuentaTraspaso.spotify,
+      if (!(youtube?.sesion.activa ?? true)) CuentaTraspaso.youtube,
+    };
+    // Con las dos puestas, escanear otra vez renueva la de YouTube.
+    return faltan.isEmpty ? {CuentaTraspaso.youtube} : faltan;
+  }
+
+  /// Guarda y abre las cuentas que envía el PC. Devuelve cuáles han llegado.
+  Future<Set<CuentaTraspaso>> recibirCuentas(Map<String, dynamic> datos) async {
+    final llegan = <CuentaTraspaso>{};
+    switch (datos['spotify']) {
+      case {'tipo': 'web', 'cookie': final String cookie} when cookie.isNotEmpty:
+        if (motor.conectado) await motor.desconectar();
+        api.olvidarToken();
+        await api.web!.guardar(cookie);
+        await entrarConWeb();
+        llegan.add(CuentaTraspaso.spotify);
+      case {
+        'tipo': 'librespot',
+        'credenciales': {
+          'username': final String usuario,
+          'auth_type': final int tipo,
+          'auth_data': final String clave,
+        },
+      }:
+        final f = File('${await motor.dirDatos()}/cred/credentials.json');
+        await f.parent.create(recursive: true);
+        await f.writeAsString(
+          jsonEncode({'username': usuario, 'auth_type': tipo, 'auth_data': clave}),
+          flush: true,
+        );
+        await api.web?.cerrar();
+        motor.sesionWeb = false;
+        api.olvidarToken();
+        await motor.conectar();
+        llegan.add(CuentaTraspaso.spotify);
+    }
+    if (datos['youtube'] case final Map yt when youtube != null) {
+      await youtube!.sesion.recibir(yt);
+      llegan.add(CuentaTraspaso.youtube);
+    }
+    return llegan;
+  }
+
+  /// Entra con la sesión web guardada. El nombre se pide aparte: sin red se
+  /// entra igual y se ve lo último.
+  Future<void> entrarConWeb() async {
+    motor.entrarWeb(null);
+    try {
+      motor.entrarWeb(await api.usuarioWeb());
+    } catch (e) {
+      motor.anotar('sesión web: $e');
+    }
+  }
+
   final Motor motor;
   final WebApi api;
   final Despensa? despensa;
@@ -143,6 +246,7 @@ class Servicios {
       updater: Updater(motor: motor, canalInicial: ajustes.canal),
     );
     s.novedades = novedades;
+    await s._conYouTube(dir, cache);
     s._conClave = clave.activa;
     // Antes de la primera pantalla: que no abra en blanco.
     if (cierre == null) {
@@ -195,7 +299,11 @@ class _NeofyAndroidState extends State<NeofyAndroid> {
   Future<Servicios> _arrancar() async {
     final s = await Servicios.crear();
     // Sesion guardada: reconecta sin pedir nada. Sin ella, pantalla de acceso.
-    if (await s.motor.hayCredenciales()) await s.motor.conectar();
+    if (s.api.web?.activa ?? false) {
+      unawaited(s.entrarConWeb());
+    } else if (await s.motor.hayCredenciales()) {
+      await s.motor.conectar();
+    }
     // Buscar actualizaciones una vez por arranque, sin bloquear la interfaz.
     s.updater.buscar();
     return s;

@@ -28,6 +28,7 @@ dependencies:
   # Windows hicieron falta para lo mismo (windows/runner/flutter_window.cpp).
   dbus: ^0.7.10
   desktop_webview_window: ^0.3.0
+  qr: ^3.0.2
   # Guarda cifrada la cuenta de YouTube del modo sin Premium: son cookies de
   # Google y no deben quedar en un archivo legible.
   flutter_secure_storage: ^11.2.0

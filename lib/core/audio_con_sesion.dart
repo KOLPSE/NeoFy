@@ -405,6 +405,30 @@ class AudioConSesion {
     '%(.{url,http_headers,abr,duration})j',
   ];
 
+  /// yt-dlp sin cuenta. El cliente `visionos` no necesita resolver retos, así
+  /// que contesta en un par de segundos.
+  static Future<ResolvedAudioStream?> anonimoConYtDlp(String videoId) async {
+    final ytDlp = buscarPrograma('yt-dlp$sufijoEjecutable');
+    if (ytDlp == null) return null;
+    try {
+      final res = await ejecutarPrograma(
+        ytDlp.path,
+        [
+          ...argumentosYtDlp,
+          '--extractor-args',
+          'youtube:player_client=visionos',
+          'https://www.youtube.com/watch?v=$videoId',
+        ],
+        const Duration(seconds: 7),
+      );
+      return res.exitCode == 0
+          ? leerSalidaYtDlp('${res.stdout}', videoId)
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static ResolvedAudioStream? leerSalidaYtDlp(String salida, String videoId) {
     final json = jsonDecode(salida.trim().split('\n').last);
     final url = json is Map ? json['url']?.toString() : null;

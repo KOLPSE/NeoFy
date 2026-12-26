@@ -136,7 +136,7 @@ class _Estado extends StatelessWidget {
         final otro = s.otroDispositivo.value;
         final (String, String?)? aviso = motor.reconectando
             ? (tr('Sin conexión con Spotify. Se reintenta solo.'), null)
-            : const {'free', 'open'}.contains(motor.cuenta)
+            : const {'free', 'open'}.contains(motor.cuenta) && !motor.usaLibre
             ? (tr('Esta cuenta no es Premium: Spotify no permite reproducir aquí.'), null)
             : otro != null
             ? (tr('Suena en {nombre}', {'nombre': otro}), tr('Escuchar aquí'))

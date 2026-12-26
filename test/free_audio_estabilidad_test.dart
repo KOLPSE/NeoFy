@@ -383,6 +383,64 @@ void main() {
     expect(errores.last, 'No se pudo reproducir ninguna canción en este momento.');
   });
 
+  test('una canción sin audio se ofrece para cambiarla y el aviso no se queda', () async {
+    final tmp = Directory.systemTemp.createTempSync('neofy_falta_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final config = AppConfig();
+    final mockHttp = MockClient((_) async => http.Response('{}', 200));
+    final api = SpotifyApi(SpotifyAuth(config, cliente: mockHttp, directorio: tmp), cliente: mockHttp);
+    final sidecar = _SidecarSpy();
+    addTearDown(sidecar.dispose);
+    final matcher = TrackMatcher(
+      cache: MatchCache(persistToDisk: false),
+      httpClient: mockHttp,
+      searchFn: (_, {params}) async => null,
+    );
+    addTearDown(matcher.dispose);
+    const version = InnertubeTrackCandidate(videoId: 'v', title: 'Otra', channel: 'Canal');
+    await matcher.elegir(_pista('t2'), version);
+    final resolver = AudioStreamResolver(
+      httpClient: mockHttp,
+      enableYtDlpFallback: false,
+      playerPostFn: (_, _, _, _, _) async => {
+        'streamingData': {
+          'adaptiveFormats': [
+            {'url': 'https://audio.test/a', 'mimeType': 'audio/mp4', 'bitrate': 128000},
+          ],
+        },
+      },
+    );
+    addTearDown(resolver.dispose);
+    final errores = <String>[];
+    final faltan = <String?>[];
+    Track? actual;
+    final backend = LocalFallbackBackend(
+      api: api,
+      config: config,
+      catalog: api.catalog,
+      matcher: matcher,
+      streamResolver: resolver,
+      sidecar: sidecar,
+      onEstado: _ignorarEstado,
+      onError: errores.add,
+      onSinAudio: (t) => faltan.add(t?.id),
+      onTrackStarted: (t) => actual = t,
+    );
+    addTearDown(backend.dispose);
+
+    await backend.playLista(
+      ['spotify:track:t1', 'spotify:track:t2'],
+      pistas: [_pista('t1'), _pista('t2')],
+    );
+    expect(actual?.id, 't2');
+    expect(faltan, ['t1']);
+    expect(errores.last, isEmpty);
+
+    await backend.cambiarVersion(_pista('t1'), version);
+    expect(actual?.id, 't1');
+    expect(faltan.last, isNull);
+  });
+
   test('detecta rechazo de clave audio key 0 1 sin confundirlo con timeout', () {
     expect(
       LibrespotManager.esClaveAudioRechazada(

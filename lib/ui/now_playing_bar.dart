@@ -20,6 +20,7 @@ import 'settings_dialog.dart' show iniciarSesionYouTube;
 import 'titulo_desplazable.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart' show TrackActions;
+import 'version_audio.dart';
 
 export 'controles_reproduccion.dart' show formatMs;
 
@@ -120,13 +121,16 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
                 _StatusStrip(
                   message: status.mensaje,
                   traducir: status.traducir,
+                  pista: status.sinAudio,
                   onSesionYouTube: status.pideYouTube
                       ? widget.player.iniciarSesionYouTube
                       : null,
                   onModoFree: status.ofrecerModoFree
                       ? widget.player.elegirModoFree
                       : null,
-                  onIgnorar: sePuedeIgnorar
+                  onIgnorar: status.sinAudio != null
+                      ? () => widget.player.fijarPistaSinAudio(null)
+                      : sePuedeIgnorar
                       ? () {
                           if (avisoFallback != null &&
                               status.mensaje == avisoFallback) {
@@ -605,6 +609,10 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
       );
     }
     if (widget.player.enModoFallback) {
+      final falta = widget.player.pistaSinAudio;
+      if (falta != null) {
+        return _MensajeDeEstado('No se ha encontrado en YouTube', sinAudio: falta);
+      }
       final err = widget.player.lastError;
       if (err != null && !_esAvisoDeCuota(err)) {
         return _MensajeDeEstado(err, traducir: false);
@@ -874,8 +882,10 @@ class _MensajeDeEstado {
     this.traducir = true,
     this.pideYouTube = false,
     this.ofrecerModoFree = false,
+    this.sinAudio,
   });
 
+  final Track? sinAudio;
   final bool ofrecerModoFree;
   final bool pideYouTube;
 
@@ -892,7 +902,11 @@ class _StatusStrip extends StatelessWidget {
     this.onIgnorar,
     this.onModoFree,
     this.onSesionYouTube,
+    this.pista,
   });
+
+  /// Canción que falta: no es un error, así que el aviso no va en rojo.
+  final Track? pista;
 
   final String message;
   final bool traducir;
@@ -903,8 +917,13 @@ class _StatusStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final estilo = theme.textTheme.bodySmall
-        ?.copyWith(color: theme.colorScheme.onErrorContainer);
+    final falta = pista;
+    final tinta = falta == null
+        ? theme.colorScheme.onErrorContainer
+        : theme.colorScheme.onSurface;
+    final estilo = theme.textTheme.bodySmall?.copyWith(color: tinta);
+    final versiones =
+        falta == null ? null : VersionesAudio.de(context, falta);
     final texto = traducir
         ? T(message,
             style: estilo, maxLines: 2, overflow: TextOverflow.ellipsis)
@@ -912,16 +931,42 @@ class _StatusStrip extends StatelessWidget {
             style: estilo, maxLines: 2, overflow: TextOverflow.ellipsis);
     return Container(
       width: double.infinity,
-      color: theme.colorScheme.errorContainer,
+      color: falta == null
+          ? theme.colorScheme.errorContainer
+          : theme.colorScheme.surfaceContainerHighest,
       padding: EdgeInsets.fromLTRB(16, 2, onIgnorar == null ? 16 : 4, 2),
       child: Row(
         children: [
-          Expanded(child: texto),
+          if (falta == null)
+            Expanded(child: texto)
+          else ...[
+            Flexible(
+              child: Text(
+                falta.artists.isEmpty
+                    ? falta.name
+                    : '${falta.name} · ${falta.artists}',
+                style: estilo?.copyWith(fontWeight: FontWeight.w600),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: texto),
+            if (versiones != null)
+              FilledButton.tonalIcon(
+                onPressed: () => unawaited(versiones.mostrar(context, falta)),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.video_library_outlined, size: 16),
+                label: const T('Elegir en YouTube'),
+              ),
+          ],
           if (onModoFree != null)
             TextButton(
               onPressed: onModoFree,
               style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.onErrorContainer,
+                foregroundColor: tinta,
                 visualDensity: VisualDensity.compact,
               ),
               child: const T('Usar modo Free'),
@@ -930,7 +975,7 @@ class _StatusStrip extends StatelessWidget {
             TextButton(
               onPressed: () => iniciarSesionYouTube(context, iniciar),
               style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.onErrorContainer,
+                foregroundColor: tinta,
                 visualDensity: VisualDensity.compact,
               ),
               child: const T('Iniciar sesión en YouTube'),
@@ -944,7 +989,7 @@ class _StatusStrip extends StatelessWidget {
               icon: Icon(
                 Icons.close,
                 size: 16,
-                color: theme.colorScheme.onErrorContainer,
+                color: tinta,
               ),
               onPressed: onIgnorar,
             ),

@@ -101,7 +101,7 @@ void main() {
     final otra = crear(red());
     await otra.cargar();
     final audio = otra.de('a')!;
-    expect(audio.stream.clientName, DescargasFree.via);
+    expect(audio.stream.clientName, Descargas.via);
     expect(audio.match.videoId, 'va');
     expect(File(audio.stream.url.substring(5)).lengthSync(), peso);
   });
