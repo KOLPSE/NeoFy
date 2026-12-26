@@ -5,6 +5,7 @@ import '../core/motor.dart';
 import '../core/paginador.dart';
 import '../core/web_api.dart';
 import 'app.dart';
+import 'descargas.dart';
 import 'hoja.dart';
 import 'inicio.dart' show Estanteria, FondoAmbiental;
 import 'menu.dart';
@@ -460,6 +461,7 @@ class BarraColeccion extends StatelessWidget {
                 onPressed: () => reproducirColeccion(s, item, aleatorio: true),
               ),
             if (conGuardar) BotonMeGusta(uri: item.uri, tam: 28),
+            if (item.tipo == 'playlist' || item.tipo == 'album') BotonDescarga(item: item),
             if (conMenu)
               IconButton(
                 tooltip: tr('Más opciones'),

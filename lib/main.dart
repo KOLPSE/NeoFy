@@ -5,6 +5,7 @@ import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:neofy_core/novedades.dart';
+import 'package:neofy_core/traspaso_cuentas.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
@@ -48,6 +49,7 @@ import 'core/ultima_reproduccion.dart';
 import 'core/updater.dart';
 import 'core/volumen_local.dart';
 import 'ui/atajos.dart';
+import 'ui/conectar_movil.dart';
 import 'ui/cristal.dart';
 import 'ui/login_screen.dart';
 import 'ui/shell.dart';
@@ -1001,6 +1003,28 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
   void _ajustarSondeo() => _player.setWindowVisible(_ventanaVisible);
 
+  /// Lo que pide el móvil al escanear el QR. Con Premium pasa Spotify Connect;
+  /// sin él, la sesión web, que es la que da la biblioteca.
+  Future<Map<String, dynamic>> _cuentasParaMovil(Set<CuentaTraspaso> pide) async {
+    final salida = <String, dynamic>{};
+    if (pide.contains(CuentaTraspaso.spotify)) {
+      final cred = await _librespot.credencialesParaMovil();
+      final cookie = _player.isPremium && cred != null
+          ? null
+          : await _auth.cookieParaMovil();
+      if (cookie != null && cookie.isNotEmpty) {
+        salida['spotify'] = {'tipo': 'web', 'cookie': cookie};
+      } else if (cred != null) {
+        salida['spotify'] = {'tipo': 'librespot', 'credenciales': cred};
+      }
+    }
+    if (pide.contains(CuentaTraspaso.youtube)) {
+      await _audioConSesion.visitanteDeSesion();
+      if (_sesionYouTube.activa) salida['youtube'] = _sesionYouTube.sesionAJson();
+    }
+    return salida;
+  }
+
   @override
   Widget build(BuildContext context) {
     return TraductorScope(
@@ -1028,7 +1052,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         onLoggedIn: _onLoggedIn,
       );
     }
-    return VersionesAudio(
+    return CuentasParaMovil(
+      cuentas: _cuentasParaMovil,
+      child: VersionesAudio(
       player: _player,
       matcher: _trackMatcher,
       cambiar: _fallbackBackend.cambiarVersion,
@@ -1070,6 +1096,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
           _sessionStarted = false;
           if (mounted) setState(() {});
         },
+      ),
       ),
       ),
     );

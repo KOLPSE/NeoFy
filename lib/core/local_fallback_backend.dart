@@ -1315,7 +1315,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     if (_reintentosCuracion < maxReintentos &&
         (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {
       _reintentosCuracion++;
-      if (_activeClientName == DescargasFree.via) {
+      if (_activeClientName == Descargas.via) {
         await _descargas?.descartar(track.id);
       }
       if (ev.isHttpForbidden && _activeClientName != null) {

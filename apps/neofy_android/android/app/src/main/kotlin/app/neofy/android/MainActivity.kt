@@ -3,26 +3,61 @@ package app.neofy.android
 import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.TrafficStats
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Debug
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.provider.Settings
+import com.google.zxing.integration.android.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
-    private var oyente: ((String) -> Unit)? = null
-    private val ordenes = Executors.newSingleThreadExecutor()
+    private var escaneo: MethodChannel.Result? = null
+
+    companion object {
+        private const val PEDIR_ESCANEO = 71
+        private val ordenes = Executors.newSingleThreadExecutor()
+        private var oyente: ((String) -> Unit)? = null
+        private var actual: WeakReference<MainActivity>? = null
+
+        /**
+         * Sin Premium la cola la lleva Dart: si se cierra la pantalla con musica, la
+         * interfaz sigue viva sin dibujarse y la proxima actividad la recupera.
+         */
+        private var retenido: FlutterEngine? = null
+
+        fun soltarMotor() {
+            if (actual?.get() != null) return
+            oyente?.let { NativeEngine.quitar(it) }
+            oyente = null
+            retenido?.destroy()
+            retenido = null
+        }
+    }
+
+    override fun onCreate(estado: Bundle?) {
+        actual = WeakReference(this)
+        super.onCreate(estado)
+    }
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? = retenido
+
+    override fun shouldDestroyEngineWithHost() = flutterEngine !== retenido
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -30,17 +65,22 @@ class MainActivity : FlutterActivity() {
         NativeEngine.vigilarRed(this)
         val mensajero = flutterEngine.dartExecutor.binaryMessenger
 
-        EventChannel(mensajero, "neofy/eventos").setStreamHandler(object : EventChannel.StreamHandler {
+        val app = applicationContext
+        val principal = Handler(Looper.getMainLooper())
+        // Una interfaz recuperada ya esta escuchando: no volvera a suscribirse.
+        if (flutterEngine !== retenido) EventChannel(mensajero, "neofy/eventos").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(args: Any?, sink: EventChannel.EventSink) {
                 val f: (String) -> Unit = { json ->
-                    runOnUiThread {
+                    principal.post {
                         // Reproduccion pedida desde otro dispositivo Connect: tambien
                         // necesita la salida de audio, que solo abre el servicio.
                         if (NativeEngine.reproduciendo && !AudioService.enMarcha) {
                             // En segundo plano Android puede negarlo: mejor en pausa
                             // que avanzando en silencio.
-                            runCatching { arrancarServicio() }
-                                .onFailure { thread { NativeEngine.nativeCommand("pausa", "") } }
+                            runCatching {
+                                actual?.get()?.arrancarServicio()
+                                    ?: app.startForegroundService(Intent(app, AudioService::class.java))
+                            }.onFailure { thread { NativeEngine.orden("pausa", "") } }
                         }
                         sink.success(json)
                     }
@@ -119,6 +159,53 @@ class MainActivity : FlutterActivity() {
                         r.successEnUi(NativeEngine.nativeCommand(cmd, arg("arg") ?: ""))
                     }
                 }
+                "publicar" -> { NativeEngine.publicar(arg("json") ?: "{}"); r.success(null) }
+                "externo" -> {
+                    NativeEngine.externo = llamada.argument<Boolean>("v") == true
+                    if (!NativeEngine.externo) ReproductorYouTube.liberar()
+                    r.success(null)
+                }
+                "yt.cargar" -> {
+                    if (!AudioService.enMarcha) runCatching { arrancarServicio() }
+                    ReproductorYouTube.cargar(
+                        app, arg("id") ?: "", arg("url") ?: "", arg("agente") ?: "",
+                        llamada.argument<Number>("ms")?.toLong() ?: 0L,
+                        llamada.argument<Boolean>("sonar") != false,
+                    )
+                    r.success(null)
+                }
+                "yt.siguiente" -> { ReproductorYouTube.siguiente(arg("id"), arg("url"), arg("agente")); r.success(null) }
+                "yt.seguir" -> {
+                    if (!AudioService.enMarcha) runCatching { arrancarServicio() }
+                    r.success(ReproductorYouTube.seguir())
+                }
+                "yt.pausar" -> { ReproductorYouTube.pausar(); r.success(null) }
+                "yt.parar" -> { ReproductorYouTube.parar(); r.success(null) }
+                "yt.posicion" -> {
+                    ReproductorYouTube.posicion(llamada.argument<Number>("ms")?.toLong() ?: 0L)
+                    r.success(null)
+                }
+                "yt.volumen" -> {
+                    ReproductorYouTube.volumen(llamada.argument<Number>("v")?.toFloat() ?: 1f)
+                    r.success(null)
+                }
+                "cifrar", "descifrar" -> thread {
+                    // Una clave perdida (copia de otro movil) equivale a no tener sesion.
+                    val texto = arg("texto") ?: ""
+                    r.successEnUi(runCatching {
+                        if (llamada.method == "cifrar") Boveda.cifrar(texto) else Boveda.descifrar(texto)
+                    }.getOrNull())
+                }
+                "escanear" -> {
+                    escaneo?.success(null)
+                    escaneo = r
+                    val leer = IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                        .setBeepEnabled(false).setOrientationLocked(false).setPrompt(arg("texto") ?: "")
+                        .createScanIntent()
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(leer, PEDIR_ESCANEO)
+                }
+                "modelo" -> r.success(Build.MODEL)
                 "token" -> thread { r.successEnUi(NativeEngine.nativeToken()) }
                 "tokenCliente" -> thread { r.successEnUi(NativeEngine.nativeClientToken()) }
                 "cuenta" -> thread { r.successEnUi(NativeEngine.nativeAccount()) }
@@ -211,6 +298,16 @@ class MainActivity : FlutterActivity() {
         startForegroundService(Intent(this, AudioService::class.java))
     }
 
+    @Deprecated("FlutterActivity no usa la API nueva")
+    override fun onActivityResult(peticion: Int, resultado: Int, datos: Intent?) {
+        if (peticion != PEDIR_ESCANEO) {
+            @Suppress("DEPRECATION")
+            return super.onActivityResult(peticion, resultado, datos)
+        }
+        escaneo?.success(IntentIntegrator.parseActivityResult(resultado, datos)?.contents)
+        escaneo = null
+    }
+
     override fun onStart() {
         super.onStart()
         NativeEngine.visible = true
@@ -225,15 +322,25 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         super.onStop()
         NativeEngine.visible = false
-        if (NativeEngine.hay("conectado") && !AudioService.enMarcha && !isChangingConfigurations) {
+        if (NativeEngine.hay("conectado") && !NativeEngine.externo && !AudioService.enMarcha && !isChangingConfigurations) {
             runCatching { startForegroundService(Intent(this, AudioService::class.java)) }
         }
         thread { NativeEngine.nativeTrim() }
     }
 
     override fun onDestroy() {
-        oyente?.let { NativeEngine.quitar(it) }
-        ordenes.shutdown()
+        // Con otra actividad ya abierta, la interfaz es suya.
+        val mia = actual?.get() === this
+        retenido = when {
+            !mia -> retenido
+            NativeEngine.externo && AudioService.enMarcha -> flutterEngine
+            else -> null
+        }
+        if (mia && retenido == null) {
+            oyente?.let { NativeEngine.quitar(it) }
+            oyente = null
+        }
         super.onDestroy()
+        if (mia) actual = null
     }
 }

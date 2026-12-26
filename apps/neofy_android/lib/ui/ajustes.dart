@@ -11,6 +11,7 @@ import '../core/updater.dart';
 import '../core/version.dart';
 import 'app.dart';
 import 'clave.dart';
+import 'conectar_pc.dart';
 import 'hoja.dart';
 import 'menu.dart' show confirmar;
 import 'tema.dart';
@@ -39,6 +40,8 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     if (!await confirmar(context, tr('¿Cerrar la sesión de Spotify en este móvil?'), tr('Cerrar sesión'))) return;
     await s.motor.desconectar();
     await s.auth.clave?.cerrar();
+    await s.api.web?.cerrar();
+    s.ajustes.recordarCuenta(null);
     // Olvida la sesion guardada en el movil: la proxima vez se pide autorizar.
     final dir = await s.motor.dirDatos();
     for (final sub in ['cred', 'vol', 'audio']) {
@@ -59,7 +62,7 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
     return Scaffold(
       appBar: AppBar(title: Text(tr('Ajustes'))),
       body: ListenableBuilder(
-        listenable: Listenable.merge([s.motor, s.ajustes, s.updater, ?s.auth.clave]),
+        listenable: Listenable.merge([s.motor, s.ajustes, s.updater, ?s.auth.clave, ?s.youtube?.sesion]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.fromLTRB(kMargen, 4, kMargen, 32),
           children: [
@@ -79,6 +82,26 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
                   ].join(' • '),
                 ),
                 trailing: TextButton(onPressed: _cerrarSesion, child: Text(tr('Cerrar sesión'))),
+              ),
+              if (s.youtube?.sesion case final yt?)
+                ListTile(
+                  title: const Text('YouTube Music'),
+                  subtitle: Text(
+                    tr(
+                      yt.activa
+                          ? 'Conectado'
+                          : 'Sin conectar. La música sin Premium puede pedir esta cuenta.',
+                    ),
+                  ),
+                  trailing: yt.activa
+                      ? TextButton(onPressed: yt.cerrar, child: Text(tr('Cerrar sesión')))
+                      : null,
+                ),
+              ListTile(
+                leading: const Icon(Icons.qr_code_scanner_rounded),
+                title: Text(tr('Conectar con el PC')),
+                subtitle: Text(tr('Escanea el código QR de NeoFy en el PC y entra en las cuentas que falten')),
+                onTap: () => conectarConPc(context),
               ),
               if (s.auth.clave case final k?)
                 ListTile(

@@ -10,6 +10,7 @@ import 'clave.dart';
 import 'idioma.dart';
 import 'motor.dart';
 import 'red.dart';
+import 'sesion_web.dart';
 
 class ApiException implements Exception {
   ApiException(this.codigo, this.mensaje);
@@ -152,7 +153,7 @@ class Item {
       'episode' => programa?['name'] as String? ?? '',
       _ => '',
     };
-    return Item(
+    return Fichas.recordar(Item(
       uri: uri,
       id: id,
       tipo: t,
@@ -165,12 +166,31 @@ class Item {
       propietario: (j['owner'] as Map?)?['id'] as String?,
       fecha: anadida ?? j['release_date'] as String? ?? '',
       descripcion: ((j['description'] as String?) ?? '').replaceAll(RegExp(r'<[^>]*>'), '').trim(),
-    );
+    ));
   }
 }
 
+/// Las últimas canciones vistas, para poner en cola una lista sin volver a
+/// preguntar por cada una.
+abstract final class Fichas {
+  static const _maximo = 3000;
+  static final _vistas = <String, Item>{};
+
+  static Item recordar(Item i) {
+    if (!i.suena) return i;
+    _vistas.remove(i.uri);
+    if (_vistas.length >= _maximo) _vistas.remove(_vistas.keys.first);
+    return _vistas[i.uri] = i;
+  }
+
+  static Item? de(String uri) => _vistas[uri];
+  static void olvidar() => _vistas.clear();
+}
+
 /// Los modelos de escritorio, que vienen de la via interna, como [Item].
-Item _item(Object x) => switch (x) {
+Item _item(Object x) => Fichas.recordar(_convertir(x));
+
+Item _convertir(Object x) => switch (x) {
   final Track t => Item(
     uri: t.uri,
     id: t.id,
@@ -281,6 +301,51 @@ class WebApi {
   WebApi(this.motor, {http.Client? cliente, this.conInterna = true, this.clave, this.carpeta})
     : _http = cliente ?? crearCliente();
 
+  /// Sesión de Spotify recibida del PC, si no es Premium.
+  SesionWeb? web;
+  SesionWeb? get _web => web?.activa ?? false ? web : null;
+
+  SpotifyWebMetadata get metadatos => _meta;
+  http.Client get cliente => _http;
+
+  /// Nombre de usuario de la sesión web.
+  Future<String?> usuarioWeb() async => (await _mia.meProfile())['id'] as String?;
+
+  /// Todas las canciones de un contexto del motor, página a página.
+  Stream<List<Item>> pistasDe(String contexto) async* {
+    final partes = contexto.split(':');
+    final id = partes.last;
+    final Future<Pagina> Function(int desde) pedir;
+    if (contexto.endsWith(':collection')) {
+      pedir = meGustan;
+    } else if (partes.length == 3 && partes[1] == 'playlist') {
+      pedir = (d) => pistasDePlaylist(id, d);
+    } else if (partes.length == 3 && partes[1] == 'album') {
+      pedir = (d) => pistasDeAlbum(id, d);
+    } else if (partes.length == 3 && partes[1] == 'artist') {
+      yield await popularesDe(id);
+      return;
+    } else {
+      final i = Fichas.de(contexto);
+      if (i != null) yield [i];
+      return;
+    }
+    var desde = 0;
+    while (desde < 5000) {
+      final p = await pedir(desde);
+      yield p.items;
+      desde += p.crudos;
+      if (!p.siguiente || p.crudos == 0) return;
+    }
+  }
+
+  /// Datos de una canción para reproducirla sin Premium.
+  Future<Item?> fichaDe(String uri) async {
+    final vista = Fichas.de(uri);
+    if (vista != null && vista.duracionMs > 0) return vista;
+    return await elemento(uri) ?? vista;
+  }
+
   /// Donde recordar los identificadores de consulta que cambia Spotify.
   final Directory? carpeta;
 
@@ -307,6 +372,7 @@ class WebApi {
     _discos.clear();
     _soloInternas.clear();
     _enCola.clear();
+    Fichas.olvidar();
   }
 
   String? _tokenCliente;
@@ -345,6 +411,7 @@ class WebApi {
   /// se vuelve a pedir sola al conectar.
   Future<void> _prepararInterna() async {
     await _meta.cargarCacheDiscoSiExiste();
+    if (_web != null) return; // la propia vía pide el token de cliente
     if (_tokenCliente != null && _token != null && DateTime.now().isBefore(_caduca)) return;
     if (!motor.conectado && motor.conCuenta) await _esperarSesion();
     if (_tokenCliente != null) return;
@@ -436,6 +503,13 @@ class WebApi {
     if (!forzar && _token != null && DateTime.now().isBefore(_caduca)) return _token!;
     // Las secciones de Inicio comparten la misma petición nativa.
     final sesion = _sesion;
+    if (_web case final w?) {
+      try {
+        return await w.token(forzar: forzar);
+      } on SesionWebCaducada {
+        throw ApiException(401, tr('Tu sesión de Spotify ha caducado. Escanea otra vez el código QR del PC.'));
+      }
+    }
     final solicitud = _pidiendoToken ??= motor.token();
     final String t;
     try {
@@ -910,6 +984,10 @@ class WebApi {
   /// Orden de reproduccion: por Connect, o con API key por la API oficial, y si
   /// uno no la acepta por el otro.
   Future<void> _oConnect(Future<Object?> Function() oficial, String orden, String arg) async {
+    if (motor.usaLibre && orden == 'encolar') {
+      await motor.comando(orden, arg);
+      return;
+    }
     if (!_oficialPrimero) {
       if (await motor.comando(orden, arg) == null) return;
       await oficial();
@@ -925,6 +1003,12 @@ class WebApi {
 
   /// Lo que viene despues, tal como lo ve Spotify en el dispositivo activo.
   Future<List<Item>> cola() async {
+    if (motor.usaLibre) {
+      final fichas = await Future.wait([
+        for (final u in motor.libre!.proximas) fichaDe(u).then<Item?>((i) => i, onError: (_) => null),
+      ]);
+      return fichas.nonNulls.toList();
+    }
     if (!_oficialPrimero) return await _colaConnect() ?? await _colaOficial();
     try {
       return await _colaOficial();

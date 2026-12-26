@@ -31,6 +31,7 @@ import 'album_screen.dart';
 import 'art_image.dart';
 import 'atajos.dart';
 import 'boton_descarga.dart';
+import 'conectar_movil.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
 import 'descargas_screen.dart';
@@ -2055,6 +2056,7 @@ class _AppShellState extends State<AppShell> {
                 BotonDeIdioma(settings: widget.settings),
               ],
               audio: [
+                const ConectarMovil(),
                 if (datos.isPremium)
                   CalidadDeAudio(
                     settings: widget.settings,
@@ -3046,6 +3048,7 @@ class _Sidebar extends StatelessWidget {
           BotonDeIdioma(settings: settings),
         ],
         audio: [
+          const ConectarMovil(),
           if (player.puedeReproducir) ...[
             ConfiguracionDeTransiciones(settings: settings),
             if (player.descargas case final descargas?)

@@ -56,4 +56,11 @@ android {
     }
 }
 
+dependencies {
+    // Audio de las cuentas sin Premium: solo el nucleo, sin interfaz ni DASH.
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    // Camara para el QR de NeoFy en el PC, sin servicios de Google.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
 flutter { source = "../.." }

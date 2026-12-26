@@ -86,6 +86,18 @@ object NativeEngine {
         nativeCommand("contexto", json)
     }
 
+    /**
+     * La musica sale de ReproductorYouTube (cuenta sin Premium) y la cola la lleva
+     * Dart: las ordenes van alli y el motor de Spotify no manda en el estado.
+     */
+    @Volatile var externo = false
+
+    /** Orden de la notificacion, los auriculares o el foco, para quien este sonando. */
+    fun orden(cmd: String, arg: String) {
+        if (externo) publicar(JSONObject().put("t", "orden").put("cmd", cmd).put("arg", arg).toString())
+        else nativeCommand(cmd, arg)
+    }
+
     fun hay(tipo: String) = ultimos.containsKey(tipo)
 
     /** Evento del lado Kotlin, por el mismo camino que los del motor. */
@@ -115,7 +127,7 @@ object NativeEngine {
             when (tipo) {
                 "desconectado" -> { ultimos.clear(); viva = false; reproduciendo = false }
                 "conectado" -> ultimos.remove("reconectando")
-                "reconectando" -> { ultimos.remove("conectado"); reproduciendo = false }
+                "reconectando" -> { ultimos.remove("conectado"); if (!externo) reproduciendo = false }
                 "estado" -> {
                     reproduciendo = json.contains("\"s\":\"playing\"")
                     if (reproduciendo) ultimos.remove("aqui")

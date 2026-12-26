@@ -5,6 +5,7 @@ import '../core/idioma.dart';
 import '../core/version.dart';
 import 'app.dart';
 import 'clave.dart';
+import 'conectar_pc.dart';
 import 'tema.dart';
 
 class Login extends StatefulWidget {
@@ -107,6 +108,16 @@ class _LoginState extends State<Login> {
                     ),
                     TextButton(onPressed: s.auth.cancelar, child: Text(tr('Cancelar'))),
                   ] else ...[
+                    OutlinedButton.icon(
+                      onPressed: () => conectarConPc(context),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                        shape: const StadiumBorder(),
+                      ),
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      label: Text(tr('Conectar con el PC'), style: const TextStyle(fontSize: 16)),
+                    ),
+                    const SizedBox(height: 8),
                     if (id.isNotEmpty)
                       TextButton(
                         onPressed: _configurar,
@@ -122,7 +133,7 @@ class _LoginState extends State<Login> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      tr('Puedes entrar sin Premium y ver tu biblioteca. Para reproducir en este móvil, Spotify exige Premium.'),
+                      tr('Sin Premium, la música suena con el audio de YouTube. Con el código QR de NeoFy en el PC entras en las dos cuentas a la vez.'),
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 13, height: 1.4, color: c.onSurfaceVariant),
                     ),

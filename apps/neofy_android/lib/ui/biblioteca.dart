@@ -6,6 +6,7 @@ import '../core/idioma.dart';
 import '../core/web_api.dart';
 import 'carpetas.dart';
 import 'coleccion.dart';
+import 'descargas.dart';
 import 'hoja.dart';
 import 'menu.dart';
 import 'tema.dart';
@@ -128,6 +129,12 @@ class _PestanaBibliotecaState extends State<PestanaBiblioteca> {
                   Expanded(
                     child: Text(tr('Tu biblioteca'), style: Theme.of(context).textTheme.headlineSmall),
                   ),
+                  if (s.descargas != null && s.motor.usaLibre)
+                    IconButton(
+                      tooltip: tr('Descargas'),
+                      icon: const Icon(Icons.download_done_rounded),
+                      onPressed: () => abrirPagina(context, const PaginaDescargas()),
+                    ),
                   IconButton(
                     tooltip: tr(_buscando ? 'Cerrar búsqueda' : 'Buscar en tu biblioteca'),
                     icon: Icon(_buscando ? Icons.close_rounded : Icons.search_rounded),

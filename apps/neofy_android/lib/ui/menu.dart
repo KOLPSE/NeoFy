@@ -10,6 +10,7 @@ import 'carpetas.dart';
 import 'coleccion.dart';
 import 'hoja.dart';
 import 'tema.dart';
+import 'version_youtube.dart';
 import 'widgets.dart';
 
 /// Hace algo contra Spotify y, si falla, dice que no se pudo.
@@ -251,6 +252,12 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
                       () => alternarGuardado(pagina, item.uri),
                     );
                   },
+                ),
+              if (esPista && s.motor.usaLibre && s.youtube != null)
+                accion(
+                  Icons.video_library_outlined,
+                  'Elegir en YouTube',
+                  () => abrirPagina(pagina, PaginaVersionYouTube(pista: item)),
                 ),
               if (esPista) ...[
                 accion(Icons.album_outlined, 'Ir al álbum', () => _abrir(pagina, album)),

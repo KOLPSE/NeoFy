@@ -186,6 +186,16 @@ class LibrespotManager extends ChangeNotifier {
   bool get hasCredentials =>
       File(p.join(_credencialesDir.path, 'credentials.json')).existsSync();
 
+  /// Credenciales de Spotify Connect para el móvil del usuario.
+  Future<Map<String, dynamic>?> credencialesParaMovil() async {
+    try {
+      final f = File(p.join(_credencialesDir.path, 'credentials.json'));
+      return jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
   File get _archivoTransiciones =>
       File(p.join(_credencialesDir.path, 'transiciones'));
 

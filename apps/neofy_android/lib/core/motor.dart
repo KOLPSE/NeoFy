@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'idioma.dart';
+import 'libre.dart';
 
 class Pista {
   const Pista({
@@ -60,6 +61,39 @@ class Motor extends ChangeNotifier {
   /// `premium`, `free` u `open`; nulo hasta que Spotify lo dice.
   String? cuenta;
 
+  /// Cola de las cuentas sin Premium: suena desde YouTube.
+  ReproductorLibre? libre;
+
+  /// La sesion llego del PC sin Premium: el motor de Spotify no interviene.
+  bool sesionWeb = false;
+
+  /// Lo que se toque sale de YouTube. La cuenta se recuerda de otras veces, asi
+  /// que vale desde el primer toque.
+  bool get usaLibre => libre != null && (sesionWeb || (cuenta != null && cuenta != 'premium'));
+  bool _externo = false;
+
+  void _avisarExterno() {
+    if (usaLibre == _externo) return;
+    _externo = usaLibre;
+    if (!_externo) libre?.parar();
+    unawaited(nativo('externo', {'v': _externo}));
+  }
+
+  /// Entra con la sesion web: no hay dispositivo de Spotify en este movil.
+  void entrarWeb(String? nombre) {
+    sesionWeb = true;
+    procesar({'t': 'conectado', 'usuario': nombre});
+    procesar({'t': 'cuenta', 'tipo': 'free'});
+  }
+
+  Future<Object?> nativo(String metodo, [Map<String, Object?> args = const {}]) async {
+    try {
+      return await _m.invokeMethod<Object?>(metodo, args);
+    } on MissingPluginException {
+      return null; // pruebas
+    }
+  }
+
   /// Apagado programado: a una hora o al acabar la cancion.
   DateTime? apagadoA;
   bool apagadoAlFinal = false;
@@ -89,6 +123,12 @@ class Motor extends ChangeNotifier {
   @visibleForTesting
   void procesar(Map<String, dynamic> e) {
     switch (e['t']) {
+      case 'yt':
+        unawaited(libre?.evento(e));
+        return;
+      case 'orden':
+        unawaited(comando('${e['cmd']}', '${e['arg']}'));
+        return;
       case 'conectado':
         conectado = true;
         conectando = false;
@@ -100,7 +140,7 @@ class Motor extends ChangeNotifier {
         conectado = false;
         conectando = false;
         reconectando = true;
-        if (estado == EstadoReproduccion.sonando) {
+        if (estado == EstadoReproduccion.sonando && !usaLibre) {
           _fijarPosicion(posicionMs);
           estado = EstadoReproduccion.cargando;
         }
@@ -111,6 +151,7 @@ class Motor extends ChangeNotifier {
         aqui = e['v'] == true;
       case 'cuenta':
         cuenta = e['tipo'] as String?;
+        alSaberCuenta?.call(cuenta);
       case 'temporizador':
         final hasta = (e['hasta'] as num?)?.toInt();
         apagadoA = hasta == null ? null : DateTime.fromMillisecondsSinceEpoch(hasta);
@@ -118,6 +159,7 @@ class Motor extends ChangeNotifier {
       case 'desconectado':
         aqui = true;
         cuenta = null;
+        sesionWeb = false;
         inteligente = false;
         conectado = false;
         conectando = false;
@@ -167,11 +209,15 @@ class Motor extends ChangeNotifier {
       default:
         return;
     }
+    _avisarExterno();
     notifyListeners();
   }
 
   /// Hay cuenta en este movil, aunque ahora mismo no haya red.
-  bool get conCuenta => conectado || conectando || reconectando;
+  bool get conCuenta => conectado || conectando || reconectando || sesionWeb;
+
+  /// Para recordar si es Premium la proxima vez que se abra.
+  void Function(String? tipo)? alSaberCuenta;
 
   /// La sesion se cerro desde la interfaz (borrado de credenciales).
   void sesionCerrada() => procesar({'t': 'desconectado'});
@@ -233,12 +279,18 @@ class Motor extends ChangeNotifier {
         ..reset()
         ..start();
     }
-    final r = await _m.invokeMethod<String>('comando', {
-      'cmd': cmd,
-      'arg': arg,
-      // Lo guarda el lado nativo para una interfaz recreada.
-      if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
-    });
+    final String? r;
+    if (usaLibre && !const {'transferir', 'rehacer'}.contains(cmd)) {
+      if (contexto != null) await nativo('publicar', {'json': jsonEncode({'t': 'contexto', ...contexto})});
+      r = await libre!.comando(cmd, arg);
+    } else {
+      r = await _m.invokeMethod<String>('comando', {
+        'cmd': cmd,
+        'arg': arg,
+        // Lo guarda el lado nativo para una interfaz recreada.
+        if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
+      });
+    }
     if (r != null && r.isNotEmpty) {
       _espera.stop();
       // Una cuenta sin Premium no es un fallo de la orden: se dice tal cual.
