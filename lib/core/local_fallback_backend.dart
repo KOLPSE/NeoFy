@@ -28,12 +28,13 @@ class LocalFallbackBackend implements PlaybackBackend {
     required this._streamResolver,
     required this._sidecar,
     required this._onEstado,
-    required this._onError,
+    required void Function(String message) onError,
+    this._onSinAudio,
     this.onTrackStarted,
     this._sesion,
     this._registro,
     this._descargas,
-  }) {
+  }) : _avisarError = onError {
     _sub = _sidecar.events.listen(_onSidecarEvent);
   }
 
@@ -45,7 +46,10 @@ class LocalFallbackBackend implements PlaybackBackend {
   final AudioSidecarClient _sidecar;
   final FallbackStateSink _onEstado;
   /// Aviso para la barra de reproducción; vacío lo quita.
-  final void Function(String message) _onError;
+  final void Function(String message) _avisarError;
+
+  /// Canción que no tiene audio en YouTube; `null` cuando ya no importa.
+  final void Function(Track? pista)? _onSinAudio;
   final void Function(Track track)? onTrackStarted;
   final SesionYouTube? _sesion;
   final RegistroDeArranque? _registro;
@@ -87,9 +91,21 @@ class LocalFallbackBackend implements PlaybackBackend {
       _preparada = null;
       _revisionPreparacion++;
     }
+    // Elegir una versión es querer oírla: suena ya, esté o no en marcha. Los
+    // episodios los arranca su propia ficha.
+    final escuchar = opcion != null && !pista.isEpisode;
+    if (escuchar) {
+      _marcarSinAudio(null);
+      if (_currentTrack?.uri != pista.uri) {
+        final i = _contextTracks.indexWhere((t) => t.uri == pista.uri);
+        if (i < 0) return playTrack(pista.uri, pista: pista);
+        _contextIndex = i;
+        _currentTrack = _contextTracks[i];
+      }
+    }
     if (_currentTrack?.uri != pista.uri) return;
     final gen = ++_playGeneration;
-    final reanudar = _isPlaying && !pista.isEpisode;
+    final reanudar = escuchar || (_isPlaying && !pista.isEpisode);
     _isPlaying = false;
     _positionMs = 0;
     _activeVideoId = null;
@@ -608,6 +624,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   void dispose() {
     _playGeneration++;
     _reintentoSalida?.cancel();
+    _finAvisoSinAudio?.cancel();
     unawaited(_sub.cancel());
     unawaited(_sidecar.stop());
   }
@@ -877,6 +894,25 @@ class LocalFallbackBackend implements PlaybackBackend {
     return salida;
   }
 
+  /// Cuánto se ofrece elegir otra versión cuando la lista ya ha seguido.
+  static const Duration kAvisoSinAudio = Duration(seconds: 20);
+  Track? _sinAudio;
+  Timer? _finAvisoSinAudio;
+
+  void _marcarSinAudio(Track? pista) {
+    _finAvisoSinAudio?.cancel();
+    if (pista == null && _sinAudio == null) return;
+    _sinAudio = pista;
+    _onSinAudio?.call(pista);
+  }
+
+  bool _hayError = false;
+
+  void _onError(String mensaje) {
+    _hayError = mensaje.isNotEmpty;
+    _avisarError(mensaje);
+  }
+
   void _limpiarAccesoYouTube() {
     if (_accesoYouTube == null) return;
     _accesoYouTube = null;
@@ -905,6 +941,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   }) async {
     if (!esSaltoAutomatico) {
       _fallosResolucionConsecutivos = 0;
+      _marcarSinAudio(null);
     }
     if (_currentTrack == null &&
         _contextIndex >= 0 &&
@@ -962,6 +999,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         _onError('Elige el episodio en YouTube o ábrelo en Spotify.');
         return;
       }
+      _marcarSinAudio(track);
       _fallosResolucionConsecutivos++;
       if (_fallosResolucionConsecutivos >= kMaxSaltosResolucionSeguidos) {
         _isPlaying = false;
@@ -1032,6 +1070,12 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
     _isPlaying = true;
+    // Ya suena: lo que fallase antes deja de ser un problema.
+    if (_hayError) _onError('');
+    if (_sinAudio != null) {
+      _finAvisoSinAudio?.cancel();
+      _finAvisoSinAudio = Timer(kAvisoSinAudio, () => _marcarSinAudio(null));
+    }
     onTrackStarted?.call(track);
     _emitirEstado();
     _precargarSiguienteSiExiste();
@@ -1324,6 +1368,7 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     _isPlaying = false;
     _onError('No se pudo reproducir «${track.name}»: ${ev.message}');
+    if (!track.isEpisode) _marcarSinAudio(track);
     await _saltarTrasFalloPista(gen);
   }
 

@@ -188,7 +188,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         _sessionStarted && _player.isPremium && _librespot.hasCredentials,
   );
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
-  final TrackMatcher _trackMatcher = TrackMatcher();
+  final TrackMatcher _trackMatcher = TrackMatcher(
+    cache: MatchCache(cacheDirResolver: cacheDir, directorioPreferencias: appDataDir),
+  );
   final SesionYouTube _sesionYouTube = SesionYouTube();
   final RegistroDeArranque _registroFree = RegistroDeArranque();
   late final AudioConSesion _audioConSesion = AudioConSesion(
@@ -198,6 +200,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   );
   late final AudioStreamResolver _streamResolver = AudioStreamResolver(
     conSesion: _audioConSesion.resolver,
+    ytDlpResolverFn: AudioConSesion.anonimoConYtDlp,
     visitanteDeSesion: _audioConSesion.visitanteDeSesion,
     archivoCache: () => File(p.join(cacheDir().path, 'audio_direcciones.json')),
     anotar: _registroFree.anotar,
@@ -231,6 +234,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     descargas: _descargas,
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
+    onSinAudio: _player.fijarPistaSinAudio,
     onError: (msg) {
       _player.lastError = msg.isEmpty ? null : msg;
       _player.notificar();
