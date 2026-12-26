@@ -38,6 +38,31 @@ void main() {
     await aviso.marcarVistas();
     expect(await leer(), isNull);
   });
+  test('migra AutoMix de una actualización conservando segundos, idioma y favoritos', () async {
+    final dir = Directory.systemTemp.createTempSync('neofy-transiciones');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final anterior = File('${dir.path}/ajustes.json');
+    final motor = File('${dir.path}/transiciones');
+    await anterior.writeAsString(jsonEncode({
+      'transicion': 'automix', 'segundos': 9, 'idioma': 'es',
+      'fijados': ['spotify:playlist:1'], 'canal': 'preview',
+    }));
+    await motor.writeAsString('automix 9\n');
+    final a = await Ajustes.abrir(dir.path, CanalActualizacion.preview);
+    expect(a.transicion, 'crossfade');
+    expect(a.segundosTransicion, 9);
+    expect(await motor.readAsString(), 'crossfade 9\n');
+    final guardado = jsonDecode(await anterior.readAsString()) as Map;
+    expect(guardado['transicion'], 'crossfade');
+    expect(guardado['idioma'], 'es');
+    expect(guardado['fijados'], ['spotify:playlist:1']);
+    await a.fijarTransicion('automix', 30);
+    expect(await motor.readAsString(), 'crossfade 12\n');
+    await a.fijarTransicion('desactivado', 9);
+    final b = await Ajustes.abrir(dir.path, CanalActualizacion.preview);
+    expect(b.transicion, 'desactivado');
+    expect(await motor.readAsString(), 'desactivado 9\n');
+  });
   mainReintentos();
   group('versiones (mismas reglas que Desktop)', () {
     test('esMasNueva compara tramo a tramo', () {

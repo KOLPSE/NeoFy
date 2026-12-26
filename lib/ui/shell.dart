@@ -2061,10 +2061,7 @@ class _AppShellState extends State<AppShell> {
                     onReiniciar: widget.onReiniciarAudio,
                   ),
                 if (datos.puedeReproducir) ...[
-                  ConfiguracionDeTransiciones(
-                    settings: widget.settings,
-                    admiteAutomix: datos.isPremium,
-                  ),
+                  ConfiguracionDeTransiciones(settings: widget.settings),
                   if (datos.free)
                     CuentaDeYouTube(
                       activa: datos.youtube,
@@ -3050,10 +3047,7 @@ class _Sidebar extends StatelessWidget {
         ],
         audio: [
           if (player.puedeReproducir) ...[
-            ConfiguracionDeTransiciones(
-              settings: settings,
-              admiteAutomix: player.isPremium,
-            ),
+            ConfiguracionDeTransiciones(settings: settings),
             if (player.descargas case final descargas?)
               EspacioDeDescargas(descargas: descargas),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),

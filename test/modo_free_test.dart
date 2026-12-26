@@ -876,7 +876,7 @@ void main() {
 
       // Free presenta AutoMix guardado como Crossfade. No debe consumir la
       // cola mientras el motor sigue esperando el primer bloque de audio.
-      config.modoTransicion = ModoTransicion.automix;
+      config.modoTransicion = ModoTransicion.desdeValor('automix');
       sidecar.preparacion = Completer<bool>();
       sidecar.emit(
         const AudioStateEvent(

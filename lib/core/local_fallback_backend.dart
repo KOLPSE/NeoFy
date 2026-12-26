@@ -584,8 +584,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     required ModoTransicion modo,
     required int crossfadeSegundos,
   }) async {
-    // AutoMix es de librespot: en el respaldo degrada a Crossfade.
-    final enabled = modo != ModoTransicion.desactivado;
+    final enabled = modo == ModoTransicion.crossfade;
     final durMs = enabled ? crossfadeSegundos * 1000 : 0;
     if (!enabled) {
       _preparandoId = null;

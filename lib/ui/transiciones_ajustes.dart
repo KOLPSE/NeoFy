@@ -6,17 +6,9 @@ import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 
 class ConfiguracionDeTransiciones extends StatelessWidget {
-  const ConfiguracionDeTransiciones({
-    super.key,
-    required this.settings,
-    this.admiteAutomix = true,
-  });
+  const ConfiguracionDeTransiciones({super.key, required this.settings});
 
   final Settings settings;
-
-  /// AutoMix lo aplica `librespot` (Premium). En Free el respaldo solo sabe
-  /// hacer Crossfade, así que no se ofrece.
-  final bool admiteAutomix;
 
   Future<void> _guardar(
     BuildContext context,
@@ -35,16 +27,10 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: settings,
       builder: (context, _) {
-        // Un AutoMix guardado de una sesión Premium se muestra y se aplica
-        // como Crossfade cuando no está disponible.
-        final modo =
-            !admiteAutomix && settings.modoTransicion == ModoTransicion.automix
-            ? ModoTransicion.crossfade
-            : settings.modoTransicion;
+        final modo = settings.modoTransicion;
         final segundos = settings.crossfadeSegundos;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -59,35 +45,23 @@ class ConfiguracionDeTransiciones extends StatelessWidget {
               trailing: SelectorNeoFy<ModoTransicion>(
                 valor: modo,
                 etiquetaSemantica: 'Transiciones entre canciones',
-                opciones: [
-                  const OpcionSelector(
+                opciones: const [
+                  OpcionSelector(
                     valor: ModoTransicion.desactivado,
                     etiqueta: 'Desactivado',
                   ),
-                  const OpcionSelector(
+                  OpcionSelector(
                     valor: ModoTransicion.crossfade,
                     etiqueta: 'Crossfade',
                   ),
-                  if (admiteAutomix)
-                    const OpcionSelector(
-                      valor: ModoTransicion.automix,
-                      etiqueta: 'AutoMix',
-                    ),
                 ],
                 onChanged: (valor) => _guardar(context, valor, segundos),
               ),
             ),
-            if (modo == ModoTransicion.automix)
-              T(
-                'AutoMix ajusta la mezcla al ritmo de las canciones y usa Crossfade cuando el ritmo no coincide.',
-                style: theme.textTheme.bodySmall,
-              ),
             if (modo != ModoTransicion.desactivado) ...[
               const SizedBox(height: 8),
               DeslizadorNeoFy(
-                etiqueta: modo == ModoTransicion.automix
-                    ? 'Duración de respaldo'
-                    : 'Duración de Crossfade',
+                etiqueta: 'Duración de Crossfade',
                 textoValor: '$segundos s',
                 valor: segundos.toDouble(),
                 min: kCrossfadeMinSegundos.toDouble(),

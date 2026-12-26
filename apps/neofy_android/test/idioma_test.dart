@@ -9,7 +9,7 @@ import 'package:neofy_core/traducciones_ui.dart';
 void main() {
   // Iguales en todos los idiomas, o que no se ven.
   const iguales = {
-    'NeoFy', 'Preview', 'AutoMix', 'Premium', 'Free', 'Figtree', 'NeoFy (android music player)',
+    'NeoFy', 'Preview', 'Premium', 'Free', 'Figtree', 'NeoFy (android music player)',
     'NeoFy-actualizacion.apk', 'ERROR:', 'Performed by', 'Written by', 'Produced by',
     'Accept', 'Accept-Language', 'Skia.setResourceCacheMaxBytes', 'Authorization', 'Content-Type',
   };

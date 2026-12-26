@@ -1,9 +1,10 @@
 ## Features
 
 - Usa «Últimas primero» para invertir una lista.
+- Verás las novedades una sola vez al actualizar.
 
 ## Fixes
 
 - Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.
 - El botón de reproducción respeta el orden elegido.
-- El actualizador ignora las versiones sin APK.
+- Si usabas AutoMix, Crossfade conserva los segundos elegidos.

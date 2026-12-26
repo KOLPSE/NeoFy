@@ -149,7 +149,6 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
                 opciones: {
                   'desactivado': tr('Desactivado'),
                   'crossfade': tr('Crossfade'),
-                  'automix': 'AutoMix',
                 },
                 onCambio: (v) => s.ajustes.fijarTransicion(v, s.ajustes.segundosTransicion),
               ),

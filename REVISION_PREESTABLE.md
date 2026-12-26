@@ -1,6 +1,6 @@
 # NeoFy · Revisión previa a Stable
 
-**Recomendación de salida** · Mantener la revisión en privado hasta repetir el arranque en el Samsung Galaxy A54 con la sesión habitual, contrastar las coincidencias dudosas y decidir qué hacer con AutoMix. Ninguno de estos pasos requiere borrar los datos del usuario.
+**Decisión posterior a la revisión** · El [plan de la Preview 1.7.3.137](PLAN_PREVIEW_137.md) recoge la validación previa a Stable. AutoMix queda retirado. Las configuraciones antiguas conservan su duración al migrar a Crossfade. Se mantiene pendiente comprobar el arranque en el Samsung Galaxy A54 con la sesión habitual y contrastar las coincidencias dudosas.
 
 ## Alcance comprobado
 
@@ -23,7 +23,7 @@ Los sufijos corresponden a 1.7.3. El corte se asigna por el árbol de la etiquet
 
 | Corte | Cambio que llega a la .136 o efecto sustituido | Comprobación o riesgo pendiente |
 | --- | --- | --- |
-| .100 | AutoMix en Premium, Crossfade de respaldo y empaquetado Linux | Stable lo retiró expresamente. Decidir su inclusión antes de mezclar ramas |
+| .100 | AutoMix en Premium, Crossfade de respaldo y empaquetado Linux | Stable lo retiró expresamente. Se retira también en la .137 |
 | .102 | Primer diseño Experimental y cierre del temporizador de letras | El diseño evoluciona al actual NeoFy. Probar cambios rápidos de vista |
 | .103 | Alineación, tamaños y controles unificados | Revisar escalado y ventanas estrechas |
 | .104 | Inicio por secciones, chips, transición de pista y letras a pantalla completa | Comprobar filas vacías, títulos largos y cambio de pista |
@@ -114,7 +114,7 @@ Una segunda ejecución en Windows detectó una carrera al reabrir la caché de d
 | --- | --- | --- |
 | Bloqueante para Android | Comprobar el A54 con la cuenta del usuario, documentar el motivo de salida y revisar cualquier traza nativa | Inicio responde tras cargar imágenes, se puede navegar, bloquear y volver en tres arranques consecutivos |
 | Alta para escritorio | Evaluar homónimos, publicaciones con títulos distintos y grabaciones en vivo mediante una selección de ejemplos autorizados | La coincidencia correcta se encuentra o queda pendiente de elección. Nunca se cambia una selección manual en silencio |
-| Alta para Stable | Revisar el retorno de AutoMix, las transiciones y el control compartido de Connect | Política del canal decidida y probada con dos dispositivos reales y con un cambio entre Free y Premium |
+| Alta para Stable | Validar Crossfade y el control compartido de Connect | La duración se mantiene con dos dispositivos reales y al cambiar entre Free y Premium |
 | Alta para la entrega | Vincular el APK a su commit y hash y probar el actualizador antes de publicar | El artefacto es trazable y el cliente de cada plataforma encuentra su canal incluso tras varias páginas de publicaciones |
 | Media | Identificar las descargas antiguas sin ficha y ofrecer verificación o reemplazo con confirmación | Se puede revisar su procedencia sin volver a bajar toda la biblioteca ni perder copias compartidas |
 | Media | Destacar la diferencia de duración entre un episodio y los candidatos de YouTube | Un clip de pocos minutos se distingue de una conversación larga antes de elegirlo |

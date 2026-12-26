@@ -636,6 +636,7 @@ void main() {
       await t.scrollUntilVisible(find.text(fila), 120, scrollable: find.byType(Scrollable).last);
       await t.tap(find.text(fila));
       await _asentar(t);
+      if (fila == 'Transiciones') expect(find.text('AutoMix'), findsNothing);
       await t.tap(find.text(opcion).last);
       // Escribe varios archivos de verdad, uno detras de otro.
       for (var i = 0; i < 3; i++) {

@@ -1121,7 +1121,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: ConfiguracionDeTransiciones(settings: settings, admiteAutomix: false),
+            body: ConfiguracionDeTransiciones(settings: settings),
           ),
         ),
       );
@@ -1135,11 +1135,11 @@ void main() {
     testWidgets('un AutoMix guardado se muestra como Crossfade en Free', (tester) async {
       final settings = Settings(_ConfigEnMemoria());
       addTearDown(settings.dispose);
-      await settings.setTransiciones(ModoTransicion.automix, 8);
+      await settings.setTransiciones(ModoTransicion.desdeValor('automix'), 8);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: ConfiguracionDeTransiciones(settings: settings, admiteAutomix: false),
+            body: ConfiguracionDeTransiciones(settings: settings),
           ),
         ),
       );
@@ -1147,17 +1147,11 @@ void main() {
       expect(find.text('Duración de respaldo'), findsNothing);
     });
 
-    testWidgets('en Premium AutoMix sigue disponible', (tester) async {
-      final settings = Settings(_ConfigEnMemoria());
-      addTearDown(settings.dispose);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: ConfiguracionDeTransiciones(settings: settings)),
-        ),
-      );
-      await tester.tap(find.byType(SelectorNeoFy<ModoTransicion>));
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(MenuItemButton, 'AutoMix'), findsOneWidget);
+    test('los únicos modos que pueden recibir los motores son apagado y Crossfade', () {
+      expect(ModoTransicion.values.map((e) => e.name), ['desactivado', 'crossfade']);
+      expect(ModoTransicion.desdeValor('automix'), ModoTransicion.crossfade);
+      expect(ModoTransicion.desdeValor('desconocido'), ModoTransicion.desactivado);
+      expect(ModoTransicion.desdeValor(null), ModoTransicion.desactivado);
     });
   });
 }

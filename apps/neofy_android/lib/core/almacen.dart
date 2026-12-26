@@ -134,7 +134,11 @@ class Ajustes extends ChangeNotifier {
   int calidad = 160;
   int cacheMb = 256;
 
-  /// `desactivado`, `crossfade` o `automix`.
+  static String _modo(Object? valor) => switch (valor) {
+    'crossfade' || 'automix' => 'crossfade',
+    _ => 'desactivado',
+  };
+
   String transicion = 'desactivado';
   int segundosTransicion = 5;
   OrdenBiblioteca orden = OrdenBiblioteca.recientes;
@@ -160,7 +164,7 @@ class Ajustes extends ChangeNotifier {
         a.idiomaElegido = kIdiomas.containsKey(j['idioma']) ? j['idioma'] as String : '';
         if (kCalidades.containsKey(j['calidad'])) a.calidad = j['calidad'] as int;
         if (kTamanosCacheMb.contains(j['cacheMb'])) a.cacheMb = j['cacheMb'] as int;
-        if (const ['crossfade', 'automix'].contains(j['transicion'])) a.transicion = j['transicion'] as String;
+        a.transicion = _modo(j['transicion']);
         a.segundosTransicion = ((j['segundos'] as num?)?.toInt() ?? 5).clamp(1, 12);
         a.orden = OrdenBiblioteca.values.asNameMap()[j['orden']] ?? OrdenBiblioteca.recientes;
         a.fijados = [...?(j['fijados'] as List?)?.whereType<String>()];
@@ -169,6 +173,10 @@ class Ajustes extends ChangeNotifier {
           for (final MapEntry(:key, :value) in ((j['desfases'] as Map?) ?? const {}).entries)
             if (value is int) '$key': value,
         };
+        // El motor también lee un archivo propio antes de abrir Ajustes.
+        if (j['transicion'] == 'automix') {
+          await a.fijarTransicion(a.transicion, a.segundosTransicion);
+        }
       }
     } catch (_) {}
     idioma.value = idiomaEfectivo(a.idiomaElegido);
@@ -214,11 +222,11 @@ class Ajustes extends ChangeNotifier {
 
   /// El motor vuelve a leer este archivo mientras suena: se aplica al momento.
   Future<void> fijarTransicion(String modo, int segundos) async {
-    transicion = modo;
+    transicion = _modo(modo);
     segundosTransicion = segundos.clamp(1, 12);
     final f = File(p.join(_archivo.parent.path, 'transiciones'));
     final tmp = File('${f.path}.tmp');
-    await tmp.writeAsString('$modo $segundosTransicion\n', flush: true);
+    await tmp.writeAsString('$transicion $segundosTransicion\n', flush: true);
     await tmp.rename(f.path);
     await _guardar();
   }

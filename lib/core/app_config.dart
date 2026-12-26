@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.7.3.136';
+const String kVersion = '1.7.3.137';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -155,12 +155,10 @@ const kCrossfadeMaxSegundos = 12;
 
 enum ModoTransicion {
   desactivado,
-  crossfade,
-  automix;
+  crossfade;
 
   static ModoTransicion desdeValor(Object? valor) => switch (valor) {
-    'crossfade' => crossfade,
-    'automix' => automix,
+    'crossfade' || 'automix' => crossfade,
     _ => desactivado,
   };
 }

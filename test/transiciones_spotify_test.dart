@@ -12,7 +12,7 @@ class _ConfigEnMemoria extends AppConfig {
 
 void main() {
   testWidgets(
-    'Ajustes entrega Crossfade de 12 segundos y AutoMix a librespot',
+    'Ajustes activa Crossfade de 12 segundos y permite desactivarlo',
     (tester) async {
       final settings = Settings(_ConfigEnMemoria());
       final cambios = <(ModoTransicion, int)>[];
@@ -29,6 +29,7 @@ void main() {
       Future<void> elegir(String etiqueta) async {
         await tester.tap(find.byType(SelectorNeoFy<ModoTransicion>));
         await tester.pumpAndSettle();
+        expect(find.widgetWithText(MenuItemButton, 'AutoMix'), findsNothing);
         await tester.tap(find.widgetWithText(MenuItemButton, etiqueta));
         await tester.pumpAndSettle();
       }
@@ -38,11 +39,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('12 s'), findsOneWidget);
 
-      await elegir('AutoMix');
+      await elegir('Desactivado');
+      expect(find.byType(Slider), findsNothing);
       expect(cambios, [
         (ModoTransicion.crossfade, 5),
         (ModoTransicion.crossfade, 12),
-        (ModoTransicion.automix, 12),
+        (ModoTransicion.desactivado, 12),
       ]);
     },
   );
