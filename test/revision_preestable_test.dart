@@ -139,6 +139,20 @@ void main() {
         ),
         isNull,
       );
+      expect(
+        TrackMatcher.scoreCandidate(
+          pista.copyWith(name: 'Luz de enero - Radio Edit'),
+          opcion('Luz de enero'),
+        ),
+        isNotNull,
+      );
+      expect(
+        TrackMatcher.scoreCandidate(
+          pista.copyWith(artists: 'Sol, Luna'),
+          opcion('Luz de enero', canal: 'Luna'),
+        ),
+        isNotNull,
+      );
       expect(TrackMatcher.normalizeText('東京'), '東京');
       expect(
         TrackMatcher.scoreCandidate(

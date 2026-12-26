@@ -1974,6 +1974,8 @@ class PlayerController extends ChangeNotifier {
       'Spotify no permite reproducir este episodio fuera de su app '
       '(suele pasar con episodios en vídeo o exclusivos). Ábrelo en Spotify.';
 
+  static const _maxUrisPorEnvio = 500;
+
   Future<void> _reproducirUris(
     List<String> uris, {
     int? posicionMs,
@@ -1982,7 +1984,14 @@ class PlayerController extends ChangeNotifier {
     final revision = _revisionPosicion;
     destino ??= _dispositivoParaEmpezar;
     try {
-      await api.play(deviceId: destino, uris: uris, positionMs: posicionMs);
+      // Una petición con miles de canciones puede rechazarse por su tamaño.
+      await api.play(
+        deviceId: destino,
+        uris: uris.length > _maxUrisPorEnvio
+            ? uris.sublist(0, _maxUrisPorEnvio)
+            : uris,
+        positionMs: posicionMs,
+      );
       _colaLocalActiva = false;
       _albumDeRespaldoActual = null;
     } on ApiException catch (e) {

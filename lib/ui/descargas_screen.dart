@@ -67,8 +67,9 @@ class _DescargasScreenState extends State<DescargasScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       T('Descargas', style: tema.textTheme.headlineSmall),
-                      Text(
-                        '${d.canciones} · ${tamanoLegible(d.bytes)}',
+                      T(
+                        '${d.canciones == 1 ? '1 canción' : '${d.canciones} canciones'}, '
+                        '${tamanoLegible(d.bytes)}',
                         style: tema.textTheme.bodySmall,
                       ),
                     ],

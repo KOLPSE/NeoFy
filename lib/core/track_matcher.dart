@@ -601,7 +601,9 @@ class TrackMatcher {
       durationMs: mejor.durationMs,
       title: mejor.title,
       channel: mejor.autor,
-      album: mejor.album,
+      // Sin álbum propio se valoró el subtítulo: hay que recordar el mismo
+      // dato o la entrada guardada dejaría de cumplir sus condiciones.
+      album: mejor.album.isEmpty ? mejor.subtitle : mejor.album,
       confidence: mejorScore,
       verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
       isrc: track.isrc,
@@ -734,6 +736,11 @@ class TrackMatcher {
   static bool _contiene(String texto, String termino) =>
       termino.isNotEmpty && ' $texto '.contains(' $termino ');
 
+  static bool _mismaDuracion(Track t, InnertubeTrackCandidate c) =>
+      t.durationMs > 0 &&
+      (c.durationMs ?? 0) > 0 &&
+      (t.durationMs - c.durationMs!).abs() <= 5000;
+
   static String _version(String texto) => normalizeText(texto)
       .replaceAll(RegExp(r'\b(en vivo|en directo)\b'), 'live')
       .replaceAll(RegExp(r'\b(acustico|acustica)\b'), 'acoustic');
@@ -751,7 +758,12 @@ class TrackMatcher {
     for (final palabra in _palabrasProhibidas) {
       final pedida = _contiene(original, palabra);
       final encontrada = _contiene(variante, palabra);
-      if (pedida && !encontrada && !_contiene(otroAlbum, palabra)) return null;
+      if (pedida && !encontrada && !_contiene(otroAlbum, palabra)) {
+        // YouTube suele omitir «Radio Edit»: con la misma duración es la misma.
+        if (palabra != 'radio edit' || !_mismaDuracion(track, candidate)) {
+          return null;
+        }
+      }
       if (!pedida &&
           !_contiene(album, palabra) &&
           (encontrada || _contiene(otroAlbum, palabra))) {
@@ -765,15 +777,19 @@ class TrackMatcher {
     final spTitulo = titulo(track.name);
     final ytTitulo = titulo(candidate.title);
     if (spTitulo.isEmpty || ytTitulo.isEmpty) return null;
-    final autor = normalizeText(
-      track.listaDeArtistas.isNotEmpty
-          ? track.listaDeArtistas.first.name
-          : track.artists.split(',').first,
-    );
+    final artistas = [
+      for (final nombre in track.listaDeArtistas.isNotEmpty
+          ? track.listaDeArtistas.map((a) => a.name)
+          : track.artists.split(','))
+        if (normalizeText(nombre) case final n when n.isNotEmpty) n,
+    ];
     final autores = normalizeText(candidate.autor);
-    if (autor.isNotEmpty &&
-        !_contiene(autores, autor) &&
-        !ytTitulo.startsWith('$autor ')) {
+    // En una colaboración YouTube puede firmar con cualquiera de sus artistas.
+    final autor = artistas.firstWhere(
+      (a) => _contiene(autores, a) || ytTitulo.startsWith('$a '),
+      orElse: () => '',
+    );
+    if (artistas.isNotEmpty && autor.isEmpty) {
       return null;
     }
     if (spTitulo != ytTitulo) {

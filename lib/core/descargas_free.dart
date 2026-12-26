@@ -461,6 +461,7 @@ class DescargasFree extends ChangeNotifier {
 
   /// Borra las canciones de la lista que no use otra lista descargada.
   Future<void> quitar(String lista) async {
+    await cargar();
     for (final id in _pistas.keys.toList()) {
       final g = _pistas[id]!;
       if (g.listas.remove(lista) && g.listas.isEmpty) await _eliminar(id);

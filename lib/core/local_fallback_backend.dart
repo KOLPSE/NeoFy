@@ -1044,6 +1044,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     bool forceStreamRefresh = false,
     Set<String> excluirClientes = const <String>{},
   }) async {
+    AudioDePista? respaldo;
     if (!track.isEpisode && !bypassMatchCache && !forceStreamRefresh) {
       await _descargas?.cargar();
       final guardada = _descargas?.de(track.id);
@@ -1054,20 +1055,27 @@ class LocalFallbackBackend implements PlaybackBackend {
             : TrackMatcher.compatible(track, guardada.match)) {
           return guardada;
         }
+        // Una copia antigua puede no superar las comprobaciones actuales.
+        // Se busca una mejor, pero sin conexión se escucha la que hay.
+        if (elegida == null) respaldo = guardada;
       }
     }
-    final match = await _matcher.resolveTrack(
-      track,
-      bypassCache: bypassMatchCache,
-    );
-    if (match == null) return null;
-    final stream = await _streamResolver.resolve(
-      match.videoId,
-      forceRefresh: forceStreamRefresh,
-      excluirClientes: excluirClientes,
-    );
-    if (stream == null) return null;
-    return (match: match, stream: stream);
+    try {
+      final match = await _matcher.resolveTrack(
+        track,
+        bypassCache: bypassMatchCache,
+      );
+      if (match == null) return respaldo;
+      final stream = await _streamResolver.resolve(
+        match.videoId,
+        forceRefresh: forceStreamRefresh,
+        excluirClientes: excluirClientes,
+      );
+      return stream == null ? respaldo : (match: match, stream: stream);
+    } catch (_) {
+      if (respaldo != null) return respaldo;
+      rethrow;
+    }
   }
 
   void _precargarSiguienteSiExiste() {
