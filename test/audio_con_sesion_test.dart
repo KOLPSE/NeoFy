@@ -283,12 +283,14 @@ void main() {
     final expira = DateTime.now().add(const Duration(hours: 6));
     final pedidas = <String>[];
     final paso = Completer<void>();
+    final iniciada = Completer<void>();
     AudioStreamResolver nuevo() => AudioStreamResolver(
           enableYtDlpFallback: false,
           archivoCache: () => archivo,
           playerPostFn: (_, _, _, _, _) async => fail('no hace falta'),
           conSesion: (id, {excluir = const {}}) async {
             pedidas.add('$id$excluir');
+            if (!iniciada.isCompleted) iniciada.complete();
             await paso.future;
             final url = 'https://r/$id?expire=${expira.millisecondsSinceEpoch ~/ 1000}';
             return ResolvedAudioStream(
@@ -304,18 +306,22 @@ void main() {
         );
     final uno = nuevo();
     final preparando = uno.preparar('a', ligera: true);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await iniciada.future;
     final clic = uno.resolve('a');
     paso.complete();
     await preparando;
     expect((await clic)!.url, startsWith('https://r/a'));
     expect(pedidas, ['a{YTDLP}']);
-    await Future<void>.delayed(const Duration(milliseconds: 2300));
+    await uno.guardarPendientes();
 
     final dos = nuevo();
     final audio = await dos.resolve('a');
     expect(pedidas, hasLength(1));
     expect(audio!.expiresAt.difference(DateTime.now()).inHours, 5);
+    final guardando = dos.guardarPendientes();
+    dos.invalidate('a');
+    await Future.wait([guardando, dos.guardarPendientes()]);
+    expect(jsonDecode(await archivo.readAsString()), isEmpty);
     uno.dispose();
     dos.dispose();
   });

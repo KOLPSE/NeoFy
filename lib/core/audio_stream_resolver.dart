@@ -148,6 +148,8 @@ class AudioStreamResolver {
   final File? Function()? _archivoCache;
   Future<void>? _cargaCache;
   Timer? _guardadoCache;
+  Future<void> _escrituraCache = Future.value();
+  bool _cerrado = false;
   final void Function(String linea)? _anotar;
   DateTime? _inmediataDesde;
 
@@ -243,7 +245,9 @@ class AudioStreamResolver {
   ];
 
   void dispose() {
+    _cerrado = true;
     _guardadoCache?.cancel();
+    _guardadoCache = null;
     if (_ownsHttp) _http.close();
   }
 
@@ -263,6 +267,7 @@ class AudioStreamResolver {
 
   void clearCache() {
     _cache.clear();
+    _programarGuardado();
   }
 
   /// Registra un rechazo HTTP 403 sobre [clientName]: invalida la caché de
@@ -270,7 +275,7 @@ class AudioStreamResolver {
   /// enfriamiento para no elegirlo primero en las siguientes pistas.
   void reportarErrorHttp403(String clientName, {String? videoId}) {
     if (videoId != null && videoId.isNotEmpty) {
-      _cache.remove(videoId);
+      invalidate(videoId);
     }
     if (clientName.isEmpty) return;
     if (_clientePreferido == clientName) {
@@ -506,11 +511,22 @@ class AudioStreamResolver {
   }
 
   void _programarGuardado() {
-    if (_archivoCache == null) return;
+    if (_archivoCache == null || _cerrado) return;
     _guardadoCache?.cancel();
-    _guardadoCache = Timer(const Duration(seconds: 2), () async {
+    _guardadoCache = Timer(const Duration(seconds: 2), () {
+      unawaited(guardarPendientes());
+    });
+  }
+
+  /// Al salir o actualizar, no perder los últimos cambios del intervalo
+  /// de guardado ni escribir dos veces a la vez en el mismo temporal.
+  Future<void> guardarPendientes() {
+    if (_guardadoCache == null) return _escrituraCache;
+    _guardadoCache!.cancel();
+    _guardadoCache = null;
+    return _escrituraCache = _escrituraCache.then((_) async {
       try {
-        final f = _archivoCache();
+        final f = _archivoCache?.call();
         if (f == null) return;
         final tmp = File('${f.path}.tmp');
         await tmp.writeAsString(jsonEncode([

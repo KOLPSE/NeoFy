@@ -906,6 +906,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     await _sidecar.stop();
     await _librespot.stop();
     await _audioFallbackSidecar.stop();
+    await _streamResolver.guardarPendientes().timeout(
+      const Duration(seconds: 2), onTimeout: () {},
+    );
     await _mpris.stop();
     await _smtc.stop();
     try {
