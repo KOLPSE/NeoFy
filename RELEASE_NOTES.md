@@ -1,20 +1,18 @@
 ## Features
 
-- Encuentra tu música en Descargas y abre su carpeta.
-- Usa «Últimas primero» para invertir una lista.
-- Elige el audio de YouTube desde los tres puntos o la ficha de un pódcast.
+- Escucha música sin Premium con el audio de YouTube.
+- Descarga playlists, álbumes y favoritas si no tienes Premium.
+- Corrige una canción equivocada desde «Elegir en YouTube».
+- Nuevo diseño con modo claro u oscuro, color de acento y letras a pantalla completa. Reducido y Clásico siguen en Ajustes.
+- «Últimas primero» invierte playlists, álbumes, favoritas y descargas.
+- La vista Descargas permite buscar, ordenar y abrir la carpeta con tu música.
+- En la ficha de un pódcast puedes elegir su audio en YouTube si no tienes Premium.
 
 ## Fixes
 
+- Las canciones mezcladas con Crossfade ya no se cortan.
+- La música deja de entrecortarse en Linux.
+- NeoFy usa menos memoria al navegar y reproducir.
 - Menos confusiones entre originales, remixes y canciones con el mismo título.
-- Las listas y las descargas conservan el orden elegido.
-- Si usabas AutoMix, Crossfade conserva los segundos elegidos.
-
-## Android
-
-- Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.
-- El actualizador ignora las versiones sin APK.
-
-## Actualización
-
-- Verás las novedades una sola vez al actualizar. La selección de audio y Descargas están disponibles en escritorio Free.
+- Las descargas antiguas siguen sonando aunque YouTube no responda.
+- El actualizador encuentra la versión estable aunque haya muchas Previews.
