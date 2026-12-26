@@ -84,17 +84,32 @@ class Updater extends ChangeNotifier {
     _apk = null;
     _cambiar(EstadoActualizacion.buscando);
     try {
-      final res = await _http
-          .get(uriReleases(), headers: {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 15));
-      if (_disposed || generacion != _generacion) return;
-      if (res.statusCode == 404) return _cambiar(EstadoActualizacion.alDia);
-      if (res.statusCode != 200) {
-        throw tr('El servidor de actualizaciones respondió {n}', {'n': res.statusCode});
+      Map<String, dynamic>? release;
+      final uri = uriReleases();
+      for (var pagina = 1; pagina <= 10; pagina++) {
+        final res = await _http.get(
+          pagina == 1 ? uri : uri.replace(queryParameters: {
+            ...uri.queryParameters, 'page': '$pagina',
+          }),
+          headers: {'Accept': 'application/json'},
+        ).timeout(const Duration(seconds: 15));
+        if (_disposed || generacion != _generacion) return;
+        if (res.statusCode == 404) break;
+        if (res.statusCode != 200) {
+          throw tr('El servidor de actualizaciones respondió {n}', {'n': res.statusCode});
+        }
+        final decoded = jsonDecode(res.body);
+        if (decoded is! List) throw tr('Respuesta inesperada del servidor');
+        // Las publicaciones de escritorio pueden no incluir un APK.
+        release = seleccionarRelease([
+          for (final item in decoded.whereType<Map<String, dynamic>>())
+            if (urlApk(item) != null) item,
+        ], canalConsulta);
+        if (release != null || decoded.length < 20 ||
+            res.headers['x-next-page'] == '') {
+          break;
+        }
       }
-      final decoded = jsonDecode(res.body);
-      if (decoded is! List) throw tr('Respuesta inesperada del servidor');
-      final release = seleccionarRelease(decoded, canalConsulta);
       if (release == null) return _cambiar(EstadoActualizacion.alDia);
 
       final version = ((release['tag_name'] as String?) ?? '').replaceFirst(

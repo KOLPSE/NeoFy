@@ -247,6 +247,26 @@ class Motor extends ChangeNotifier {
     return null;
   }
 
+  Future<bool> instalacionActualizada() async {
+    try {
+      return await _m.invokeMethod<bool>('instalacionActualizada') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<String?> ultimoCierre() async {
+    try {
+      return await _m.invokeMethod<String>('ultimoCierre');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<int> memoriaKb() async => await _m.invokeMethod<int>('memoria') ?? 0;
 
   /// Recoge lo que ya no se usa en Dart, Java y el motor, y se lo devuelve al sistema.

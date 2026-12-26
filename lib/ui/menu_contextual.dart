@@ -12,6 +12,7 @@ import 'now_playing_bar.dart' show formatMs;
 import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
+import 'version_audio.dart';
 
 /// Devuelve el enlace web público equivalente a un URI de Spotify (`spotify:tipo:id`).
 String? urlWebSpotifyDeUri(String uri) {
@@ -203,6 +204,25 @@ class RegionContextual extends StatelessWidget {
 }
 
 /// Opciones contextuales estándar para una canción o episodio.
+List<OpcionEnSitio> opcionesAudio(BuildContext context, Track pista) {
+  final versiones = VersionesAudio.de(context, pista);
+  if (versiones == null) return const [];
+  final ruta = versiones.player.descargas?.rutaDe(pista.id);
+  return [
+    OpcionEnSitio(
+      icono: Icons.video_library_outlined,
+      texto: 'Elegir en YouTube',
+      onTap: () => unawaited(versiones.mostrar(context, pista)),
+    ),
+    if (ruta != null)
+      OpcionEnSitio(
+        icono: Icons.file_copy_outlined,
+        texto: 'Copiar ruta del archivo',
+        onTap: () => unawaited(copiarRuta(context, ruta)),
+      ),
+  ];
+}
+
 List<OpcionEnSitio> accionesContextualesDePista(
   BuildContext context, {
   required Track pista,
@@ -217,6 +237,7 @@ List<OpcionEnSitio> accionesContextualesDePista(
         texto: 'Reproducir',
         onTap: actions.onPlay!,
       ),
+    ...opcionesAudio(context, pista),
     if (actions.onQueue != null)
       OpcionEnSitio(
         icono: Icons.queue_music,

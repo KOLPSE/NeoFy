@@ -46,6 +46,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - RELEASE_NOTES.md
     # Windows quiere .ico y Linux .png: un .ico en Linux no lo pinta ni GTK ni
     # el indicador de la bandeja. Los dos salen del mismo dibujo.
     - assets/tray.ico

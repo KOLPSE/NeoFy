@@ -9,6 +9,7 @@ import 'package:neofy_android/core/canal.dart';
 import 'package:neofy_android/core/motor.dart';
 import 'package:neofy_android/core/updater.dart';
 import 'package:neofy_android/core/web_api.dart';
+import 'package:neofy_core/novedades.dart';
 
 Map<String, dynamic> release(String tag, {List<String> enlaces = const []}) => {
   'tag_name': tag,
@@ -21,6 +22,22 @@ Map<String, dynamic> release(String tag, {List<String> enlaces = const []}) => {
 };
 
 void main() {
+  test('al actualizar sin cuenta ni ajustes se ven las novedades una sola vez', () async {
+    final dir = Directory.systemTemp.createTempSync('neofy-anterior');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    Future<Novedades?> leer() => Novedades.pendientes(
+      directorio: dir,
+      version: '1.7.3.136',
+      compilacion: 'prueba',
+      archivosPrevios: const ['ajustes.json'],
+      instalacionActualizada: true,
+      leerNotas: () async => '## Fixes\n- Inicio',
+    );
+    final aviso = (await leer())!;
+    expect(aviso.correcciones, ['Inicio']);
+    await aviso.marcarVistas();
+    expect(await leer(), isNull);
+  });
   mainReintentos();
   group('versiones (mismas reglas que Desktop)', () {
     test('esMasNueva compara tramo a tramo', () {
@@ -65,6 +82,24 @@ void main() {
       expect(Updater.urlApk(release('v1', enlaces: ['http://git.neogex.xyz/a.apk'])), isNull);
       expect(Updater.urlApk(release('v1', enlaces: ['https://otro.example/a.apk'])), isNull);
       expect(Updater.urlApk(release('v1', enlaces: ['https://git.neogex.xyz/a.exe'])), isNull);
+    });
+
+    test('omite las releases de escritorio y elige el último APK del canal', () async {
+      final u = Updater(
+        motor: Motor(),
+        cliente: _ClienteFalso([
+          jsonEncode([for (var i = 0; i < 20; i++) release('v1.7.3.${150-i}')]),
+          jsonEncode([
+            release('v1.7.3.130'),
+            release('v1.7.3.126', enlaces: ['https://git.neogex.xyz/x/NeoFy-126.apk']),
+          ]),
+        ]),
+        versionActual: '1.7.3.120',
+      );
+      addTearDown(u.dispose);
+      await u.buscar();
+      expect(u.estado, EstadoActualizacion.disponible);
+      expect(u.versionDisponible, '1.7.3.126');
     });
 
     test('la consulta usa %2F sin volver a escapar', () {

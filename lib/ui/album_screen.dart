@@ -47,6 +47,17 @@ class AlbumScreen extends StatefulWidget {
 class _AlbumScreenState extends State<AlbumScreen> {
   final _scroll = ScrollController();
   List<Track> _tracks = const [];
+  final _filtro = TextEditingController();
+  OrdenPistas _orden = OrdenPistas.defecto;
+  bool _ascendente = true;
+
+  void _cambiarOrden(OrdenPistas columna) {
+    final nuevo = alternarOrdenPistas(_orden, _ascendente, columna);
+    setState(() {
+      _orden = nuevo.orden;
+      _ascendente = nuevo.ascendente;
+    });
+  }
   bool _cargando = true;
   String? _error;
   bool _guardado = false;
@@ -94,6 +105,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
 
   @override
   void dispose() {
+    _filtro.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -143,7 +155,11 @@ class _AlbumScreenState extends State<AlbumScreen> {
         tamano: tamano,
       );
 
-  List<String> get _uris => [for (final t in _tracks) t.uri];
+  bool get _usarContexto => widget.album.uri.isNotEmpty &&
+      _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
+
+  Future<void> _reproducir(List<Track> pistas, [int desde = 0]) =>
+      widget.player.playLista([for (final t in pistas) t.uri], desde: desde, pistas: pistas);
 
   Artist? get _artistaDelDisco {
     final origen = widget.artistaOrigen;
@@ -211,8 +227,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
     ];
   }
 
-  Widget _construirTile(int i, String? currentUri, bool sonando) {
-    final t = _tracks[i];
+  Widget _construirTile(int i, List<Track> visibles, String? currentUri, bool sonando) {
+    final t = visibles[i];
     final experimental = EstiloNeoFy.de(context).esExperimental;
     return TrackTile(
       track: t,
@@ -224,14 +240,14 @@ class _AlbumScreenState extends State<AlbumScreen> {
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
       actions: TrackActions(
-        onPlay: () => widget.album.uri.isNotEmpty
+        onPlay: () => _usarContexto
             ? widget.player.playContext(
                 widget.album.uri,
                 offset: i,
                 offsetUri: t.uri,
                 pista: t,
               )
-            : widget.player.playLista(_uris, desde: i, pistas: _tracks),
+            : _reproducir(visibles, i),
         onPause: () => unawaited(widget.player.togglePlay()),
         onQueue: () async {
           await widget.player.addToQueue(t.uri);
@@ -262,11 +278,19 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 ),
               ]
             : const <ArtistaDePista>[]);
-    final onReproducir = _tracks.isEmpty && widget.album.uri.isEmpty
+    final visibles = filtrarYOrdenarPistas(_tracks,
+        consulta: _filtro.text, columna: _orden, ascendente: _ascendente);
+    final barra = BarraFiltroYOrdenPistas(
+      controlador: _filtro, total: _tracks.length, visibles: visibles.length,
+      orden: _orden, onCambiarConsulta: (_) => setState(() {}),
+      onInvertir: () => _cambiarOrden(OrdenPistas.inverso),
+      onRestablecerOrden: () => _cambiarOrden(OrdenPistas.defecto),
+    );
+    final onReproducir = visibles.isEmpty && !_usarContexto
         ? null
-        : () => widget.album.uri.isNotEmpty
+        : () => _usarContexto
             ? widget.player.playContext(widget.album.uri)
-            : widget.player.playLista(_uris);
+            : _reproducir(visibles);
 
     if (experimental) {
       final artistasWidget = listaArtistas.isNotEmpty
@@ -350,6 +374,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
                   ),
                 ),
               ),
+              if (_tracks.isNotEmpty) SliverToBoxAdapter(child: barra),
               SliverPersistentHeader(
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
@@ -357,6 +382,9 @@ class _AlbumScreenState extends State<AlbumScreen> {
                   builder: (context, _, _) => EncabezadoPistas(
                     margenExterno: MedidasTablaPistas.margenExterno,
                     mostrarAlbum: false,
+                    orden: _orden,
+                    ascendente: _ascendente,
+                    onCambiarOrden: _cambiarOrden,
                     totalFilas: _tracks.length,
                   ),
                 ),
@@ -382,14 +410,14 @@ class _AlbumScreenState extends State<AlbumScreen> {
                     ),
                   ),
                 )
-              else if (_tracks.isEmpty)
+              else if (visibles.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: T(
-                        'Este disco no tiene canciones que enseñar.',
+                        _tracks.isEmpty ? 'Este disco no tiene canciones que enseñar.' : 'Sin coincidencias.',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -400,9 +428,9 @@ class _AlbumScreenState extends State<AlbumScreen> {
               else ...[
                 SliverList.builder(
                   addAutomaticKeepAlives: false,
-                  itemCount: _tracks.length,
+                  itemCount: visibles.length,
                   itemBuilder: (context, i) =>
-                      _construirTile(i, currentUri, sonando),
+                      _construirTile(i, visibles, currentUri, sonando),
                 ),
                 if ((widget.album.releaseDate?.isNotEmpty ?? false) ||
                     widget.album.copyrights.isNotEmpty ||
@@ -548,12 +576,13 @@ class _AlbumScreenState extends State<AlbumScreen> {
           ),
         ),
         const Divider(height: 1),
-        Expanded(child: _lista(theme)),
+        if (_tracks.isNotEmpty) barra,
+        Expanded(child: _lista(theme, visibles)),
       ],
     );
   }
 
-  Widget _lista(ThemeData theme) {
+  Widget _lista(ThemeData theme, List<Track> visibles) {
     if (_cargando) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(
@@ -587,8 +616,8 @@ class _AlbumScreenState extends State<AlbumScreen> {
         final sonando = widget.player.state.isPlaying;
         return ListView.builder(
           addAutomaticKeepAlives: false,
-          itemCount: _tracks.length,
-          itemBuilder: (context, i) => _construirTile(i, currentUri, sonando),
+          itemCount: visibles.length,
+          itemBuilder: (context, i) => _construirTile(i, visibles, currentUri, sonando),
         );
       },
     );

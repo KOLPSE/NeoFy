@@ -3,6 +3,8 @@
 /// falta alguno.
 const Map<String, Map<String, String>> kTraduccionesMovil = {
   'en': {
+    'Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.': 'Home loads artwork gradually and can recover after a crash.',
+    'Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.': 'Home opened without artwork after a crash. Pull down to reload it.',
     'Abre Spotify o NeoFy en otro dispositivo de tu cuenta para verlo aquí.': 'Open Spotify or NeoFy on another device with your account to see it here.',
     'Abrir reproductor': 'Open player',
     'Actualizaciones': 'Updates',
@@ -206,6 +208,8 @@ const Map<String, Map<String, String>> kTraduccionesMovil = {
     'Álbumes': 'Albums',
   },
   'fr': {
+    'Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.': 'L’accueil charge les pochettes progressivement et peut se rétablir après un arrêt.',
+    'Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.': 'Accueil sans pochettes après un arrêt. Tirez vers le bas pour les recharger.',
     'Abre Spotify o NeoFy en otro dispositivo de tu cuenta para verlo aquí.': 'Ouvre Spotify ou NeoFy sur un autre appareil de ton compte pour le voir ici.',
     'Abrir reproductor': 'Ouvrir le lecteur',
     'Actualizaciones': 'Mises à jour',
@@ -409,6 +413,8 @@ const Map<String, Map<String, String>> kTraduccionesMovil = {
     'Álbumes': 'Albums',
   },
   'de': {
+    'Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.': 'Die Startseite lädt Cover nach und nach und kann sich nach einem Absturz erholen.',
+    'Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.': 'Nach einem Absturz werden keine Cover angezeigt. Zum Laden nach unten ziehen.',
     'Abre Spotify o NeoFy en otro dispositivo de tu cuenta para verlo aquí.': 'Öffne Spotify oder NeoFy auf einem anderen Gerät mit deinem Konto, um es hier zu sehen.',
     'Abrir reproductor': 'Player öffnen',
     'Actualizaciones': 'Updates',
@@ -612,6 +618,8 @@ const Map<String, Map<String, String>> kTraduccionesMovil = {
     'Álbumes': 'Alben',
   },
   'pt': {
+    'Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.': 'O Início carrega as capas aos poucos e pode recuperar após uma falha.',
+    'Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.': 'Início sem capas após uma falha. Puxe para baixo para recarregar.',
     'Abre Spotify o NeoFy en otro dispositivo de tu cuenta para verlo aquí.': 'Abre o Spotify ou o NeoFy noutro dispositivo da tua conta para o veres aqui.',
     'Abrir reproductor': 'Abrir leitor',
     'Actualizaciones': 'Atualizações',
@@ -815,6 +823,8 @@ const Map<String, Map<String, String>> kTraduccionesMovil = {
     'Álbumes': 'Álbuns',
   },
   'it': {
+    'Inicio carga las portadas poco a poco y puede recuperarse tras un cierre.': 'La Home carica gradualmente le copertine e può riprendersi dopo un arresto.',
+    'Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.': 'Home senza copertine dopo una chiusura. Scorri verso il basso per ricaricarle.',
     'Abre Spotify o NeoFy en otro dispositivo de tu cuenta para verlo aquí.': 'Apri Spotify o NeoFy su un altro dispositivo del tuo account per vederlo qui.',
     'Abrir reproductor': 'Apri il lettore',
     'Actualizaciones': 'Aggiornamenti',

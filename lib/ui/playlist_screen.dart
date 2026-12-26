@@ -142,6 +142,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       _orden = next.orden;
       _ascendente = next.ascendente;
     });
+    if (_orden != OrdenPistas.defecto && _hasMore) unawaited(_loadMore());
   }
 
   Future<void> _loadMore() async {
@@ -179,7 +180,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         if (_hasMore && _error == null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && _scroll.hasClients &&
-                (_tracks.isEmpty || _scroll.position.maxScrollExtent == 0)) {
+                (_orden != OrdenPistas.defecto || _filtro.text.trim().isNotEmpty ||
+                    _tracks.isEmpty || _scroll.position.maxScrollExtent == 0)) {
               unawaited(_loadMore());
             }
           });
@@ -198,6 +200,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       await _loadMore();
       if (_error != null) break;
     }
+    if (_hasMore) throw StateError('La playlist está incompleta.');
     return List.of(_tracks);
   }
 
@@ -276,6 +279,25 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     }());
   }
 
+  bool get _ordenOriginal =>
+      _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
+
+  Future<void> _reproducir(List<Track> visibles, {int? indice}) async {
+    if (_ordenOriginal || (_orden == OrdenPistas.defecto && indice != null)) {
+      final t = indice == null ? null : visibles[indice];
+      final posicion = t == null ? null : _tracks.indexOf(t);
+      return widget.player.playContext(widget.playlist.uri, offset: posicion,
+          offsetUri: t?.uri, pista: t);
+    }
+    if (_hasMore) {
+      _toast(_error == null ? 'Espera a que termine de cargar la lista.' :
+          'No se ha podido leer la lista de canciones.');
+      return;
+    }
+    await widget.player.playLista([for (final p in visibles) p.uri],
+        desde: indice ?? 0, pistas: visibles);
+  }
+
   Widget _construirTile(
     int i,
     List<Track> visibles,
@@ -297,27 +319,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       isCurrent: currentUri != null && currentUri == t.uri,
       isPlaying: sonando,
       actions: TrackActions(
-        onPlay: () {
-          if (_orden == OrdenPistas.defecto) {
-            final idxReal = _tracks.indexOf(t);
-            unawaited(
-              widget.player.playContext(
-                widget.playlist.uri,
-                offset: idxReal >= 0 ? idxReal : null,
-                offsetUri: t.uri,
-                pista: t,
-              ),
-            );
-          } else {
-            unawaited(
-              widget.player.playLista(
-                [for (final p in visibles) p.uri],
-                desde: i,
-                pistas: visibles,
-              ),
-            );
-          }
-        },
+        onPlay: () => unawaited(_reproducir(visibles, indice: i)),
         onPause: () => unawaited(widget.player.togglePlay()),
         onQueue: () async {
           await widget.player.addToQueue(t.uri);
@@ -342,14 +344,18 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     final estilo = EstiloNeoFy.de(context);
     final nocturno = estilo.usaInterfazNocturna;
     final experimental = estilo.esExperimental;
-    final visibles = experimental
-        ? filtrarYOrdenarPistas(
-            _tracks,
-            consulta: _filtro.text,
-            columna: _orden,
-            ascendente: _ascendente,
-          )
-        : _tracks;
+    final visibles = filtrarYOrdenarPistas(_tracks,
+        consulta: _filtro.text, columna: _orden, ascendente: _ascendente);
+    final barra = BarraFiltroYOrdenPistas(
+      controlador: _filtro, total: _tracks.length, visibles: visibles.length,
+      orden: _orden,
+      onCambiarConsulta: (_) {
+        setState(() {});
+        if (_filtro.text.trim().isNotEmpty && _hasMore) unawaited(_loadMore());
+      },
+      onInvertir: () => _cambiarOrden(OrdenPistas.inverso),
+      onRestablecerOrden: () => _cambiarOrden(OrdenPistas.defecto),
+    );
     final seguir = PlaylistFollowButton(
       estiloSpotify: experimental,
       followed: widget.followed,
@@ -364,11 +370,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       lista: widget.playlist.uri,
       pistas: _tracks,
       todas: _todasLasPistas,
+      listaCompleta: !_hasMore,
       tamano: experimental ? 30 : 22,
     );
 
     if (experimental) {
-      final mostrarSpinner = _loading && _filtro.text.trim().isEmpty;
+      final mostrarSpinner = _loading;
       return ListenableBuilder(
         listenable: Listenable.merge([widget.player.currentUri, widget.player]),
         builder: (context, _) {
@@ -395,7 +402,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     fijaArriba: encogimiento > 0,
                     tituloCompacto: widget.playlist.name,
                     onPlay: () => unawaited(
-                      widget.player.playContext(widget.playlist.uri),
+                      _reproducir(visibles),
                     ),
                     onShuffle: () => unawaited(
                       widget.player.ciclarModoAleatorio(likes: widget.likes),
@@ -422,9 +429,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                               playlist: widget.playlist,
                               onPlay: widget.playlist.uri.isNotEmpty
                                   ? () => unawaited(
-                                        widget.player.playContext(
-                                          widget.playlist.uri,
-                                        ),
+                                        _reproducir(visibles),
                                       )
                                   : null,
                             );
@@ -440,16 +445,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               ),
               if (_tracks.isNotEmpty)
                 SliverToBoxAdapter(
-                  child: BarraFiltroYOrdenPistas(
-                    controlador: _filtro,
-                    total: _tracks.length,
-                    visibles: visibles.length,
-                    orden: _orden,
-                    onCambiarConsulta: (_) => setState(() {}),
-                    onRestablecerOrden: () =>
-                        _cambiarOrden(OrdenPistas.defecto),
-                  ),
+                  child: barra,
                 ),
+              if (_loading && !_ordenOriginal)
+                const SliverToBoxAdapter(child: LinearProgressIndicator(minHeight: 2)),
               SliverPersistentHeader(
                 pinned: true,
                 delegate: SliverCabeceraFijaDelegate(
@@ -464,7 +463,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                   ),
                 ),
               ),
-              if (_error != null && _tracks.isEmpty)
+              if (_error != null && visibles.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
@@ -474,7 +473,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     ),
                   ),
                 )
-              else if (_tracks.isNotEmpty && visibles.isEmpty)
+              else if (!_loading && _tracks.isNotEmpty && visibles.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
@@ -530,9 +529,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
             portada: widget.playlist.art,
             titulo: Text(widget.playlist.name),
             detalle: T(_detalleConteo()),
-            onPlay: () => widget.player.playContext(widget.playlist.uri),
+            onPlay: () => _reproducir(visibles),
             acciones: [seguir, descargar],
           ),
+          if (_tracks.isNotEmpty) barra,
           EncabezadoPistas(totalFilas: _totalFilas),
         ] else
           Padding(
@@ -567,7 +567,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         children: [
                           FilledButton.icon(
                             onPressed: () =>
-                                widget.player.playContext(widget.playlist.uri),
+                                _reproducir(visibles),
                             icon: const Icon(Icons.play_arrow),
                             label: T('Reproducir'),
                           ),
@@ -582,7 +582,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               ],
             ),
           ),
+        if (!nocturno && _tracks.isNotEmpty) barra,
         if (!nocturno) const Divider(height: 1),
+        if (_loading && !_ordenOriginal) const LinearProgressIndicator(minHeight: 2),
         Expanded(
           child: _error != null && _tracks.isEmpty
               ? Center(
@@ -605,9 +607,9 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                     return ListView.builder(
                       addAutomaticKeepAlives: false,
                       controller: _scroll,
-                      itemCount: _tracks.length + (_loading || _error != null ? 1 : 0),
+                      itemCount: visibles.length + (_loading || _error != null ? 1 : 0),
                       itemBuilder: (context, i) {
-                        if (i >= _tracks.length) {
+                        if (i >= visibles.length) {
                           if (_error != null) return _errorConReintento(theme);
                           return const Padding(
                             padding: EdgeInsets.all(16),
@@ -623,7 +625,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         }
                         return _construirTile(
                           i,
-                          _tracks,
+                          visibles,
                           currentUri,
                           sonando,
                           nocturno,

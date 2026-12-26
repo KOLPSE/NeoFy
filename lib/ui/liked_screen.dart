@@ -165,6 +165,15 @@ class _LikedScreenState extends State<LikedScreen> {
     _toast('Todavía no sé el id de tu cuenta; espera un momento.');
   }
 
+  Future<void> _reproducirVista(List<Track> visibles, int indice) async {
+    if (widget.likes.cargandoBiblioteca) {
+      _toast('Espera a que termine de cargar la lista.');
+      return;
+    }
+    await widget.player.playLista([for (final t in visibles) t.uri],
+        desde: indice, pistas: visibles);
+  }
+
   String _textoProgreso(LikedStore likes) {
     if (likes.biblioteca.isEmpty) {
       return likes.cargandoBiblioteca ? 'Cargando…' : 'Tu biblioteca guardada';
@@ -204,21 +213,8 @@ class _LikedScreenState extends State<LikedScreen> {
       onPlay: () {
         if (esOrdenOriginal) {
           unawaited(_play(offset: i));
-        } else if (_orden == OrdenPistas.defecto &&
-            widget.player.currentUserId != null) {
-          final idxOriginal = likes.biblioteca.indexOf(t);
-          unawaited(_play(offset: idxOriginal >= 0 ? idxOriginal : null));
         } else {
-          final fin =
-              (i + 100 > visibles.length) ? visibles.length : i + 100;
-          final pistas = visibles.sublist(i, fin);
-          unawaited(
-            widget.player.playLista(
-              [for (final t in pistas) t.uri],
-              desde: 0,
-              pistas: pistas,
-            ),
-          );
+          unawaited(_reproducirVista(visibles, i));
         }
       },
       onPause: () => unawaited(widget.player.togglePlay()),
@@ -271,26 +267,29 @@ class _LikedScreenState extends State<LikedScreen> {
       animation: widget.likes,
       builder: (context, _) {
         final likes = widget.likes;
-        final visibles = experimental
-            ? filtrarYOrdenarPistas(
-                likes.biblioteca,
-                consulta: _filtro.text,
-                columna: _orden,
-                ascendente: _ascendente,
-              )
-            : likes.biblioteca;
+        final visibles = filtrarYOrdenarPistas(likes.biblioteca,
+            consulta: _filtro.text, columna: _orden, ascendente: _ascendente);
+        final barra = BarraFiltroYOrdenPistas(
+          controlador: _filtro, total: likes.biblioteca.length, visibles: visibles.length,
+          orden: _orden, onCambiarConsulta: (_) => setState(() {}),
+          onInvertir: () => _cambiarOrden(OrdenPistas.inverso),
+          onRestablecerOrden: () => _cambiarOrden(OrdenPistas.defecto),
+        );
         final esOrdenOriginal =
             _orden == OrdenPistas.defecto && _filtro.text.trim().isEmpty;
 
+        Future<void> reproducir() => esOrdenOriginal ? _play() : _reproducirVista(visibles, 0);
         final descargar = BotonDescarga(
           player: widget.player,
           lista: 'favoritas',
           pistas: likes.biblioteca,
+          listaCompleta: likes.bibliotecaCompleta,
           todas: () async {
             while (likes.cargandoBiblioteca) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
             }
             await likes.cargarBiblioteca();
+            if (!likes.bibliotecaCompleta) throw StateError('Biblioteca incompleta');
             return List.of(likes.biblioteca);
           },
           tamano: experimental ? 30 : 22,
@@ -355,7 +354,7 @@ class _LikedScreenState extends State<LikedScreen> {
                         fijaArriba: encogimiento > 0,
                         tituloCompacto: 'Canciones que te gustan',
                         traducirTituloCompacto: true,
-                        onPlay: () => _play(),
+                        onPlay: reproducir,
                         onShuffle: () => unawaited(
                           widget.player.ciclarModoAleatorio(likes: likes),
                         ),
@@ -376,15 +375,7 @@ class _LikedScreenState extends State<LikedScreen> {
                     ),
                   if (likes.biblioteca.isNotEmpty)
                     SliverToBoxAdapter(
-                      child: BarraFiltroYOrdenPistas(
-                        controlador: _filtro,
-                        total: likes.biblioteca.length,
-                        visibles: visibles.length,
-                        orden: _orden,
-                        onCambiarConsulta: (_) => setState(() {}),
-                        onRestablecerOrden: () =>
-                            _cambiarOrden(OrdenPistas.defecto),
-                      ),
+                      child: barra,
                     ),
                   SliverPersistentHeader(
                     pinned: true,
@@ -458,7 +449,7 @@ class _LikedScreenState extends State<LikedScreen> {
                 ),
                 titulo: const T('Canciones que te gustan'),
                 detalle: T(_textoProgreso(likes)),
-                onPlay: () => _play(),
+                onPlay: reproducir,
                 acciones: [
                   descargar,
                   IconButton(
@@ -470,6 +461,7 @@ class _LikedScreenState extends State<LikedScreen> {
                   ),
                 ],
               ),
+              if (likes.biblioteca.isNotEmpty) barra,
               EncabezadoPistas(totalFilas: _totalFilas(likes)),
             ] else
               Padding(
@@ -517,7 +509,7 @@ class _LikedScreenState extends State<LikedScreen> {
                           Row(
                             children: [
                               FilledButton.icon(
-                                onPressed: () => _play(),
+                                onPressed: reproducir,
                                 icon: const Icon(Icons.play_arrow),
                                 label: T('Reproducir'),
                               ),
@@ -541,6 +533,7 @@ class _LikedScreenState extends State<LikedScreen> {
                   ],
                 ),
               ),
+            if (!nocturno && likes.biblioteca.isNotEmpty) barra,
             if (likes.cargandoBiblioteca)
               LinearProgressIndicator(
                 minHeight: 2,

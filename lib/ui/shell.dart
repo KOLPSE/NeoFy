@@ -33,6 +33,7 @@ import 'atajos.dart';
 import 'boton_descarga.dart';
 import 'cristal.dart';
 import 'desplegable_en_sitio.dart';
+import 'descargas_screen.dart';
 import 'botones_transporte.dart' show estiloBotonBarraSpotify;
 import 'fila_biblioteca_spotify.dart';
 import 'paneles_neofy.dart';
@@ -62,6 +63,7 @@ enum _View {
   search,
   queue,
   liked,
+  descargas,
   playlist,
   artist,
   album,
@@ -872,12 +874,12 @@ class _AppShellState extends State<AppShell> {
                           AnimatedBuilder(
                             animation: _escuchaSidebar,
                             builder: (context, _) =>
-                                _SelectorDeReproductor<(String?, bool)>(
+                                _SelectorDeReproductor<(String?, bool, bool)>(
                               player: widget.player,
                               selector: (p) =>
-                                  (p.state.contextUri, p.state.isPlaying),
+                                  (p.state.contextUri, p.state.isPlaying, p.descargas != null),
                               builder: (context, estadoRepro) {
-                                final (playingContextUri, isPlaying) =
+                                final (playingContextUri, isPlaying, _) =
                                     estadoRepro;
                                 return _Sidebar(
                                     playlists: _playlists,
@@ -2168,6 +2170,8 @@ class _AppShellState extends State<AppShell> {
           api: widget.api,
           player: widget.player,
         );
+      case _View.descargas:
+        return DescargasScreen(player: widget.player, likes: widget.likes);
       case _View.liked:
         return LikedScreen(
           api: widget.api,
@@ -3050,6 +3054,8 @@ class _Sidebar extends StatelessWidget {
               settings: settings,
               admiteAutomix: player.isPremium,
             ),
+            if (player.descargas case final descargas?)
+              EspacioDeDescargas(descargas: descargas),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
           ],
         ],
@@ -3123,6 +3129,13 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        if (player.descargas != null)
+          _NavTile(
+            icon: Icons.download_done_rounded,
+            label: 'Descargas',
+            selected: view == _View.descargas,
+            onTap: () => onSelectView(_View.descargas),
           ),
         if (!experimental) ...[
           if (!nocturno) ...[
@@ -4396,6 +4409,13 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onSelectView(_View.search),
           ),
         ],
+      if (player.descargas != null)
+        _IconoRail(
+          icon: Icons.download_done_rounded,
+          label: 'Descargas',
+          selected: view == _View.descargas,
+          onTap: () => onSelectView(_View.descargas),
+        ),
         _conDropDePistaEnMeGusta(
           context,
           child: _IconoRail(
@@ -4495,6 +4515,13 @@ class _Sidebar extends StatelessWidget {
     final albumes = albumesBiblioteca;
 
     final elementos = <Widget>[
+      if (player.descargas != null)
+        _IconoRail(
+          icon: Icons.download_done_rounded,
+          label: 'Descargas',
+          selected: view == _View.descargas,
+          onTap: () => onSelectView(_View.descargas),
+        ),
       _conDropDePistaEnMeGusta(
         context,
         child: Padding(

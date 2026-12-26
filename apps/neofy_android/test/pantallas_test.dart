@@ -346,6 +346,25 @@ void main() {
     await _desmontar(t);
   });
 
+  testWidgets('tras un cierre, Inicio ligero sigue permitiendo navegar y recargar portadas', (t) async {
+    final s = await _montar(t, tam: const Size(360, 780), conectar: false);
+    s.inicio.inicioLigero = true;
+    _conectar(s);
+    await _asentar(t);
+    expect(find.byType(SinPortadas), findsOneWidget);
+    expect(find.descendant(of: find.byType(SinPortadas), matching: find.byType(Image)), findsNothing);
+    await t.tap(find.text('Biblioteca'));
+    await _asentar(t);
+    await t.tap(find.text('Inicio').last);
+    await _asentar(t);
+    await t.widget<RefreshIndicator>(find.byType(RefreshIndicator).first).onRefresh();
+    await _asentar(t);
+    expect(find.byType(SinPortadas), findsNothing);
+    expect(find.byType(Image), findsWidgets);
+    expect(t.takeException(), isNull);
+    await _desmontar(t);
+  });
+
   testWidgets('recorrido completo', (t) async {
     final s = await _montar(t);
     _sonar(s);
@@ -488,6 +507,25 @@ void main() {
     expect(_ordenes.last.$1, 'cargarPistas');
     expect(_ordenes.last.$2, startsWith('0|spotify:track:t5'));
     expect(s.motor.contextoUri, 'spotify:playlist:nueva');
+    expect(t.takeException(), isNull);
+    await _desmontar(t);
+  });
+
+  testWidgets('Últimas primero carga la última página antes de reproducir', (t) async {
+    await _montar(t);
+    await t.tap(find.text('Biblioteca'));
+    await _asentar(t);
+    await t.tap(find.text('Para conducir').last);
+    await _asentar(t);
+    await t.tap(find.byTooltip('Ordenar'));
+    await _asentar(t);
+    await t.tap(find.text('Últimas primero'));
+    for (var i = 0; i < 12 && find.text('Canción 998').evaluate().isEmpty; i++) {
+      await _asentar(t);
+    }
+    expect(find.text('Canción 998'), findsOneWidget);
+    await t.tap(find.text('Canción 998'));
+    expect(_ordenes.last.$2, startsWith('0|spotify:track:t998'));
     expect(t.takeException(), isNull);
     await _desmontar(t);
   });

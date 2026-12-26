@@ -64,7 +64,10 @@ class _PestanaInicioState extends State<PestanaInicio> {
           children: [
             FondoAmbiental(y: _y, color: kColorInicio),
             RefreshIndicator(
-              onRefresh: () => s.inicio.cargar(forzar: true),
+              onRefresh: () {
+                s.inicio.inicioLigero = false;
+                return s.inicio.cargar(forzar: true);
+              },
               child: ListenableBuilder(
                 listenable: Listenable.merge([s.inicio, _conexion]),
                 builder: (context, _) {
@@ -75,7 +78,7 @@ class _PestanaInicioState extends State<PestanaInicio> {
                     for (final t in i.recientes)
                       if (!enAccesos.contains(t.uri)) t,
                   ];
-                  return CustomScrollView(
+                  final lista = CustomScrollView(
                     key: const PageStorageKey('inicio'),
                     physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
@@ -119,6 +122,11 @@ class _PestanaInicioState extends State<PestanaInicio> {
                           child: Center(child: CircularProgressIndicator()),
                         )
                       else ...[
+                        if (i.inicioLigero)
+                          SliverToBoxAdapter(child: Padding(
+                            padding: const EdgeInsets.all(kMargen),
+                            child: Text(tr('Inicio sin portadas tras un cierre. Desliza hacia abajo para recuperarlas.')),
+                          )),
                         SliverToBoxAdapter(child: _Accesos(accesos)),
                         // Sus títulos ya vienen en el idioma de la app.
                         for (final (titulo, items) in i.secciones)
@@ -131,6 +139,9 @@ class _PestanaInicioState extends State<PestanaInicio> {
                       const SliverToBoxAdapter(child: SizedBox(height: 24)),
                     ],
                   );
+                  return i.inicioLigero
+                      ? SinPortadas(child: lista)
+                      : lista;
                 },
               ),
             ),

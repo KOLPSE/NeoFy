@@ -28,6 +28,7 @@ class MatchEntry {
     required this.verifiedAtMs,
     this.durationMs,
     this.isrc,
+    this.album = '',
   });
 
   final String spotifyTrackId;
@@ -38,16 +39,18 @@ class MatchEntry {
   final int confidence;
   final int verifiedAtMs;
   final String? isrc;
+  final String album;
 
   Map<String, dynamic> toJson() => {
-        'videoId': videoId,
-        if (durationMs != null) 'durationMs': durationMs,
-        'title': title,
-        'channel': channel,
-        'confidence': confidence,
-        'verifiedAt': verifiedAtMs,
-        if (isrc != null && isrc!.isNotEmpty) 'isrc': isrc,
-      };
+    'videoId': videoId,
+    if (durationMs != null) 'durationMs': durationMs,
+    'title': title,
+    'channel': channel,
+    if (album.isNotEmpty) 'album': album,
+    'confidence': confidence,
+    'verifiedAt': verifiedAtMs,
+    if (isrc != null && isrc!.isNotEmpty) 'isrc': isrc,
+  };
 
   static MatchEntry? fromJson(String spotifyTrackId, Map<String, dynamic> m) {
     final vid = (m['videoId'] as String?)?.trim();
@@ -58,6 +61,7 @@ class MatchEntry {
       durationMs: (m['durationMs'] as num?)?.toInt(),
       title: (m['title'] as String?) ?? '',
       channel: (m['channel'] as String?) ?? '',
+      album: (m['album'] as String?) ?? '',
       confidence: (m['confidence'] as num?)?.toInt() ?? 0,
       verifiedAtMs: (m['verifiedAt'] as num?)?.toInt() ?? 0,
       isrc: m['isrc'] as String?,
@@ -89,6 +93,12 @@ class InnertubeTrackCandidate {
   final bool isSong;
   final bool isOfficialVideo;
   final String subtitle;
+
+  String get autor => artists.isNotEmpty
+      ? artists.join(', ')
+      : channel.isNotEmpty
+      ? channel
+      : subtitle;
 }
 
 /// Cache en disco (`match_cache.json`) con auto-curacion de correspondencias
@@ -98,7 +108,50 @@ class MatchCache {
     Directory Function()? cacheDirResolver,
     this._maxAge = const Duration(days: 30),
     this._persistToDisk = true,
-  }) : _cacheDirResolver = cacheDirResolver ?? cacheDir;
+    Directory Function()? directorioPreferencias,
+  }) : _cacheDirResolver = cacheDirResolver ?? cacheDir,
+       _directorioPreferencias =
+           directorioPreferencias ?? cacheDirResolver ?? appDataDir;
+
+  // Las elecciones del usuario no caducan ni se expulsan al llenar la caché.
+  final Directory Function() _directorioPreferencias;
+  final _elegidas = <String, MatchEntry>{};
+  Future<void> _cambio = Future.value();
+
+  File get _preferencias =>
+      File(p.join(_directorioPreferencias().path, 'versiones_audio.json'));
+
+  Future<MatchEntry?> elegida(String uri) async {
+    await _ensureLoaded();
+    return _elegidas[uri];
+  }
+
+  Future<void> elegir(String uri, MatchEntry? entrada) async {
+    await _ensureLoaded();
+    final cambio = _cambio.then((_) async {
+      final nuevas = Map.of(_elegidas);
+      if (entrada == null) {
+        nuevas.remove(uri);
+      } else {
+        nuevas[uri] = entrada;
+      }
+      if (_persistToDisk) {
+        final destino = _preferencias;
+        await destino.parent.create(recursive: true);
+        final tmp = File('${destino.path}.tmp');
+        await tmp.writeAsString(
+          jsonEncode({for (final e in nuevas.entries) e.key: e.value.toJson()}),
+          flush: true,
+        );
+        await tmp.rename(destino.path);
+      }
+      _elegidas
+        ..clear()
+        ..addAll(nuevas);
+    });
+    _cambio = cambio.catchError((_) {});
+    await cambio;
+  }
 
   final Directory Function() _cacheDirResolver;
   final Duration _maxAge;
@@ -128,6 +181,25 @@ class MatchCache {
     if (!_persistToDisk) {
       _loaded = true;
       return;
+    }
+    try {
+      if (await _preferencias.exists()) {
+        final mapa = jsonDecode(await _preferencias.readAsString()) as Map;
+        for (final e in mapa.entries) {
+          try {
+            final uri = e.key as String;
+            final entrada = MatchEntry.fromJson(
+              uri.split(':').last,
+              (e.value as Map).cast<String, dynamic>(),
+            );
+            if (entrada != null) _elegidas[uri] = entrada;
+          } catch (_) {
+            // Una preferencia ilegible no afecta a las demás.
+          }
+        }
+      }
+    } catch (_) {
+      // La selección automática sigue disponible.
     }
     try {
       final f = await _archivo();
@@ -234,26 +306,22 @@ class MatchCache {
   }
 }
 
-typedef InnertubeSearchPostFn = Future<Map<String, dynamic>?> Function(
-  String query, {
-  String? params,
-});
+typedef InnertubeSearchPostFn =
+    Future<Map<String, dynamic>?> Function(String query, {String? params});
 
 /// Motor de correspondencia exacta entre pistas de Spotify y YouTube Music.
 ///
 /// Sigue la cascada:
+/// Las elecciones explícitas tienen prioridad. Los episodios sólo admiten esa vía.
 /// 1. Cache persistente `match_cache.json`.
 /// 2. Busqueda por ISRC (`external_ids.isrc`) cuando existe.
 /// 3. Busqueda `WEB_REMIX` filtrada por `Songs` (`EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D`).
-/// 4. Respaldo `WEB_REMIX` sin filtro (podcasts, bandas sonoras, versiones raras).
+/// 4. Respaldo `WEB_REMIX` sin filtro (bandas sonoras, versiones raras).
 class TrackMatcher {
-  TrackMatcher({
-    MatchCache? cache,
-    http.Client? httpClient,
-    this._searchFn,
-  })  : _cache = cache ?? MatchCache(),
-        _http = httpClient ?? http.Client(),
-        _ownsHttp = httpClient == null;
+  TrackMatcher({MatchCache? cache, http.Client? httpClient, this._searchFn})
+    : _cache = cache ?? MatchCache(),
+      _http = httpClient ?? http.Client(),
+      _ownsHttp = httpClient == null;
 
   final MatchCache _cache;
   final http.Client _http;
@@ -283,6 +351,19 @@ class TrackMatcher {
     'reaction',
     'tutorial',
     'teaser',
+    'mashup',
+    'bootleg',
+    'extended',
+    'radio edit',
+    'club mix',
+    'dub mix',
+    'speed up',
+    'spedup',
+    'en directo',
+    'unplugged',
+    'version karaoke',
+    'lo fi',
+    'tribute',
   ];
 
   static const Map<String, String> _diacriticos = <String, String>{
@@ -318,6 +399,43 @@ class TrackMatcher {
     if (_ownsHttp) _http.close();
   }
 
+  /// El selector permite buscar por otro título y conserva el orden de
+  /// relevancia del proveedor. Una versión manual puede ser un vídeo, un
+  /// directo o un episodio que jamás deberíamos seleccionar automáticamente.
+  Future<List<InnertubeTrackCandidate>> opciones(String texto) async {
+    if (texto.trim().isEmpty) return const [];
+    final respuesta = await _postSearch(texto.trim(), params: null);
+    if (respuesta == null) throw const HttpException('Búsqueda no disponible');
+    final unicos = <String, InnertubeTrackCandidate>{};
+    for (final c in parseSearchCandidates(respuesta)) {
+      final previo = unicos[c.videoId];
+      if (previo == null || (previo.channel.isEmpty && c.channel.isNotEmpty)) {
+        unicos[c.videoId] = c;
+      }
+    }
+    return unicos.values.toList(growable: false);
+  }
+
+  Future<void> elegir(Track t, InnertubeTrackCandidate? opcion) async {
+    if (t.uri.isEmpty || t.id.isEmpty) throw ArgumentError('Falta la pista');
+    await _cache.elegir(
+      t.uri,
+      opcion == null
+          ? null
+          : MatchEntry(
+              spotifyTrackId: t.id,
+              videoId: opcion.videoId,
+              title: opcion.title,
+              channel: opcion.autor,
+              album: opcion.album,
+              durationMs: opcion.durationMs,
+              confidence: 100,
+              verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+    );
+    await _cache.invalidate(t.id);
+  }
+
   /// Resuelve una pista de Spotify al `MatchEntry` mas fiable.
   ///
   /// Deduplica peticiones concurrentes sobre la misma pista.
@@ -328,15 +446,20 @@ class TrackMatcher {
     final clave = _clavePista(track);
     if (clave.isEmpty) return null;
 
+    final elegida = await _cache.elegida(track.uri);
+    // Un episodio jamás pasa por el buscador automático de canciones.
+    if (elegida != null || track.isEpisode) return elegida;
     if (!bypassCache && track.id.isNotEmpty) {
       final hit = await _cache.get(track.id);
-      if (hit != null) return hit;
+      if (hit != null && compatible(track, hit)) return hit;
     }
 
     final activa = _enVuelo[clave];
     if (activa != null) return activa;
 
-    final futura = _resolverInterno(track);
+    final futura = _resolverInterno(
+      track,
+    ).then((auto) async => await _cache.elegida(track.uri) ?? auto);
     _enVuelo[clave] = futura;
     try {
       return await futura;
@@ -408,23 +531,20 @@ class TrackMatcher {
     if (consulta.isEmpty) return null;
 
     // 2. Filtro especifico Songs en WEB_REMIX.
-    final enCanciones = await (cancionesAdelantada ??
-        _buscarYValorar(
-          track,
-          consulta,
-          params: kInnertubeSearchSongsParams,
-        ));
+    final enCanciones =
+        await (cancionesAdelantada ??
+            _buscarYValorar(
+              track,
+              consulta,
+              params: kInnertubeSearchSongsParams,
+            ));
     if (enCanciones != null && enCanciones.confidence >= 45) {
       await _guardarSiTieneId(track, enCanciones);
       return enCanciones;
     }
 
-    // 3. Respaldo sin filtro (podcasts, conciertos declarados o OSTs).
-    final general = await _buscarYValorar(
-      track,
-      consulta,
-      params: null,
-    );
+    // 3. Respaldo sin filtro (conciertos declarados o bandas sonoras).
+    final general = await _buscarYValorar(track, consulta, params: null);
     final mejor = _elegirMejor(enCanciones, general);
     if (mejor != null) {
       await _guardarSiTieneId(track, mejor);
@@ -478,11 +598,10 @@ class TrackMatcher {
     return MatchEntry(
       spotifyTrackId: track.id,
       videoId: mejor.videoId,
-      durationMs: mejor.durationMs ?? (track.durationMs > 0 ? track.durationMs : null),
+      durationMs: mejor.durationMs,
       title: mejor.title,
-      channel: mejor.artists.isNotEmpty
-          ? mejor.artists.join(', ')
-          : mejor.channel,
+      channel: mejor.autor,
+      album: mejor.album,
       confidence: mejorScore,
       verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
       isrc: track.isrc,
@@ -565,6 +684,8 @@ class TrackMatcher {
     return t.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
+  static final _letraODigito = RegExp(r'[\p{L}\p{N}\s]', unicode: true);
+
   static String normalizeText(String input) {
     final sb = StringBuffer();
     for (final rune in input.toLowerCase().runes) {
@@ -572,7 +693,7 @@ class TrackMatcher {
       final mapped = _diacriticos[ch];
       if (mapped != null) {
         sb.write(mapped);
-      } else if (RegExp(r'[a-z0-9\s]').hasMatch(ch)) {
+      } else if (_letraODigito.hasMatch(ch)) {
         sb.write(ch);
       } else {
         sb.write(' ');
@@ -595,16 +716,89 @@ class TrackMatcher {
     return Duration(hours: h, minutes: m, seconds: s).inMilliseconds;
   }
 
-  /// Puntua un candidato frente a la pista de Spotify.
-  ///
-  /// Devuelve `null` si la diferencia de duracion supera los 15 segundos
-  /// (filtro duro para evitar versiones extendidas, previews o mixes largos).
+  static bool compatible(Track t, MatchEntry m) {
+    if (t.isrc != null && m.isrc != null && t.isrc != m.isrc) return false;
+    return scoreCandidate(
+          t,
+          InnertubeTrackCandidate(
+            videoId: m.videoId,
+            title: m.title,
+            channel: m.channel,
+            album: m.album,
+            durationMs: m.durationMs,
+          ),
+        ) !=
+        null;
+  }
+
+  static bool _contiene(String texto, String termino) =>
+      termino.isNotEmpty && ' $texto '.contains(' $termino ');
+
+  static String _version(String texto) => normalizeText(texto)
+      .replaceAll(RegExp(r'\b(en vivo|en directo)\b'), 'live')
+      .replaceAll(RegExp(r'\b(acustico|acustica)\b'), 'acoustic');
+
+  /// Duración y tipo de resultado sólo desempatan coincidencias plausibles.
+  /// Una búsqueda por ISRC tampoco garantiza que cada fila sea esa grabación.
   static int? scoreCandidate(Track track, InnertubeTrackCandidate candidate) {
+    if (track.isEpisode) return null;
+    final original = _version(track.name);
+    final variante = _version(candidate.title);
+    final album = _version(track.album);
+    final otroAlbum = _version(
+      candidate.album.isEmpty ? candidate.subtitle : candidate.album,
+    );
+    for (final palabra in _palabrasProhibidas) {
+      final pedida = _contiene(original, palabra);
+      final encontrada = _contiene(variante, palabra);
+      if (pedida && !encontrada && !_contiene(otroAlbum, palabra)) return null;
+      if (!pedida &&
+          !_contiene(album, palabra) &&
+          (encontrada || _contiene(otroAlbum, palabra))) {
+        return null;
+      }
+    }
+    // El recinto y el año de un directo pueden aparecer sólo en una ficha.
+    String titulo(String nombre) => _version(
+      cleanTrackTitle(nombre),
+    ).replaceFirst(RegExp(r' live (?:at|on|in|from|en) .+$'), ' live');
+    final spTitulo = titulo(track.name);
+    final ytTitulo = titulo(candidate.title);
+    if (spTitulo.isEmpty || ytTitulo.isEmpty) return null;
+    final autor = normalizeText(
+      track.listaDeArtistas.isNotEmpty
+          ? track.listaDeArtistas.first.name
+          : track.artists.split(',').first,
+    );
+    final autores = normalizeText(candidate.autor);
+    if (autor.isNotEmpty &&
+        !_contiene(autores, autor) &&
+        !ytTitulo.startsWith('$autor ')) {
+      return null;
+    }
+    if (spTitulo != ytTitulo) {
+      final limpio = ytTitulo
+          .replaceAll(
+            RegExp(
+              r'\b(official (music )?(video|audio)|lyrics?|visualizer|audio oficial|video oficial)\b',
+            ),
+            ' ',
+          )
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final sinArtista = autor.isNotEmpty && limpio.startsWith('$autor ')
+          ? limpio.substring(autor.length + 1)
+          : limpio;
+      if (spTitulo != sinArtista &&
+          (_tokenOverlap(spTitulo, sinArtista) < 0.8 ||
+              _tokenOverlap(sinArtista, spTitulo) < 0.65)) {
+        return null;
+      }
+    }
     if (track.durationMs > 0 &&
-        candidate.durationMs != null &&
-        candidate.durationMs! > 0) {
-      final diffSec = (track.durationMs - candidate.durationMs!).abs() / 1000.0;
-      if (diffSec > 15.0) return null;
+        (candidate.durationMs ?? 0) > 0 &&
+        (track.durationMs - candidate.durationMs!).abs() > 15000) {
+      return null;
     }
 
     var score = 0;
@@ -640,62 +834,14 @@ class TrackMatcher {
     }
 
     // 3. Similitud de titulo.
-    final spTitulo = normalizeText(cleanTrackTitle(track.name));
-    final ytTitulo = normalizeText(cleanTrackTitle(candidate.title));
-    if (spTitulo.isNotEmpty && ytTitulo.isNotEmpty) {
-      if (spTitulo == ytTitulo) {
-        score += 30;
-      } else {
-        final overlap = _tokenOverlap(spTitulo, ytTitulo);
-        if (overlap >= 0.8) {
-          score += 22;
-        } else if (overlap >= 0.5) {
-          score += 12;
-        } else if (ytTitulo.contains(spTitulo) || spTitulo.contains(ytTitulo)) {
-          score += 10;
-        }
-      }
-    }
+    score += spTitulo == ytTitulo ? 30 : 20;
+    if (autor.isNotEmpty && _contiene(autores, autor)) score += 25;
 
-    // 4. Coincidencia de artista principal.
-    final spArtists = track.listaDeArtistas.isNotEmpty
-        ? track.listaDeArtistas.map((a) => normalizeText(a.name))
-        : track.artists.split(',').map(normalizeText);
-    final ytArtistsTexto = normalizeText(
-      '${candidate.artists.join(' ')} ${candidate.channel} ${candidate.subtitle}',
-    );
-    var artistaCoincide = false;
-    for (final art in spArtists) {
-      if (art.isEmpty) continue;
-      if (ytArtistsTexto.contains(art)) {
-        artistaCoincide = true;
-        break;
-      }
-    }
-    if (artistaCoincide) score += 25;
-
-    // 5. Coincidencia de album.
+    // 4. Coincidencia de album.
     final spAlbum = normalizeText(track.album);
     final ytAlbum = normalizeText('${candidate.album} ${candidate.subtitle}');
     if (spAlbum.isNotEmpty && ytAlbum.contains(spAlbum)) {
       score += 15;
-    }
-
-    // 6. Penalizacion contextual por palabras prohibidas si el original de
-    // Spotify NO las contiene.
-    final contextoOriginal = normalizeText(
-      '${track.name} ${track.album}',
-    );
-    final contextoCandidato = normalizeText(
-      '${candidate.title} ${candidate.subtitle}',
-    );
-    for (final palabra in _palabrasProhibidas) {
-      if (contextoOriginal.contains(palabra)) continue;
-      final patron = RegExp('\\b${RegExp.escape(palabra)}\\b');
-      if (patron.hasMatch(contextoCandidato)) {
-        score -= 60;
-        break;
-      }
     }
 
     return score;
@@ -724,7 +870,8 @@ class TrackMatcher {
       if (c is! Map) continue;
       final m = c.cast<String, dynamic>();
       if (m['musicCardShelfRenderer'] is Map) {
-        final card = (m['musicCardShelfRenderer'] as Map).cast<String, dynamic>();
+        final card = (m['musicCardShelfRenderer'] as Map)
+            .cast<String, dynamic>();
         final top = _parsearCardShelfTop(card);
         if (top != null) salida.add(top);
         final inner = card['contents'];
@@ -798,9 +945,9 @@ class TrackMatcher {
     if (onTap is Map && onTap['watchEndpoint'] is Map) {
       final w = onTap['watchEndpoint'] as Map;
       videoId = w['videoId']?.toString();
-      videoType = w['watchEndpointMusicSupportedConfigs']
-              ?['watchEndpointMusicConfig']?['musicVideoType']
-          ?.toString();
+      videoType =
+          w['watchEndpointMusicSupportedConfigs']?['watchEndpointMusicConfig']?['musicVideoType']
+              ?.toString();
     }
     if ((videoId == null || videoId.isEmpty) && card['buttons'] is List) {
       for (final b in card['buttons'] as List) {
@@ -809,9 +956,9 @@ class TrackMatcher {
         final w = cmd is Map ? cmd['watchEndpoint'] : null;
         if (w is Map && w['videoId'] != null) {
           videoId = w['videoId'].toString();
-          videoType ??= w['watchEndpointMusicSupportedConfigs']
-                  ?['watchEndpointMusicConfig']?['musicVideoType']
-              ?.toString();
+          videoType ??=
+              w['watchEndpointMusicSupportedConfigs']?['watchEndpointMusicConfig']?['musicVideoType']
+                  ?.toString();
           break;
         }
       }
@@ -835,7 +982,7 @@ class TrackMatcher {
     if (raw is! Map) return null;
     final m = raw['musicResponsiveListItemRenderer'] is Map
         ? (raw['musicResponsiveListItemRenderer'] as Map)
-            .cast<String, dynamic>()
+              .cast<String, dynamic>()
         : raw.cast<String, dynamic>();
     final flexCols = m['flexColumns'];
     if (flexCols is! List || flexCols.isEmpty) return null;
@@ -846,16 +993,16 @@ class TrackMatcher {
       if (watch is! Map) return;
       final vid = watch['videoId']?.toString().trim();
       if (vid != null && vid.isNotEmpty) videoId ??= vid;
-      final vt = watch['watchEndpointMusicSupportedConfigs']
-              ?['watchEndpointMusicConfig']?['musicVideoType']
-          ?.toString();
+      final vt =
+          watch['watchEndpointMusicSupportedConfigs']?['watchEndpointMusicConfig']?['musicVideoType']
+              ?.toString();
       if (vt != null && vt.isNotEmpty) videoType ??= vt;
     }
 
     final navRaiz = m['navigationEndpoint'];
     if (navRaiz is Map) revisarWatch(navRaiz['watchEndpoint']);
-    final overlay = m['overlay']?['musicItemThumbnailOverlayRenderer']
-        ?['content']?['musicPlayButtonRenderer']?['playNavigationEndpoint'];
+    final overlay =
+        m['overlay']?['musicItemThumbnailOverlayRenderer']?['content']?['musicPlayButtonRenderer']?['playNavigationEndpoint'];
     if (overlay is Map) revisarWatch(overlay['watchEndpoint']);
 
     var titulo = '';
@@ -883,9 +1030,9 @@ class TrackMatcher {
           final browse = nav['browseEndpoint'];
           if (browse is Map) {
             final bid = browse['browseId']?.toString() ?? '';
-            final pageType = browse['browseEndpointContextSupportedConfigs']
-                    ?['browseEndpointContextMusicConfig']?['pageType']
-                ?.toString();
+            final pageType =
+                browse['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType']
+                    ?.toString();
             final limpio = txt.trim();
             if (limpio.isEmpty) continue;
             if (pageType == 'MUSIC_PAGE_TYPE_ARTIST' || bid.startsWith('UC')) {
@@ -924,7 +1071,8 @@ class TrackMatcher {
     duracionMs ??= _extraerDuracionDeTexto(subtitle);
 
     final channel = artistas.isNotEmpty ? artistas.first : '';
-    final isSong = videoType == 'MUSIC_VIDEO_TYPE_ATV' ||
+    final isSong =
+        videoType == 'MUSIC_VIDEO_TYPE_ATV' ||
         (videoType == null && artistas.isNotEmpty && album.isNotEmpty);
 
     return InnertubeTrackCandidate(

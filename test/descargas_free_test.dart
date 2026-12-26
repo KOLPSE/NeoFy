@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,7 +17,9 @@ import 'package:neofy/core/spotify_api.dart';
 import 'package:neofy/core/temas.dart';
 import 'package:neofy/core/temas_incluidos.dart';
 import 'package:neofy/core/track_matcher.dart';
+import 'package:neofy/core/liked_store.dart';
 import 'package:neofy/ui/boton_descarga.dart';
+import 'package:neofy/ui/descargas_screen.dart';
 
 import 'soporte/free_web.dart';
 
@@ -103,6 +106,72 @@ void main() {
     expect(File(audio.stream.url.substring(5)).lengthSync(), peso);
   });
 
+  test('la biblioteca conserva metadatos, admite índices antiguos y aísla entradas rotas', () async {
+    final d = crear(red());
+    await d.descargar('L', () async => [_pista('a'), _pista('b'), _pista('c')]);
+    final indice = File('${dir.path}/descargas.json');
+    final mapa = jsonDecode(await indice.readAsString()) as Map;
+    mapa['a'].remove('pista');
+    mapa['b'] = 'dañada';
+    await indice.writeAsString(jsonEncode(mapa));
+    final otra = crear(red());
+    await otra.cargar();
+    expect(otra.pistas.map((t) => t.name), ['a', 'Canción c']);
+    expect(otra.carpeta, dir.absolute.path);
+    expect(File(otra.rutaDe('c')!).lengthSync(), peso);
+    await otra.descartar('c');
+    expect(jsonDecode(await indice.readAsString()), isNot(contains('c')));
+    d.dispose();
+    otra.dispose();
+  });
+
+  test('el orden en Descargas no depende de la velocidad de cada transferencia', () async {
+    final segunda = Completer<void>();
+    final d = crear(MockClient((r) async {
+      if (r.url.path.endsWith('/a')) {
+        await segunda.future;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      } else {
+        segunda.complete();
+      }
+      return http.Response.bytes([1, 2, 3], 200);
+    }));
+    await d.descargar('L', () async => [_pista('a'), _pista('b')]);
+    expect(d.pistas.map((t) => t.id), ['a', 'b']);
+    final abiertas = crear(red());
+    await abiertas.cargar();
+    expect(abiertas.pistas.map((t) => t.id), ['a', 'b']);
+    d.dispose();
+    abiertas.dispose();
+  });
+
+  test('un rango repetido o incompleto no se publica como una descarga correcta', () async {
+    final d = crear(MockClient((_) async => http.Response.bytes(
+        [1,2], 206, headers: {'content-range': 'bytes 1-2/3'})));
+    expect(await d.descargar('L', () async => [_pista('a')]), contains('1 canción'));
+    expect(d.canciones, 0);
+    expect(dir.listSync().where((f) => f.path.endsWith('.parte')), isEmpty);
+    d.dispose();
+  });
+
+  test('una descarga en vuelo no puede restaurar una versión descartada', () async {
+    final inicio = Completer<void>();
+    final seguir = Completer<void>();
+    final d = crear(red(), buscar: (t, {renovar = false}) async {
+      inicio.complete();
+      await seguir.future;
+      return _audio(t.id);
+    });
+    final pendiente = d.descargar('L', () async => [_pista('a')]);
+    await inicio.future;
+    await d.descartar('a');
+    seguir.complete();
+    await pendiente;
+    expect(d.de('a'), isNull);
+    expect(d.canciones, 0);
+    d.dispose();
+  });
+
   test('avisa de las que fallan y solo repite esas', () async {
     final pistas = [_pista('a'), _pista('b')];
     var buscadas = <String>[];
@@ -158,6 +227,38 @@ void main() {
     final aviso = await una.descargar('L', () async => muchas.take(4).toList());
     expect(aviso, contains('1 canción'));
     expect(una.canciones, 3);
+  });
+
+  testWidgets('Descargas muestra, localiza y filtra las copias guardadas', (t) async {
+    final config = ConfigFreeTest();
+    final auth = SpotifyAuth(config);
+    final api = SpotifyApi(auth);
+    final likes = LikedStore(api: api, auth: auth, directorio: dir);
+    final d = (await t.runAsync(() async {
+      final copias = crear(MockClient((_) async => http.Response.bytes([1, 2, 3], 200)));
+      await copias.descargar('L', () async => [_pista('a'), _pista('b')]);
+      return copias;
+    }))!;
+    final player = PlayerController(api, config)
+      ..isPremium = false
+      ..conectarFallbackBackend(_Motor())
+      ..descargasFree = d;
+    await t.pumpWidget(MaterialApp(
+      theme: construirThemeData(temaNeoFyExperimental),
+      home: Scaffold(body: DescargasScreen(player: player, likes: likes)),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Abrir carpeta'), findsOneWidget);
+    expect(find.text('Canción a'), findsOneWidget);
+    expect(find.text('Canción b'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'Canción b');
+    await t.pumpAndSettle();
+    expect(find.text('Canción a'), findsNothing);
+    expect(d.rutaDe('b'), endsWith('b.m4a'));
+    await t.pumpWidget(const SizedBox());
+    player.dispose();
+    likes.dispose();
+    d.dispose();
   });
 
   testWidgets('el botón descarga la lista, muestra el avance y la quita', (t) async {

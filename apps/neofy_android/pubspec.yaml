@@ -26,6 +26,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - RELEASE_NOTES.md
     - assets/neofy.png
     - assets/licencias/
   fonts:

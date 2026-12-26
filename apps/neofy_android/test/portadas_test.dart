@@ -9,6 +9,30 @@ import 'package:http/testing.dart';
 import 'package:neofy_android/core/portadas.dart';
 
 void main() {
+  test('Inicio limita las descargas simultáneas y descarta archivos demasiado grandes', () async {
+    final dir = Directory.systemTemp.createTempSync('portadas');
+    var activas = 0;
+    var pico = 0;
+    Portadas.abrir(dir, cliente: MockClient((r) async {
+      activas++;
+      if (activas > pico) pico = activas;
+      await Future<void>.delayed(const Duration(milliseconds: 12));
+      activas--;
+      return http.Response.bytes(List.filled(r.url.path == '/grande' ? 6 << 20 : 80, 1), 200);
+    }));
+    addTearDown(() {
+      Portadas.cerrar();
+      dir.deleteSync(recursive: true);
+    });
+    final archivos = await Future.wait([
+      for (var i = 0; i < 12; i++) Portadas.archivo('https://portada.test/$i'),
+    ]);
+    expect(pico, inInclusiveRange(1, 3));
+    expect(archivos, hasLength(12));
+    await expectLater(Portadas.archivo('https://portada.test/grande'), throwsA(anything));
+    expect(dir.listSync().where((f) => f.path.endsWith('.tmp')), isEmpty);
+  });
+
   testWidgets('una portada se baja una sola vez, aunque se vacie la memoria', (t) async {
     await t.runAsync(() async {
       final g = ui.PictureRecorder();

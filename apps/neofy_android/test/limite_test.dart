@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:neofy_android/core/despensa.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -106,6 +109,19 @@ void main() {
     final r = vistas.firstWhere((r) => r.url.host == 'api-partner.spotify.com');
     expect(r.headers['Authorization'], 'Bearer sesion');
     expect(r.headers['client-token'], 'cliente');
+  });
+
+  test('una caché de Inicio incompatible no impide conectar ni repoblar las secciones', () async {
+    final dir = Directory.systemTemp.createTempSync('inicio');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final despensa = Despensa(dir);
+    await despensa.poner('inicio', {'secciones': [{'t': 7, 'i': 'antigua'}]});
+    final (api, _) = crear();
+    final inicio = InicioStore(api, despensa: despensa);
+    await inicio.verGuardado();
+    expect(inicio.vacio, isTrue);
+    await inicio.cargar();
+    expect(inicio.secciones.single.$1, 'Hecho para ti');
   });
 
   test('sin red, Inicio avisa del fallo en vez de quedarse cargando', () async {

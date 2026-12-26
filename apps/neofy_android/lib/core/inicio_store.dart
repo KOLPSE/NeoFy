@@ -20,8 +20,10 @@ class InicioStore extends ChangeNotifier {
   /// Las que prepara Spotify para la cuenta, con su título.
   List<(String, List<Item>)> secciones = const [];
   bool cargando = false;
+  bool inicioLigero = false;
   String? error;
   bool _cargado = false;
+  int _generacion = 0;
 
   bool get vacio =>
       secciones.isEmpty &&
@@ -36,13 +38,28 @@ class InicioStore extends ChangeNotifier {
 
   /// Lo que se vio la ultima vez, para no abrir en blanco.
   Future<void> verGuardado() async {
+    final gen = _generacion;
     final j = await despensa?.leer(_clave);
-    if (j == null || !vacio) return;
-    List<Item> de(Object? l) => [for (final i in l as List? ?? const []) Item.desdeJson(i as Map<String, dynamic>)];
-    secciones = [for (final s in j['secciones'] as List? ?? const []) (s['t'] as String, de(s['i']))];
-    playlists = de(j['playlists']);
-    albumes = de(j['albumes']);
-    recientes = de(j['recientes']);
+    if (j == null || !vacio || gen != _generacion) return;
+    try {
+      List<Item> de(Object? l) => [
+        for (final i in l as List? ?? const []) Item.desdeJson(i as Map<String, dynamic>),
+      ];
+      final guardadas = [
+        for (final s in j['secciones'] as List? ?? const []) (s['t'] as String, de(s['i'])),
+      ];
+      final listas = de(j['playlists']);
+      final discos = de(j['albumes']);
+      final ultimas = de(j['recientes']);
+      secciones = guardadas;
+      playlists = listas;
+      albumes = discos;
+      recientes = ultimas;
+    } on TypeError {
+      // Un caché antiguo o parcial nunca debe impedir el arranque.
+      await despensa?.quitar(_clave);
+      return;
+    }
     notifyListeners();
   }
 
@@ -57,6 +74,7 @@ class InicioStore extends ChangeNotifier {
 
   Future<void> cargar({bool forzar = false}) async {
     if (cargando || (_cargado && !forzar)) return;
+    final gen = _generacion;
     cargando = true;
     error = null;
     notifyListeners();
@@ -65,7 +83,9 @@ class InicioStore extends ChangeNotifier {
     // Cada seccion es independiente: si Spotify no da una, las demas se ven.
     Future<void> seccion<T>(Future<T> Function() pedir, void Function(T) poner) async {
       try {
-        poner(await pedir());
+        final datos = await pedir();
+        if (gen != _generacion) return;
+        poner(datos);
         bien = true;
         notifyListeners();
       } catch (e) {
@@ -82,6 +102,7 @@ class InicioStore extends ChangeNotifier {
       seccion(() async => (await api.misPlaylists(0)).items, (v) => playlists = v),
       seccion(() async => (await api.misAlbumes(0)).items, (v) => albumes = v),
     ]);
+    if (gen != _generacion) return;
     // Estas solo las da la API publica, que casi siempre esta limitada.
     if (secciones.isEmpty) {
       await Future.wait([
@@ -91,6 +112,7 @@ class InicioStore extends ChangeNotifier {
         seccion(api.masEscuchadas, (v) => masEscuchadas = v),
       ]);
     }
+    if (gen != _generacion) return;
     cargando = false;
     _cargado = bien && !vacio;
     // Aunque se vea lo guardado: al conectar se vuelve a pedir.
@@ -100,6 +122,8 @@ class InicioStore extends ChangeNotifier {
   }
 
   void limpiar() {
+    _generacion++;
+    cargando = false;
     secciones = const [];
     recientes = playlists = albumes = artistas = novedades = masEscuchadas = const [];
     _cargado = false;

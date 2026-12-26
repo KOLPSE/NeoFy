@@ -1170,6 +1170,12 @@ void main() {
       // Limpiar filtro y ordenar descendente por Duración (Beta 4:00 primero)
       await t.tap(find.byTooltip('Borrar filtro'));
       await t.pumpAndSettle();
+      await t.tap(find.text('Últimas primero'));
+      await t.pumpAndSettle();
+      expect(t.widget<TrackTile>(find.byType(TrackTile).first).track.name, 'Beta Song');
+      await t.tap(find.text('Últimas primero'));
+      await t.pumpAndSettle();
+      expect(t.widget<TrackTile>(find.byType(TrackTile).first).track.name, 'Alpha Song');
       await t.tap(find.byTooltip('Duración'));
       await t.pumpAndSettle();
       // Primer clic ascendente -> Alpha (120s) primero

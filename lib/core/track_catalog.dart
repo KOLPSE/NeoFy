@@ -56,6 +56,14 @@ class TrackCatalog {
     List<Track>? pistasDirectas,
     Future<List<Track>> Function(List<String> ids)? fetchTracksByIds,
   }) async {
+    // Una lista ordenada puede superar las 1500 entradas de la caché.
+    // Conservar también las repeticiones y los episodios en su posición.
+    if (pistasDirectas != null && pistasDirectas.length == uris.length &&
+        uris.asMap().entries.every((e) => pistasDirectas[e.key].uri == e.value &&
+            !esMarcador(pistasDirectas[e.key]))) {
+      registrarTodas(pistasDirectas);
+      return List.of(pistasDirectas);
+    }
     if (pistasDirectas != null) {
       registrarTodas(pistasDirectas);
     }

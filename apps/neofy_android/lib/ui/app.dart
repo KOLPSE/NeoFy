@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:neofy_core/lrclib.dart';
+import 'package:neofy_core/novedades.dart';
 
 import '../core/almacen.dart';
 import '../core/auth.dart';
@@ -102,6 +103,7 @@ class Servicios {
     }
   }
 
+  Novedades? novedades;
   final Motor motor;
   final WebApi api;
   final Despensa? despensa;
@@ -119,7 +121,15 @@ class Servicios {
   static Future<Servicios> crear() async {
     final motor = Motor()..escuchar();
     final dir = await motor.dirDatos();
+    final cierre = await motor.ultimoCierre();
+    if (cierre != null) motor.anotar('cierre anterior · $cierre');
     final cache = await motor.dirCache();
+    final novedades = await Novedades.pendientes(
+      directorio: Directory(dir), version: kVersion, compilacion: kCompilacion,
+      instalacionActualizada: await motor.instalacionActualizada(),
+      archivosPrevios: const ['ajustes.json', 'carpetas.json'],
+      leerNotas: () => rootBundle.loadString('RELEASE_NOTES.md'),
+    );
     final ajustes = await Ajustes.abrir(dir, canalDeVersion(kVersion));
     final clave = await ClaveSpotify.abrir(dir);
     Portadas.abrir(Directory('$cache/portadas'));
@@ -132,9 +142,16 @@ class Servicios {
       ajustes: ajustes,
       updater: Updater(motor: motor, canalInicial: ajustes.canal),
     );
+    s.novedades = novedades;
     s._conClave = clave.activa;
     // Antes de la primera pantalla: que no abra en blanco.
-    await s.inicio.verGuardado();
+    if (cierre == null) {
+      await s.inicio.verGuardado();
+    } else {
+      // Tras un cierre inesperado renovamos sólo la pantalla de Inicio.
+      // No se pierden la sesión, los ajustes ni las listas del usuario.
+      s.inicio.inicioLigero = true;
+    }
     return s;
   }
 
@@ -214,6 +231,9 @@ class _RaizNeoFyState extends State<RaizNeoFy> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ServiciosScope.de(context).novedades?.marcarVistas();
+    });
     idioma.addListener(_repintar);
     aspecto.addListener(_repintar);
   }
@@ -259,12 +279,38 @@ class _RaizNeoFyState extends State<RaizNeoFy> {
             child: hijo!,
           );
         },
-        home: ListenableBuilder(
+        home: s.novedades == null ? ListenableBuilder(
           listenable: s.motor,
           builder: (_, _) =>
               s.motor.conCuenta ? const Home() : const Login(),
-        ),
+        ) : _novedades(s.novedades!, () => setState(() => s.novedades = null)),
       ),
     );
   }
+
+  Widget _novedades(Novedades resumen, VoidCallback continuar) => Scaffold(
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 32),
+          const Icon(Icons.auto_awesome_rounded, size: 44),
+          const SizedBox(height: 16),
+          Text('NeoFy ${resumen.version}', textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 24)),
+          for (final (titulo, frases) in [
+            (tr('Novedades de la versión'), resumen.nuevas),
+            (tr('Correcciones'), resumen.correcciones),
+          ]) if (frases.isNotEmpty) ...[
+            const SizedBox(height: 28),
+            Text(titulo, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            for (final frase in frases)
+              Padding(padding: const EdgeInsets.only(top: 10), child: Text(tr(frase))),
+          ],
+          const SizedBox(height: 32),
+          FilledButton(onPressed: continuar, child: Text(tr('Entendido'))),
+        ],
+      ),
+    ),
+  );
 }

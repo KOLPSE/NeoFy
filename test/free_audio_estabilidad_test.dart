@@ -762,7 +762,10 @@ void main() {
     addTearDown(player.dispose);
     player.ourDeviceId = 'dev1';
 
-    final pistaClick = _pista('wfl');
+    // La fila pulsada y la fuente de la caché representan la misma grabación.
+    final pistaClick = _pista('wfl').copyWith(
+      name: 'Waiting For Love', artists: 'Avicii', durationMs: 230000,
+    );
     await player.playContext(
       'spotify:playlist:pl_key',
       offset: 0,

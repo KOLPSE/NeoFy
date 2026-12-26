@@ -45,6 +45,7 @@ class GuardaMemoria {
   Timer? _reloj;
   int _descanso = 0;
   bool _ocupado = false;
+  bool _cerrado = false;
 
   int _nivel = 0;
   bool get _alMinimo => _nivel == _niveles.length - 1;
@@ -72,6 +73,8 @@ class GuardaMemoria {
   Future<void> _topeGrafico(int mb) async {
     try {
       await SystemChannels.skia.invokeMethod<void>('Skia.setResourceCacheMaxBytes', mb << 20);
+    } on PlatformException {
+      // El dispositivo puede no admitir cambios de la caché gráfica.
     } on MissingPluginException {
       // Sin motor grafico (pruebas).
     }
@@ -88,7 +91,7 @@ class GuardaMemoria {
   }
 
   Future<void> comprobar() async {
-    if (_ocupado) return;
+    if (_cerrado || _ocupado) return;
     if (_descanso > 0) {
       _descanso--;
       return;
@@ -96,20 +99,22 @@ class GuardaMemoria {
     _ocupado = true;
     try {
       final antes = await motor.memoriaKb();
-      if (antes <= _avisoKb) return;
+      if (_cerrado || antes <= _avisoKb) return;
       if (_alMinimo) {
         await _insistir(antes);
         return;
       }
       await liberar();
       var queda = await _medirTrasLimpiar();
-      while (queda > _avisoKb && !_alMinimo) {
+      while (!_cerrado && queda > _avisoKb && !_alMinimo) {
         _nivel++;
         _limitarPortadas();
         await liberar();
         queda = await _medirTrasLimpiar();
       }
       _anotar(antes, queda);
+    } on PlatformException {
+      // Si la actividad se está recreando ya no hay canal de medición.
     } finally {
       _ocupado = false;
     }
@@ -136,7 +141,9 @@ class GuardaMemoria {
 
   /// Bajar el tope a cero obliga a soltar las texturas que no se esten usando.
   Future<void> _soltarGrafica() async {
+    if (_cerrado) return;
     await _topeGrafico(0);
+    if (_cerrado) return;
     await _topeGrafico(_graficaMb);
   }
 
@@ -148,6 +155,7 @@ class GuardaMemoria {
   }
 
   void dispose() {
+    _cerrado = true;
     _reloj?.cancel();
     _ciclo.dispose();
     modoRendimiento.removeListener(_alCambiarModo);

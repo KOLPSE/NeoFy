@@ -41,7 +41,7 @@ Future<void> main(List<String> args) async {
   final endpoint = Uri.parse(
     'https://$_host/api/v4/projects/${Uri.encodeComponent(_proyecto)}/releases?per_page=20',
   );
-  final res = await http.get(
+  var res = await http.get(
     endpoint,
     headers: {'Accept': 'application/json'},
   );
@@ -56,6 +56,19 @@ Future<void> main(List<String> args) async {
   }
 
   final lista = jsonDecode(res.body) as List<dynamic>;
+  final patron = preview ? _rePreview : _reEstable;
+  for (var pagina = 2; pagina <= 10; pagina++) {
+    if (lista.length < (pagina - 1) * 20 || res.headers['x-next-page'] == '' ||
+        lista.whereType<Map<String, dynamic>>().any((r) =>
+          patron.hasMatch((r['tag_name'] as String? ?? '').replaceFirst(RegExp('^v'), '')))) {
+      break;
+    }
+    final uri = endpoint.replace(queryParameters: {...endpoint.queryParameters, 'page': '$pagina'});
+    res = await http.get(uri, headers: {'Accept': 'application/json'});
+    print('GET $uri → HTTP ${res.statusCode}');
+    if (res.statusCode != 200) exit(1);
+    lista.addAll(jsonDecode(res.body) as List<dynamic>);
+  }
   Map<String, dynamic>? j;
   String? version;
   for (final item in lista) {

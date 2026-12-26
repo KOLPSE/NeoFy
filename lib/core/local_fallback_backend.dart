@@ -59,6 +59,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   /// Para las filas solo [visible]s basta con emparejarla, salvo que YouTube
   /// esté obligando a usar la vía lenta.
   void prepararPista(Track pista, {bool visible = false}) {
+    if (pista.isEpisode) return;
     if (pista.id.isEmpty || pista.isLocal || TrackCatalog.esMarcador(pista)) {
       return;
     }
@@ -69,6 +70,36 @@ class LocalFallbackBackend implements PlaybackBackend {
       if (match == null || (visible && !_streamResolver.viaLenta)) return;
       await _streamResolver.preparar(match.videoId, ligera: visible);
     });
+  }
+
+  /// Una elección invalida la copia anterior y cualquier mezcla preparada
+  /// con ella. Si se estaba escuchando la pista, arranca la nueva desde cero.
+  Future<void> cambiarVersion(Track pista, InnertubeTrackCandidate? opcion) async {
+    await _matcher.elegir(pista, opcion);
+    final d = _descargas;
+    if (d != null && !pista.isEpisode &&
+        (opcion == null || d.de(pista.id)?.match.videoId != opcion.videoId)) {
+      await d.descartar(pista.id);
+    }
+    _prefetchedTrackIds.remove(pista.id);
+    if (_preparandoId == pista.id) {
+      _preparandoId = null;
+      _preparada = null;
+      _revisionPreparacion++;
+    }
+    if (_currentTrack?.uri != pista.uri) return;
+    final gen = ++_playGeneration;
+    final reanudar = _isPlaying && !pista.isEpisode;
+    _isPlaying = false;
+    _positionMs = 0;
+    _activeVideoId = null;
+    _activeClientName = null;
+    _reintentoSalida?.cancel();
+    _emitirEstado();
+    if (_sidecar.isRunning) await _sidecar.stopPlayback();
+    if (reanudar && gen == _playGeneration) {
+      await _reproducirPistaActual(startMs: 0, gen: gen);
+    }
   }
 
   final Random _random = Random();
@@ -146,6 +177,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   Timer? _reintentoSalida;
 
   // La preparación pertenece a una única pista de la cola y generación.
+  int _revisionPreparacion = 0;
   String? _preparandoId;
   ({MatchEntry match, ResolvedAudioStream stream})? _preparada;
 
@@ -923,6 +955,14 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     if (gen != _playGeneration) return;
     if (preparada == null) {
+      if (track.isEpisode) {
+        _isPlaying = false;
+        if (_sidecar.isRunning) await _sidecar.stopPlayback();
+        if (gen != _playGeneration) return;
+        _emitirEstado();
+        _onError('Elige el episodio en YouTube o ábrelo en Spotify.');
+        return;
+      }
       _fallosResolucionConsecutivos++;
       if (_fallosResolucionConsecutivos >= kMaxSaltosResolucionSeguidos) {
         _isPlaying = false;
@@ -1005,9 +1045,17 @@ class LocalFallbackBackend implements PlaybackBackend {
     bool forceStreamRefresh = false,
     Set<String> excluirClientes = const <String>{},
   }) async {
-    if (!bypassMatchCache && !forceStreamRefresh) {
+    if (!track.isEpisode && !bypassMatchCache && !forceStreamRefresh) {
+      await _descargas?.cargar();
       final guardada = _descargas?.de(track.id);
-      if (guardada != null) return guardada;
+      if (guardada != null) {
+        final elegida = await _matcher.cache.elegida(track.uri);
+        if (elegida != null
+            ? elegida.videoId == guardada.match.videoId
+            : TrackMatcher.compatible(track, guardada.match)) {
+          return guardada;
+        }
+      }
     }
     final match = await _matcher.resolveTrack(
       track,
@@ -1039,10 +1087,12 @@ class LocalFallbackBackend implements PlaybackBackend {
     int gen, {
     required bool paraMezcla,
   }) async {
+    final revision = ++_revisionPreparacion;
     _preparandoId = siguiente.id;
     _preparada = null;
     bool vigente() =>
         gen == _playGeneration &&
+        revision == _revisionPreparacion &&
         _preparandoId == siguiente.id &&
         _peekSiguiente()?.uri == siguiente.uri &&
         (!paraMezcla || _crossfadeMs > 0);

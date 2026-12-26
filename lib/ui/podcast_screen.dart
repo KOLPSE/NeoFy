@@ -12,6 +12,7 @@ import 'cabecera_coleccion.dart';
 import 'movimiento.dart' show Plegable;
 import 'now_playing_bar.dart' show formatMs;
 import 'texto_traducido.dart';
+import 'version_audio.dart';
 
 class PodcastScreen extends StatefulWidget {
   const PodcastScreen({
@@ -182,7 +183,10 @@ class _PodcastScreenState extends State<PodcastScreen> {
             itemCount: _episodes.length,
             itemBuilder: (context, i) {
               final episode = _episodes[i];
-              final track = episode.track;
+              final track = episode.track.artists.isEmpty
+                  ? episode.track.copyWith(artists: podcast.name)
+                  : episode.track;
+              final versiones = VersionesAudio.de(context, track);
               final date = DateTime.tryParse(episode.releaseDate);
               final release = date == null || episode.releaseDate.length < 10
                   ? episode.releaseDate
@@ -286,6 +290,12 @@ class _PodcastScreenState extends State<PodcastScreen> {
                                             ),
                                       ),
                                     ),
+                                    if (versiones != null)
+                                      IconButton(
+                                        tooltip: 'Elegir en YouTube',
+                                        icon: const Icon(Icons.video_library_outlined),
+                                        onPressed: () => versiones.mostrar(context, track),
+                                      ),
                                     IconButton(
                                       tooltip: 'Abrir episodio en Spotify',
                                       iconSize: 18,
@@ -318,8 +328,12 @@ class _PodcastScreenState extends State<PodcastScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        // En Free no hay audio directo del episodio:
-                        // emparejarlo con YouTube Music reproduciría otra cosa.
+                        if (versiones != null)
+                          OutlinedButton.icon(
+                            onPressed: () => versiones.mostrar(context, track),
+                            icon: const Icon(Icons.video_library_outlined),
+                            label: const T('Elegir en YouTube'),
+                          ),
                         if (episode.playable &&
                             widget.player.puedeReproducir &&
                             !widget.player.enModoFallback)

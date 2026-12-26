@@ -112,25 +112,31 @@ class Updater extends ChangeNotifier {
     _instalador = null;
     _cambiar(EstadoActualizacion.buscando);
     try {
-      final res = await _http.get(
-        uri,
-        headers: {'Accept': 'application/json'},
-      ).timeout(const Duration(seconds: 15));
-      if (_disposed || generacion != _generacionBusqueda) return;
-
-      if (res.statusCode == 404) {
-        _cambiar(EstadoActualizacion.alDia);
-        return;
+      Map<String, dynamic>? seleccionada;
+      // Stable y Preview comparten el proyecto. Puede haber varias páginas
+      // completas de Preview desde la última versión estable.
+      for (var pagina = 1; pagina <= 10; pagina++) {
+        final res = await _http.get(
+          pagina == 1 ? uri : uri.replace(queryParameters: {
+            ...uri.queryParameters, 'page': '$pagina',
+          }),
+          headers: {'Accept': 'application/json'},
+        ).timeout(const Duration(seconds: 15));
+        if (_disposed || generacion != _generacionBusqueda) return;
+        if (res.statusCode == 404) break;
+        if (res.statusCode != 200) {
+          throw 'El servidor de actualizaciones respondió ${res.statusCode}';
+        }
+        final decoded = jsonDecode(res.body);
+        if (decoded is! List) {
+          throw 'Respuesta inesperada del servidor de actualizaciones';
+        }
+        seleccionada = _seleccionarReleaseParaCanal(decoded, canalConsulta);
+        if (seleccionada != null || decoded.length < 20 ||
+            res.headers['x-next-page'] == '') {
+          break;
+        }
       }
-      if (res.statusCode != 200) {
-        throw 'El servidor de actualizaciones respondió ${res.statusCode}';
-      }
-
-      final decoded = jsonDecode(res.body);
-      if (decoded is! List) {
-        throw 'Respuesta inesperada del servidor de actualizaciones';
-      }
-      final seleccionada = _seleccionarReleaseParaCanal(decoded, canalConsulta);
       if (seleccionada == null) {
         _cambiar(EstadoActualizacion.alDia);
         return;

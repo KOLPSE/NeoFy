@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:neofy_core/novedades.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
@@ -49,6 +51,8 @@ import 'ui/atajos.dart';
 import 'ui/cristal.dart';
 import 'ui/login_screen.dart';
 import 'ui/shell.dart';
+import 'ui/novedades_screen.dart';
+import 'ui/version_audio.dart';
 
 final _lockPort = kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1' ? 53331 : 53330;
 
@@ -88,6 +92,11 @@ Future<void> main(List<String> args) async {
   await agruparProcesosEnLinux();
   await instalarCertificadosTls();
 
+  final novedades = await Novedades.pendientes(
+    directorio: appDataDir(), version: kVersion,
+    archivosPrevios: const ['config.json', 'tokens.json'],
+    leerNotas: () => rootBundle.loadString('RELEASE_NOTES.md'),
+  );
   final config = await AppConfig.load();
   final enDebug =
       kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1';
@@ -113,11 +122,13 @@ Future<void> main(List<String> args) async {
   await temas.cargar();
   unawaited(ArtCache.prune());
 
-  runApp(SpotifyNativeApp(config: config, temas: temas));
+  runApp(SpotifyNativeApp(config: config, temas: temas, novedades: novedades));
 }
 
 class SpotifyNativeApp extends StatelessWidget {
-  const SpotifyNativeApp({super.key, required this.config, required this.temas});
+  const SpotifyNativeApp({super.key, required this.config, required this.temas, this.novedades});
+
+  final Novedades? novedades;
 
   final AppConfig config;
   final TemaStore temas;
@@ -135,14 +146,16 @@ class SpotifyNativeApp extends StatelessWidget {
         themeAnimationDuration: Duration.zero,
         builder: (context, hijo) =>
             FondoDelTema(child: hijo ?? const SizedBox.shrink()),
-        home: RootScreen(config: config, temas: temas),
+        home: RootScreen(config: config, temas: temas, novedades: novedades),
       ),
     );
   }
 }
 
 class RootScreen extends StatefulWidget {
-  const RootScreen({super.key, required this.config, required this.temas});
+  const RootScreen({super.key, required this.config, required this.temas, this.novedades});
+
+  final Novedades? novedades;
 
   final AppConfig config;
   final TemaStore temas;
@@ -152,6 +165,7 @@ class RootScreen extends StatefulWidget {
 }
 
 class _RootScreenState extends State<RootScreen> with WindowListener, TrayListener {
+  late Novedades? _novedades = widget.novedades;
   late final SpotifyAuth _auth = SpotifyAuth(widget.config);
   late final Settings _settings = Settings(widget.config)
     ..onCambioDeModo = _alCambiarDeModo
@@ -986,7 +1000,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       notifier: _traductor,
       child: TickerMode(
         enabled: _ventanaVisible,
-        child: _buildContenido(),
+        child: _novedades == null
+            ? _buildContenido()
+            : NovedadesScreen(
+                resumen: _novedades!,
+                continuar: () => setState(() => _novedades = null),
+              ),
       ),
     );
   }
@@ -1002,7 +1021,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         onLoggedIn: _onLoggedIn,
       );
     }
-    return AtajosDeReproduccion(
+    return VersionesAudio(
+      player: _player,
+      matcher: _trackMatcher,
+      cambiar: _fallbackBackend.cambiarVersion,
+      child: AtajosDeReproduccion(
       onPlayPause: () => unawaited(_alternar()),
       onNext: () => unawaited(_siguiente()),
       onPrevious: () => unawaited(_anterior()),
@@ -1040,6 +1063,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
           _sessionStarted = false;
           if (mounted) setState(() {});
         },
+      ),
       ),
     );
   }

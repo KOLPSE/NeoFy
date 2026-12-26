@@ -266,6 +266,7 @@ class _TrackTileState extends State<TrackTile> {
     final track = widget.track;
     final actions = widget.actions;
     return [
+      ...opcionesAudio(context, track),
       if (actions.onQueue != null)
         OpcionEnSitio(
           icono: Icons.queue_music,
@@ -933,6 +934,11 @@ class PillDeArrastre extends StatelessWidget {
   bool ascendenteActual,
   OrdenPistas columna,
 ) {
+  if (columna == OrdenPistas.inverso) {
+    return actual == columna
+        ? (orden: OrdenPistas.defecto, ascendente: true)
+        : (orden: columna, ascendente: false);
+  }
   if (columna == OrdenPistas.defecto) {
     return (orden: OrdenPistas.defecto, ascendente: true);
   }
@@ -1024,7 +1030,7 @@ class _MiniEcualizadorState extends State<_MiniEcualizador>
   }
 }
 
-enum OrdenPistas { defecto, titulo, album, fecha, duracion }
+enum OrdenPistas { defecto, inverso, titulo, album, fecha, duracion }
 
 /// Filtra y ordena canciones localmente sin alterar la colección original.
 List<Track> filtrarYOrdenarPistas(
@@ -1045,9 +1051,10 @@ List<Track> filtrarYOrdenarPistas(
               t,
         ];
   if (columna == OrdenPistas.defecto) return filtradas;
+  if (columna == OrdenPistas.inverso) return filtradas.reversed.toList();
   filtradas.sort((a, b) {
     final cmp = switch (columna) {
-      OrdenPistas.defecto => 0,
+      OrdenPistas.defecto || OrdenPistas.inverso => 0,
       OrdenPistas.titulo => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
       OrdenPistas.album => a.album.toLowerCase().compareTo(b.album.toLowerCase()),
       OrdenPistas.fecha => (a.addedAt?.millisecondsSinceEpoch ?? 0).compareTo(
@@ -1069,6 +1076,7 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
     required this.orden,
     required this.onCambiarConsulta,
     required this.onRestablecerOrden,
+    this.onInvertir,
   });
 
   final TextEditingController controlador;
@@ -1077,6 +1085,7 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
   final OrdenPistas orden;
   final ValueChanged<String> onCambiarConsulta;
   final VoidCallback onRestablecerOrden;
+  final VoidCallback? onInvertir;
 
   @override
   Widget build(BuildContext context) {
@@ -1101,9 +1110,14 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
           MedidasTablaPistas.margenExterno,
           8,
         ),
-        child: Row(
+        child: LayoutBuilder(builder: (context, constraints) {
+          final compacto = constraints.maxWidth < 590;
+          final inverso = orden == OrdenPistas.inverso;
+          return Row(
           children: [
-            ConstrainedBox(
+            Expanded(child: Align(
+              alignment: Alignment.centerLeft,
+              child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 260),
               child: SizedBox(
                 height: 32,
@@ -1141,17 +1155,46 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 12),
-            if (consulta.isNotEmpty)
+            )),
+            const SizedBox(width: 6),
+            if (consulta.isNotEmpty && !compacto)
+              Flexible(child:
               T(
                 '$visibles de $total canciones',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: colores.onSurfaceVariant,
                 ),
               ),
-            const Spacer(),
-            if (orden != OrdenPistas.defecto)
-              TextButton.icon(
+              ),
+            if (onInvertir != null)
+              if (compacto)
+                IconButton(
+                  tooltip: textoFijoVisible(context, inverso ? 'Restablecer orden' : 'Últimas primero'),
+                  isSelected: inverso,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onInvertir,
+                  icon: Icon(Icons.swap_vert_rounded,
+                      color: inverso ? colores.primary : colores.onSurfaceVariant),
+                )
+              else
+                TextButton.icon(
+                  onPressed: onInvertir,
+                  icon: Icon(inverso ? Icons.check_rounded : Icons.swap_vert_rounded, size: 18),
+                  label: const T('Últimas primero'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: inverso ? colores.primary : colores.onSurfaceVariant,
+                  ),
+                ),
+            if (orden != OrdenPistas.defecto && !inverso)
+              if (compacto)
+                IconButton(
+                  tooltip: textoFijoVisible(context, 'Restablecer orden'),
+                  onPressed: onRestablecerOrden,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                )
+              else TextButton.icon(
                 onPressed: onRestablecerOrden,
                 icon: const Icon(Icons.restart_alt, size: 16),
                 label: const T('Restablecer orden'),
@@ -1161,7 +1204,8 @@ class BarraFiltroYOrdenPistas extends StatelessWidget {
                 ),
               ),
           ],
-        ),
+        );
+        }),
       ),
     );
   }

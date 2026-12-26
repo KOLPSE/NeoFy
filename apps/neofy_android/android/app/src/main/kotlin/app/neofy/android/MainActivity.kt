@@ -1,6 +1,8 @@
 package app.neofy.android
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.TrafficStats
@@ -57,6 +59,27 @@ class MainActivity : FlutterActivity() {
         MethodChannel(mensajero, "neofy/engine").setMethodCallHandler { llamada, r ->
             fun arg(k: String) = llamada.argument<String>(k)
             when (llamada.method) {
+                "instalacionActualizada" -> r.success(runCatching {
+                    val info = packageManager.getPackageInfo(packageName, 0)
+                    info.firstInstallTime > 0 && info.lastUpdateTime > info.firstInstallTime
+                }.getOrDefault(false))
+                "ultimoCierre" -> thread {
+                    // Android conserva el motivo del cierre incluso si fue
+                    // nativo. No leemos trazas, cuentas ni datos de la sesión.
+                    val motivo = if (Build.VERSION.SDK_INT >= 30) runCatching {
+                        val salida = getSystemService(ActivityManager::class.java)
+                            .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
+                        when (salida?.reason) {
+                            ApplicationExitInfo.REASON_CRASH -> "Android"
+                            ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native"
+                            ApplicationExitInfo.REASON_ANR -> "ANR"
+                            ApplicationExitInfo.REASON_LOW_MEMORY -> "RAM"
+                            ApplicationExitInfo.REASON_SIGNALED -> if (salida.status in setOf(6, 11)) "SIG ${salida.status}" else null
+                            else -> null
+                        }
+                    }.getOrNull() else null
+                    r.successEnUi(motivo)
+                }
                 "version" -> r.success(NativeEngine.nativeVersion())
                 "versionApp" -> r.success(
                     packageManager.getPackageInfo(packageName, 0).versionName
@@ -95,7 +118,7 @@ class MainActivity : FlutterActivity() {
                     // Recoge la memoria de Dart y las texturas sin usar.
                     flutterEngine.dartExecutor.notifyLowMemoryWarning()
                     thread {
-                        Runtime.getRuntime().gc()
+                        // Evita forzar una pausa global de Java al dibujar Inicio.
                         NativeEngine.nativeTrim()
                         r.successEnUi(null)
                     }

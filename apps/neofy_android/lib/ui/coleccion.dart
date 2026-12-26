@@ -135,7 +135,7 @@ class PaginaColeccion extends StatefulWidget {
   State<PaginaColeccion> createState() => _PaginaColeccionState();
 }
 
-enum _Orden { lista, titulo, artista, recientes, duracion }
+enum _Orden { lista, inverso, titulo, artista, recientes, duracion }
 
 class _PaginaColeccionState extends State<PaginaColeccion> {
   final _y = ValueNotifier(0.0);
@@ -186,6 +186,8 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
     switch (_orden) {
       case _Orden.lista:
         break;
+      case _Orden.inverso:
+        return l.reversed.toList();
       case _Orden.titulo:
         l.sort((a, b) => texto(a.nombre, b.nombre));
       case _Orden.artista:
@@ -211,6 +213,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
       opciones: (hoja) => [
         for (final (o, t) in [
           (_Orden.lista, 'Orden de la lista'),
+          (_Orden.inverso, 'Últimas primero'),
           (_Orden.titulo, 'Título'),
           if (!_esShow) (_Orden.artista, 'Artista'),
           if (item.tipo == 'playlist') (_Orden.recientes, 'Añadidas recientemente'),
@@ -348,6 +351,12 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
                   conGuardar: !_meGustan && !esPropia(s, item),
                   conMenu: !_meGustan,
                   conAleatorio: !_esShow,
+                  reproducirVista: !_tocada ? null : () async {
+                    await _pistas.todo();
+                    if (!mounted || _pistas.error != null) return;
+                    final visibles = _vista(_pistas.items);
+                    if (visibles.isNotEmpty) _reproducir(s, visibles, 0);
+                  },
                 ),
               ),
               IconButton(
@@ -418,11 +427,13 @@ class BarraColeccion extends StatelessWidget {
     this.conGuardar = true,
     this.conMenu = true,
     this.conAleatorio = true,
+    this.reproducirVista,
   });
   final Item item;
   final bool conGuardar;
   final bool conMenu;
   final bool conAleatorio;
+  final VoidCallback? reproducirVista;
 
   @override
   Widget build(BuildContext context) {
@@ -438,7 +449,7 @@ class BarraColeccion extends StatelessWidget {
               sonando: esta && s.motor.estado == EstadoReproduccion.sonando,
               onPressed: () => esta && s.motor.estado != EstadoReproduccion.parado
                   ? s.motor.alternar()
-                  : reproducirColeccion(s, item),
+                  : (reproducirVista ?? () => reproducirColeccion(s, item))(),
             ),
             const SizedBox(width: 8),
             if (conAleatorio)

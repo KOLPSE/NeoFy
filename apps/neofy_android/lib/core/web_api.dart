@@ -293,9 +293,14 @@ class WebApi {
   final Motor motor;
   final http.Client _http;
   String? _token;
+  int _sesion = 0;
+  Future<String>? _pidiendoToken;
+  Future<String>? _pidiendoCliente;
   DateTime _caduca = DateTime.fromMillisecondsSinceEpoch(0);
 
   void olvidarToken() {
+    _sesion++;
+    _pidiendoToken = _pidiendoCliente = null;
     _token = null;
     _tokenCliente = null;
     _perfiles.clear();
@@ -343,7 +348,15 @@ class WebApi {
     if (_tokenCliente != null && _token != null && DateTime.now().isBefore(_caduca)) return;
     if (!motor.conectado && motor.conCuenta) await _esperarSesion();
     if (_tokenCliente != null) return;
-    final t = await motor.tokenCliente();
+    final sesion = _sesion;
+    final solicitud = _pidiendoCliente ??= motor.tokenCliente();
+    final String t;
+    try {
+      t = await solicitud;
+    } finally {
+      if (identical(_pidiendoCliente, solicitud)) _pidiendoCliente = null;
+    }
+    if (sesion != _sesion) throw ApiException(401, tr('Sin conexión con Spotify'));
     if (t.isNotEmpty) {
       _tokenCliente = t;
     } else if (!motor.conectado) {
@@ -421,7 +434,16 @@ class WebApi {
 
   Future<String> _obtenerToken({bool forzar = false}) async {
     if (!forzar && _token != null && DateTime.now().isBefore(_caduca)) return _token!;
-    final t = await motor.token();
+    // Las secciones de Inicio comparten la misma petición nativa.
+    final sesion = _sesion;
+    final solicitud = _pidiendoToken ??= motor.token();
+    final String t;
+    try {
+      t = await solicitud;
+    } finally {
+      if (identical(_pidiendoToken, solicitud)) _pidiendoToken = null;
+    }
+    if (sesion != _sesion) throw ApiException(401, tr('Sin conexión con Spotify'));
     if (t.isEmpty || t.startsWith('ERROR:')) {
       throw ApiException(
         401,

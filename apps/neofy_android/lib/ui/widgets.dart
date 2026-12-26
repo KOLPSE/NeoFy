@@ -39,6 +39,12 @@ String formatoTiempo(int ms) {
   return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 }
 
+class SinPortadas extends InheritedWidget {
+  const SinPortadas({super.key, required super.child});
+  @override
+  bool updateShouldNotify(SinPortadas oldWidget) => false;
+}
+
 /// Portada decodificada al tamaño en que se pinta. Sin imagen usa el mosaico
 /// de color de escritorio, distinto para cada elemento.
 class Portada extends StatelessWidget {
@@ -82,10 +88,11 @@ class Portada extends StatelessWidget {
       child: SizedBox.square(
         dimension: tam,
         // Modo rendimiento, como en escritorio: color en lugar de la portada.
-        child: u == null || modoRendimiento.value
+        child: u == null || modoRendimiento.value ||
+            context.dependOnInheritedWidgetOfExactType<SinPortadas>() != null
             ? vacio
             : Image(
-                image: ResizeImage.resizeIfNeeded(cache, null, Portadas.de(u)),
+                image: ResizeImage(Portadas.de(u), width: cache, height: cache, policy: ResizeImagePolicy.fit),
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
                 excludeFromSemantics: true,

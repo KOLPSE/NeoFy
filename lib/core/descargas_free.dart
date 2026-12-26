@@ -16,7 +16,8 @@ import 'track_matcher.dart';
 typedef AudioDePista = ({MatchEntry match, ResolvedAudioStream stream});
 
 /// Busca el audio de una canción. Con [renovar] descarta la dirección guardada.
-typedef BuscarAudio = Future<AudioDePista?> Function(Track pista, {bool renovar});
+typedef BuscarAudio =
+    Future<AudioDePista?> Function(Track pista, {bool renovar});
 
 /// Una canción en el disco. [listas] son las playlists o álbumes que la
 /// quieren: el archivo se borra cuando no queda ninguna.
@@ -29,8 +30,10 @@ class _Guardada {
     required this.ms,
     required this.bytes,
     required this.listas,
+    this.pista,
   });
 
+  Track? pista;
   final MatchEntry match;
   final String archivo;
   final String tipo;
@@ -40,22 +43,36 @@ class _Guardada {
   final Set<String> listas;
 
   Map<String, dynamic> aJson() => {
-        'match': match.toJson(),
-        'archivo': archivo,
-        'tipo': tipo,
-        'kbps': kbps,
-        'ms': ms,
-        'bytes': bytes,
-        'listas': listas.toList(),
-      };
+    'match': match.toJson(),
+    if (pista != null) 'pista': pista!.aLocal(),
+    'archivo': archivo,
+    'tipo': tipo,
+    'kbps': kbps,
+    'ms': ms,
+    'bytes': bytes,
+    'listas': listas.toList(),
+  };
 
   static _Guardada? deJson(String id, Map<String, dynamic> j) {
-    final match =
-        MatchEntry.fromJson(id, (j['match'] as Map).cast<String, dynamic>());
+    final match = MatchEntry.fromJson(
+      id,
+      (j['match'] as Map).cast<String, dynamic>(),
+    );
     if (match == null) return null;
+    final nombre = j['archivo'] as String;
+    if (nombre != p.basename(nombre) ||
+        !RegExp(r'^[A-Za-z0-9_-]+\.(m4a|webm)$').hasMatch(nombre) ||
+        p.basenameWithoutExtension(nombre) !=
+            id.replaceAll(RegExp('[^A-Za-z0-9_-]'), '_')) {
+      return null;
+    }
+    final pista = Track.desdeLocal(j['pista'] as Map<String, dynamic>?);
     return _Guardada(
       match: match,
-      archivo: p.basename(j['archivo'] as String),
+      pista: pista?.id == id && pista?.uri == 'spotify:track:$id'
+          ? pista
+          : null,
+      archivo: nombre,
       tipo: j['tipo'] as String,
       kbps: j['kbps'] as int,
       ms: j['ms'] as int?,
@@ -115,6 +132,31 @@ class DescargasFree extends ChangeNotifier {
 
   int get bytes => _pistas.values.fold(0, (suma, g) => suma + g.bytes);
   int get canciones => _pistas.length;
+  String get carpeta => _dir.absolute.path;
+  String? rutaDe(String id) {
+    final g = _pistas[id];
+    return g == null ? null : _archivo(g).absolute.path;
+  }
+
+  /// Los índices antiguos sólo guardan el título y el canal de la fuente.
+  List<Track> get pistas => [
+    for (final g in _pistas.values)
+      g.pista ??
+          Track(
+            id: g.match.spotifyTrackId,
+            uri: 'spotify:track:${g.match.spotifyTrackId}',
+            name: g.match.title,
+            artists: g.match.channel,
+            album: '',
+            artSmall: null,
+            artMedium: null,
+            durationMs: g.ms ?? g.match.durationMs ?? 0,
+            isLocal: false,
+          ),
+  ];
+
+  final _enEscritura = <String>{};
+  final _obsoletas = <String>{};
 
   Future<void> cargar() => _carga ??= _leer();
 
@@ -123,9 +165,20 @@ class DescargasFree extends ChangeNotifier {
       if (!await _indice.exists()) return;
       final json = jsonDecode(await _indice.readAsString()) as Map;
       for (final e in json.entries) {
-        final id = e.key as String;
-        final g = _Guardada.deJson(id, (e.value as Map).cast<String, dynamic>());
-        if (g != null && await _archivo(g).exists()) _pistas[id] = g;
+        try {
+          final id = e.key as String;
+          final g = _Guardada.deJson(
+            id,
+            (e.value as Map).cast<String, dynamic>(),
+          );
+          if (g != null &&
+              g.bytes > 0 &&
+              await _archivo(g).length() == g.bytes) {
+            _pistas[id] = g;
+          }
+        } catch (_) {
+          // Un archivo truncado o una fila dañada no ocultan el resto.
+        }
       }
       _avisar();
     } catch (_) {
@@ -138,15 +191,15 @@ class DescargasFree extends ChangeNotifier {
   }
 
   Future<void> _guardarIndice() => _escritura = _escritura.then((_) async {
-        try {
-          await _dir.create(recursive: true);
-          final tmp = File('${_indice.path}.tmp');
-          await tmp.writeAsString(
-            jsonEncode({for (final e in _pistas.entries) e.key: e.value.aJson()}),
-          );
-          await tmp.rename(_indice.path);
-        } catch (_) {}
-      });
+    try {
+      await _dir.create(recursive: true);
+      final tmp = File('${_indice.path}.tmp');
+      await tmp.writeAsString(
+        jsonEncode({for (final e in _pistas.entries) e.key: e.value.aJson()}),
+      );
+      await tmp.rename(_indice.path);
+    } catch (_) {}
+  });
 
   static bool sePuede(Track t) =>
       t.id.isNotEmpty &&
@@ -178,8 +231,9 @@ class DescargasFree extends ChangeNotifier {
 
   DescargaEnCurso? enCurso(String lista) => _enCurso[lista];
 
-  int guardadasDe(String lista, Iterable<Track> pistas) =>
-      pistas.where((t) => _pistas[t.id]?.listas.contains(lista) ?? false).length;
+  int guardadasDe(String lista, Iterable<Track> pistas) => pistas
+      .where((t) => _pistas[t.id]?.listas.contains(lista) ?? false)
+      .length;
 
   bool completa(String lista, Iterable<Track> pistas) {
     final validas = pistas.where(sePuede);
@@ -204,6 +258,8 @@ class DescargasFree extends ChangeNotifier {
     _turno = fin.future;
     try {
       await cargar();
+      await anterior;
+      if (estado._parar || _cerrado) return null;
       final vistas = <String>{};
       final pistas = [
         for (final t in await pedirPistas())
@@ -211,11 +267,20 @@ class DescargasFree extends ChangeNotifier {
       ];
       estado.total = pistas.length;
       _avisar();
-      await anterior;
+      final nuevas = [
+        for (final t in pistas)
+          if (!_pistas.containsKey(t.id)) t.id,
+      ];
       final cola = pistas.iterator;
       await Future.wait([
         for (var i = 0; i < _simultaneas; i++) _trabajar(lista, estado, cola),
       ]);
+      // Las transferencias pueden terminar en cualquier orden. Las copias
+      // nuevas se añaden en el orden de la lista, sin mover las ya guardadas.
+      for (final id in nuevas) {
+        final copia = _pistas.remove(id);
+        if (copia != null) _pistas[id] = copia;
+      }
       await _guardarIndice();
     } catch (_) {
       estado._motivo ??= 'No se ha podido leer la lista de canciones.';
@@ -238,9 +303,11 @@ class DescargasFree extends ChangeNotifier {
   ) async {
     while (!estado._parar && !_cerrado && cola.moveNext()) {
       final t = cola.current;
+      _enEscritura.add(t.id);
       try {
         final ya = _pistas[t.id];
         if (ya != null && _archivo(ya).existsSync()) {
+          ya.pista ??= t;
           ya.listas.add(lista);
           estado.hechas++;
         } else if (await _descargarPista(t, lista, estado)) {
@@ -262,10 +329,14 @@ class DescargasFree extends ChangeNotifier {
         if (estado._rechazos >= _maxRechazos) estado._parar = true;
       } on FileSystemException {
         estado
-          .._motivo = 'No se ha podido guardar en el disco. Comprueba que queda espacio.'
+          .._motivo =
+              'No se ha podido guardar en el disco. Comprueba que queda espacio.'
           .._parar = true;
       } catch (_) {
         estado.fallidas++;
+      } finally {
+        _enEscritura.remove(t.id);
+        _obsoletas.remove(t.id);
       }
       _avisar();
     }
@@ -278,7 +349,13 @@ class DescargasFree extends ChangeNotifier {
   ) async {
     for (var intento = 0; intento < 2; intento++) {
       final audio = await _buscar(t, renovar: intento > 0);
-      if (audio == null || estado._parar) return false;
+      if (audio == null ||
+          estado._parar ||
+          _obsoletas.contains(t.id) ||
+          audio.match.spotifyTrackId != t.id ||
+          audio.match.videoId != audio.stream.videoId) {
+        return false;
+      }
       final nombre =
           '${t.id.replaceAll(RegExp('[^A-Za-z0-9_-]'), '_')}'
           '${audio.stream.mimeType.contains('webm') ? '.webm' : '.m4a'}';
@@ -286,7 +363,12 @@ class DescargasFree extends ChangeNotifier {
       try {
         final bytes = await _bajar(audio.stream, destino, estado);
         if (bytes == null) return false;
+        if (estado._parar || _cerrado || _obsoletas.contains(t.id)) {
+          await destino.delete();
+          return false;
+        }
         _pistas[t.id] = _Guardada(
+          pista: t,
           match: audio.match,
           archivo: nombre,
           tipo: audio.stream.mimeType,
@@ -328,19 +410,40 @@ class DescargasFree extends ChangeNotifier {
           unawaited(r.stream.listen(null).cancel());
           throw HttpException('HTTP ${r.statusCode}');
         }
-        total = r.statusCode == 200
-            ? r.contentLength
-            : int.tryParse(r.headers['content-range']?.split('/').last ?? '');
+        int? fin;
+        if (r.statusCode == 206) {
+          final rango = RegExp(
+            r'^bytes (\d+)-(\d+)/(\d+)$',
+          ).firstMatch(r.headers['content-range'] ?? '');
+          final inicio = int.tryParse(rango?[1] ?? '');
+          fin = int.tryParse(rango?[2] ?? '');
+          final longitud = int.tryParse(rango?[3] ?? '');
+          if (inicio != pos ||
+              fin == null ||
+              fin < pos ||
+              longitud == null ||
+              fin >= longitud ||
+              (total != null && longitud != total)) {
+            await r.stream.listen(null).cancel();
+            throw const HttpException('Rango de audio inválido');
+          }
+          total = longitud;
+        } else {
+          total = r.contentLength;
+        }
         final antes = pos;
         await for (final datos in r.stream.timeout(_tope)) {
           if (estado._parar || _cerrado) return null;
           await salida.writeFrom(datos);
           pos += datos.length;
         }
-        if (pos == antes) throw const HttpException('Respuesta vacía');
+        if (pos == antes || (fin != null && pos != fin + 1)) {
+          throw const HttpException('Fragmento de audio incompleto');
+        }
         if (r.statusCode == 200) break;
       } while (total == null || pos < total);
-      if (total != null && pos < total) {
+      if ((total != null && pos != total) ||
+          ((audio.contentLength ?? 0) > 0 && audio.contentLength != pos)) {
         throw const HttpException('Descarga incompleta');
       }
       await salida.close();
@@ -360,18 +463,19 @@ class DescargasFree extends ChangeNotifier {
   Future<void> quitar(String lista) async {
     for (final id in _pistas.keys.toList()) {
       final g = _pistas[id]!;
-      if (g.listas.remove(lista) && g.listas.isEmpty) await descartar(id);
+      if (g.listas.remove(lista) && g.listas.isEmpty) await _eliminar(id);
     }
     await _guardarIndice();
     _avisar();
   }
 
   Future<void> quitarTodo() async {
+    await cargar();
     for (final e in _enCurso.values) {
       e._parar = true;
     }
     for (final id in _pistas.keys.toList()) {
-      await descartar(id);
+      await _eliminar(id);
     }
     await _guardarIndice();
     _avisar();
@@ -379,6 +483,13 @@ class DescargasFree extends ChangeNotifier {
 
   /// Olvida una canción, por ejemplo porque su archivo está dañado.
   Future<void> descartar(String trackId) async {
+    await cargar();
+    await _eliminar(trackId);
+    await _guardarIndice();
+  }
+
+  Future<void> _eliminar(String trackId) async {
+    if (_enEscritura.contains(trackId)) _obsoletas.add(trackId);
     final g = _pistas.remove(trackId);
     if (g == null) return;
     try {
@@ -399,6 +510,8 @@ class DescargasFree extends ChangeNotifier {
 
 String tamanoLegible(int bytes) {
   final mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return '${(mb / 1024).toStringAsFixed(1).replaceAll('.', ',')} GB';
+  if (mb >= 1024) {
+    return '${(mb / 1024).toStringAsFixed(1).replaceAll('.', ',')} GB';
+  }
   return '${mb < 1 && bytes > 0 ? 1 : mb.round()} MB';
 }
