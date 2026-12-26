@@ -337,6 +337,12 @@ async fn ejecutar(
             if *m.generacion.lock().unwrap() != gen {
                 break;
             }
+            // Otro dispositivo de la cuenta tambien puede mandar musica aqui.
+            if matches!(e, PlayerEvent::Loading { .. } | PlayerEvent::Playing { .. }) && sin_premium(m) {
+                if let Some(s) = m.spirc.lock().unwrap().as_ref() {
+                    let _ = s.pause();
+                }
+            }
             let guardar = matches!(
                 e,
                 PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } | PlayerEvent::Stopped { .. }
@@ -505,6 +511,14 @@ pub fn desconectar() {
     m.red.notify_waiters();
 }
 
+const SIN_PREMIUM: &str = "Esta cuenta no es Premium: Spotify no permite reproducir aquí.";
+
+/// Spotify solo permite sonar aqui con Premium. Falso mientras no se sepa.
+fn sin_premium(m: &Motor) -> bool {
+    let sesion = m.sesion.lock().unwrap().clone();
+    sesion.and_then(|s| s.get_user_attribute("type")).is_some_and(|t| t != "premium")
+}
+
 /// Ordenes de la interfaz. Nunca se envian a otro dispositivo.
 pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
     let m = motor().ok_or("motor sin iniciar")?;
@@ -539,6 +553,9 @@ pub fn comando(cmd: &str, arg: &str) -> Result<(), String> {
         }
         return Err("Sin conexión con Spotify".into());
     };
+    if cmd != "pausa" && sin_premium(m) {
+        return Err(SIN_PREMIUM.into());
+    }
     // Tras un corte largo la musica espera a que se pulse reproducir.
     if matches!(cmd, "play" | "alternar" | "siguiente" | "anterior" | "saltar")
         && m.reproduccion.lock().unwrap().pendiente()

@@ -69,11 +69,21 @@ class MainActivity : FlutterActivity() {
                     val motivo = if (Build.VERSION.SDK_INT >= 30) runCatching {
                         val salida = getSystemService(ActivityManager::class.java)
                             .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
-                        when (salida?.reason) {
+                        // Cada cierre se avisa una vez: la actividad puede volver
+                        // a crearse con el mismo proceso todavía vivo.
+                        val avisos = getSharedPreferences("cierres", MODE_PRIVATE)
+                        if (salida == null || salida.timestamp <= avisos.getLong("ultimo", 0L)) {
+                            return@runCatching null
+                        }
+                        avisos.edit().putLong("ultimo", salida.timestamp).apply()
+                        when (salida.reason) {
                             ApplicationExitInfo.REASON_CRASH -> "Android"
                             ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native"
                             ApplicationExitInfo.REASON_ANR -> "ANR"
-                            ApplicationExitInfo.REASON_LOW_MEMORY -> "RAM"
+                            // Que Android cierre una app en segundo plano para
+                            // recuperar memoria es normal, no un fallo.
+                            ApplicationExitInfo.REASON_LOW_MEMORY ->
+                                if (salida.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) "RAM" else null
                             ApplicationExitInfo.REASON_SIGNALED -> if (salida.status in setOf(6, 11)) "SIG ${salida.status}" else null
                             else -> null
                         }

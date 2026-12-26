@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'idioma.dart';
+
 class Pista {
   const Pista({
     required this.uri,
@@ -239,7 +241,8 @@ class Motor extends ChangeNotifier {
     });
     if (r != null && r.isNotEmpty) {
       _espera.stop();
-      error = '$cmd: $r';
+      // Una cuenta sin Premium no es un fallo de la orden: se dice tal cual.
+      error = r == 'Esta cuenta no es Premium: Spotify no permite reproducir aquí.' ? tr(r) : '$cmd: $r';
       anotar(error!);
       notifyListeners();
       return r;

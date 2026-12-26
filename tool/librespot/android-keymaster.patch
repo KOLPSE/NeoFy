@@ -142,6 +142,22 @@ index 333678fd2..f7e667cf4 100644
  
          debug!("new Session");
  
+@@ -366,9 +366,13 @@ impl Session {
+             if account_type != "premium" {
+                 error!("librespot does not support {account_type:?} accounts.");
+                 info!("Please support Spotify and your artists and sign up for a premium account.");
+ 
+-                // TODO: logout instead of exiting
+-                exit(1);
++                // En Android el motor vive dentro de la app: salir aqui la cierra
++                // entera. La biblioteca sigue disponible y el motor rechaza las
++                // ordenes de reproduccion de estas cuentas.
++                if !cfg!(target_os = "android") {
++                    exit(1);
++                }
+             }
+         }
+     }
 diff --git a/core/src/spclient.rs b/core/src/spclient.rs
 index e9ca99317..01ebd95b6 100644
 --- a/core/src/spclient.rs
