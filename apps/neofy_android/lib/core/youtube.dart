@@ -105,6 +105,7 @@ class AudioYouTube {
     resolver = AudioStreamResolver(
       httpClient: cliente,
       visitanteDeSesion: () => sesion.visitante(cliente),
+      sesionValida: () async => await sesion.comprobar(cliente) != false,
       archivoCache: () => File(p.join(cache, 'audio_direcciones.json')),
     );
     descargas = DescargasMovil(

@@ -125,6 +125,32 @@ void main() {
     otra.dispose();
   });
 
+  test('lo que se guardó con el audio de otra canción se vuelve a descargar', () async {
+    final d = crear(red());
+    final pistas = [_pista('a'), _pista('b')];
+    await d.descargar('L', () async => pistas);
+    await d.descargar('M', () async => [_pista('a')]);
+    final indice = File('${dir.path}/descargas.json');
+    final mapa = jsonDecode(await indice.readAsString()) as Map;
+    mapa['a']['match']
+      ..['title'] = 'ghost girl'
+      ..['channel'] = 'Otro artista';
+    await indice.writeAsString(jsonEncode(mapa));
+    d.dispose();
+
+    final otra = crear(red());
+    await otra.cargar();
+    expect(otra.ajenas, 1);
+    expect(otra.de('a'), isNull);
+    expect(otra.de('b'), isNotNull);
+    expect(otra.completa('L', pistas), isFalse);
+    await otra.descargar('L', () async => pistas);
+    expect(otra.de('a')!.match.title, 'a');
+    expect(otra.completa('L', pistas), isTrue);
+    expect(otra.completa('M', [_pista('a')]), isTrue);
+    otra.dispose();
+  });
+
   test('el orden en Descargas no depende de la velocidad de cada transferencia', () async {
     final segunda = Completer<void>();
     final d = crear(MockClient((r) async {

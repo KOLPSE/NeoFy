@@ -158,6 +158,29 @@ void main() {
     });
   });
 
+  testWidgets('si falla la grande, reintenta y acaba usando la pequeña',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ArtImage(
+          url: url,
+          urlGrande: 'https://ejemplo.invalido/no-existe-en-disco.jpg',
+          size: 200,
+        ),
+      ),
+    ));
+    expect(find.byType(Image), findsNothing);
+    // La descarga es de verdad; las esperas entre intentos, del reloj de prueba.
+    for (var i = 0; i < 4 && find.byType(Image).evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+    }
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+  });
+
   testWidgets('sin url se queda en el hueco, sin reventar', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: ArtImage(url: null, size: 40)),

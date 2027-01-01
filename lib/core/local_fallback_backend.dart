@@ -68,9 +68,14 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
     if (pista.id == _currentTrack?.id && _activeVideoId != null) return;
-    if (_descargas?.de(pista.id) != null) return;
+    final guardada = _descargas?.de(pista.id)?.match;
+    if (guardada != null && (visible || !_matcher.esDudosa(guardada))) return;
     _precargas.pedir(pista.id, () async {
-      final match = await _matcher.resolveTrack(pista);
+      if (guardada != null) {
+        await _matcher.resolveTrack(pista, verificar: true, anterior: guardada);
+        return;
+      }
+      final match = await _matcher.resolveTrack(pista, verificar: !visible);
       if (match == null || (visible && !_streamResolver.viaLenta)) return;
       await _streamResolver.preparar(match.videoId, ligera: visible);
     });
@@ -1094,13 +1099,22 @@ class LocalFallbackBackend implements PlaybackBackend {
       final guardada = _descargas?.de(track.id);
       if (guardada != null) {
         final elegida = await _matcher.cache.elegida(track.uri);
-        if (elegida != null
-            ? elegida.videoId == guardada.match.videoId
-            : TrackMatcher.compatible(track, guardada.match)) {
-          return guardada;
+        if (elegida != null) {
+          if (elegida.videoId == guardada.match.videoId) return guardada;
+        } else if (TrackMatcher.compatible(track, guardada.match)) {
+          if (!_matcher.esDudosa(guardada.match)) return guardada;
+          // Se descargó con dudas: si no era la canción, suena la buena.
+          final revisada = await _matcher
+              .resolveTrack(track, verificar: true, anterior: guardada.match)
+              .catchError((_) => null);
+          if (revisada == null ||
+              revisada.videoId == guardada.match.videoId) {
+            return guardada;
+          }
         }
         // Una copia antigua puede no superar las comprobaciones actuales.
-        // Se busca una mejor, pero sin conexión se escucha la que hay.
+        // Se busca una mejor, pero sin conexión se escucha la que hay. Las de
+        // otra canción ya no llegan hasta aquí.
         if (elegida == null) respaldo = guardada;
       }
     }
@@ -1108,6 +1122,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       final match = await _matcher.resolveTrack(
         track,
         bypassCache: bypassMatchCache,
+        verificar: true,
       );
       if (match == null) return respaldo;
       final stream = await _streamResolver.resolve(

@@ -17,9 +17,17 @@ import 'package:neofy/core/sesion_youtube.dart';
 class _Almacen implements AlmacenSeguro {
   final Map<String, String> datos = {};
   bool falla = false;
+  int lecturasFallidas = 0;
 
   @override
-  Future<String?> leer(String clave) async => datos[clave];
+  Future<String?> leer(String clave) async {
+    if (lecturasFallidas > 0) {
+      lecturasFallidas--;
+      throw const FileSystemException('llavero bloqueado');
+    }
+    return datos[clave];
+  }
+
   @override
   Future<void> guardar(String clave, String valor) async {
     if (falla) throw const FileSystemException('llavero bloqueado');
@@ -125,6 +133,17 @@ void main() {
       final tercera = crear(_Ventana(const []));
       await tercera.cargar();
       expect(tercera.activa, isFalse);
+    });
+
+    test('si el llavero aún no responde, se vuelve a leer', () async {
+      await crear(_Ventana(_completas)).iniciar();
+      almacen.lecturasFallidas = 1;
+      final sesion = crear(_Ventana(const []));
+      await sesion.cargar();
+      expect(sesion.activa, isFalse);
+      await Future<void>.delayed(Duration.zero);
+      await sesion.cargar();
+      expect(sesion.activa, isTrue);
     });
 
     test('recupera la que dejó la 1.7.3.132 sin enseñar ventana', () async {
@@ -475,16 +494,47 @@ void main() {
       expect(cookies.parent.existsSync(), isFalse);
     });
 
-    test('distingue la sesión caducada de una canción sin audio', () async {
-      AudioConSesion con(String error) => motor(
-            cliente: MockClient((_) async => http.Response('', 500)),
-            ytDlp: (_) => ProcessResult(1, 1, '', error),
+    test('solo pide iniciar sesión si YouTube confirma que ha caducado', () async {
+      AudioConSesion con(String portada) => motor(
+            cliente: MockClient((r) async => r.url.path == '/'
+                ? http.Response(portada, portada.isEmpty ? 500 : 200)
+                : http.Response('', 500)),
+            ytDlp: (_) => ProcessResult(
+                1, 1, '', 'ERROR: Sign in to confirm you’re not a bot'),
           );
       await expectLater(
-        con('ERROR: Sign in to confirm you’re not a bot').resolver('vid'),
+        con('{"LOGGED_IN":false}').resolver('vid'),
         throwsA(AccesoYouTube.sesionCaducada),
       );
-      expect(await con('ERROR: Video unavailable').resolver('vid'), isNull);
+      expect(await con('').resolver('vid'), isNull);
+      expect(await con('{"LOGGED_IN":true}').resolver('vid'), isNull);
+    });
+
+    test('guarda las cookies que YouTube renueva', () async {
+      await motor(
+        cliente: MockClient((r) async => r.url.path == '/youtubei/v1/player'
+            ? http.Response('{}', 200, headers: {
+                'set-cookie':
+                    '__Secure-3PAPISID=nueva; Domain=.youtube.com; Path=/; Secure; Expires=Wed, 01 Jan 2098 00:00:00 GMT,'
+                    'LOGIN_INFO=EXPIRED; Domain=.youtube.com; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT,'
+                    'AJENA=x; Domain=.google.com; Path=/',
+              }, request: r)
+            : http.Response('', 500)),
+        ytDlp: (args) {
+          final f = File(args[args.indexOf('--cookies') + 1]);
+          f.writeAsStringSync(
+            f.readAsStringSync().replaceFirst('v-SAPISID', 'de-yt-dlp'),
+          );
+          return ProcessResult(1, 1, '', 'ERROR: Video unavailable');
+        },
+      ).resolver('vid');
+      final otra = crear(_Ventana(const []));
+      await otra.cargar();
+      final cookies = otra.cabeceras()['Cookie'];
+      expect(cookies, contains('__Secure-3PAPISID=nueva'));
+      expect(cookies, contains('SAPISID=de-yt-dlp'));
+      expect(cookies, contains('LOGIN_INFO=v-LOGIN_INFO'));
+      expect(cookies, isNot(contains('AJENA')));
     });
 
     test('el resolvedor usa la sesión ante el aviso y deja de insistir', () async {
@@ -524,6 +574,28 @@ void main() {
       expect(conSesion, ['a{}', 'b{}', 'b{TV}']);
       await expectLater(
         resolver.resolve('sin'),
+        throwsA(AccesoYouTube.verificacion),
+      );
+    });
+
+    test('con la sesión en regla no vuelve a pedir que se inicie', () async {
+      var valida = true;
+      final resolver = AudioStreamResolver(
+        enableYtDlpFallback: false,
+        playerPostFn: (_, _, _, _, _) async => {
+          'playabilityStatus': {
+            'status': 'LOGIN_REQUIRED',
+            'reason': 'Sign in to confirm you’re not a bot',
+          },
+        },
+        conSesion: (_, {excluir = const {}}) async => null,
+        sesionValida: () async => valida,
+      );
+      addTearDown(resolver.dispose);
+      expect(await resolver.resolve('a'), isNull);
+      valida = false;
+      await expectLater(
+        resolver.resolve('a'),
         throwsA(AccesoYouTube.verificacion),
       );
     });

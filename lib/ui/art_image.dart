@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -55,9 +56,18 @@ class ArtImage extends StatefulWidget {
 }
 
 class _ArtImageState extends State<ArtImage> {
-  Future<File?>? _future;
   File? _fichero;
   String? _elegida;
+
+  /// Dirección de la que salió [_fichero]: puede ser la del otro tamaño.
+  String? _urlDelFichero;
+
+  /// Sin esto, un fallo de red de un instante dejaba la nota musical puesta
+  /// hasta cambiar de pantalla.
+  static const _esperas = [2, 5, 15, 40, 120];
+  int _intentos = 0;
+  Timer? _reintento;
+  int _peticion = 0;
 
   String? _urlPara(double dpr) {
     final pixeles = (widget.ancho ?? widget.size) * dpr;
@@ -82,30 +92,77 @@ class _ArtImageState extends State<ArtImage> {
     }
   }
 
+  void _olvidar() {
+    _reintento?.cancel();
+    _reintento = null;
+    _intentos = 0;
+    _peticion++;
+    _fichero = null;
+    _urlDelFichero = null;
+  }
+
   void _resolve() {
     if (modoRendimiento.value) {
       _elegida = null;
-      _future = null;
-      _fichero = null;
+      _olvidar();
       return;
     }
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
     final url = _urlPara(dpr);
-    if (url == _elegida &&
-        (url == null || _fichero != null || _future != null)) {
-      return;
-    }
+    if (url == _elegida) return;
     _elegida = url;
-    if (url == null) {
-      _fichero = null;
-      _future = null;
+    _olvidar();
+    if (url == null) return;
+    // Si el jpeg ya está en disco se pinta en el primer frame. Al plegar el
+    // rail, esperar un microtask parecía volver a bajar las carátulas.
+    _fichero = ArtCache.ficheroSiEstaEnDisco(url);
+    _urlDelFichero = url;
+    if (_fichero == null) unawaited(_pedir(url));
+  }
+
+  Future<void> _pedir(String url) async {
+    final peticion = ++_peticion;
+    final fichero = await ArtCache.file(url);
+    if (!mounted || peticion != _peticion) return;
+    if (fichero == null) {
+      _reintentar();
       return;
     }
-    // El FutureBuilder, aunque el jpeg ya esté en disco, espera un microtask
-    // y pinta el mosaico un frame (o varios). Al plegar el rail parece que
-    // las carátulas se vuelven a bajar.
-    _fichero = ArtCache.ficheroSiEstaEnDisco(url);
-    _future = _fichero == null ? ArtCache.file(url) : null;
+    setState(() {
+      _fichero = fichero;
+      _urlDelFichero = url;
+    });
+  }
+
+  void _reintentar() {
+    if (_intentos >= _esperas.length) return;
+    _reintento?.cancel();
+    _reintento = Timer(Duration(seconds: _esperas[_intentos++]), () {
+      final elegida = _elegida;
+      if (!mounted || elegida == null) return;
+      // Alterna con el otro tamaño, por si el que falla es solo ese.
+      final otra = elegida == widget.url ? widget.urlGrande : widget.url;
+      unawaited(_pedir(_intentos.isEven ? otra ?? elegida : elegida));
+    });
+  }
+
+  /// El archivo está dañado o lo ha borrado la limpieza: se quita también de
+  /// la memoria de imágenes, que si no repetiría el fallo, y se vuelve a bajar.
+  void _alFallar(File fichero, ImageProvider imagen) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final url = _urlDelFichero;
+      if (!mounted || url == null || _fichero?.path != fichero.path) return;
+      _fichero = null;
+      await imagen.evict();
+      await ArtCache.evict(url);
+      if (!mounted || _fichero != null) return;
+      if (_intentos == 0) {
+        _intentos = 1;
+        unawaited(_pedir(url));
+      } else {
+        _reintentar();
+      }
+    });
   }
 
   @override
@@ -116,6 +173,7 @@ class _ArtImageState extends State<ArtImage> {
 
   @override
   void dispose() {
+    _reintento?.cancel();
     modoRendimiento.removeListener(_alCambiarElModo);
     super.dispose();
   }
@@ -149,19 +207,9 @@ class _ArtImageState extends State<ArtImage> {
 
   Widget _cuerpo(BuildContext context, int cacheW, int? cacheH) {
     final local = _fichero;
-    if (local != null) {
-      return _imagen(context, local, cacheW, cacheH);
-    }
-    final pendiente = _future;
-    if (pendiente == null) return _placeholder(context);
-    return FutureBuilder<File?>(
-      future: pendiente,
-      builder: (context, snap) {
-        final fichero = snap.data;
-        if (fichero == null) return _placeholder(context);
-        return _imagen(context, fichero, cacheW, cacheH);
-      },
-    );
+    return local == null
+        ? _placeholder(context)
+        : _imagen(context, local, cacheW, cacheH);
   }
 
   Widget _imagen(
@@ -181,8 +229,10 @@ class _ArtImageState extends State<ArtImage> {
       cacheHeight: cacheH,
       gaplessPlayback: true,
       errorBuilder: (context, error, stack) {
-        final url = widget.url;
-        if (url != null) ArtCache.evict(url);
+        _alFallar(
+          fichero,
+          ResizeImage.resizeIfNeeded(cacheW, cacheH, FileImage(fichero)),
+        );
         return _placeholder(context);
       },
     );

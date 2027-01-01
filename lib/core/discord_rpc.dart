@@ -13,29 +13,55 @@ class DiscordRpc {
   DiscordRpc({
     DiscordTransport? transporte,
     Duration timeoutPausa = const Duration(minutes: 5),
+    this._agrupar = const Duration(milliseconds: 250),
+    DateTime Function()? reloj,
   })  : _transporte = transporte ?? _crearTransporte(),
-        _duracionTimeoutPausa = timeoutPausa;
+        _duracionTimeoutPausa = timeoutPausa,
+        _reloj = reloj ?? DateTime.now;
 
   final DiscordTransport _transporte;
   final Duration _duracionTimeoutPausa;
+  final DateTime Function() _reloj;
   String _clientId = '';
   bool _activo = false;
   Timer? _reintentoTimer;
-  int _esperaReintentoSeg = _esperaInicialSeg;
+  bool _conectando = false;
   Timer? _timeoutPausa;
   bool _pausaExpirada = false;
   int _nonce = 0;
 
-  static const int _esperaInicialSeg = 15;
-  static const int _esperaMaximaSeg = 120;
+  /// Mirar si Discord está abierto cuesta microsegundos, así que se pregunta a
+  /// menudo: al abrirlo, la canción sale enseguida.
+  static const Duration _revision = Duration(seconds: 5);
+
+  /// Discord admite 5 cambios cada 20 s. Los que sobran los retiene él y el
+  /// perfil se queda en una canción anterior, así que aquí se juntan los
+  /// cambios seguidos (pista nueva, cola, empieza a sonar) en un solo envío.
+  static const int _maxEnvios = 5;
+  static const Duration _ventanaEnvios = Duration(seconds: 20);
+  static const Duration _agruparConPrisa = Duration(milliseconds: 900);
+  final Duration _agrupar;
+  final List<DateTime> _envios = [];
+  Timer? _envioPendiente;
+  String? _firmaPendiente;
+
+  /// Entre dos canciones el reproductor pasa un momento parado. No es una
+  /// pausa: enseñarla gastaría un envío y haría parpadear el perfil.
+  static const Duration _cargaNormal = Duration(seconds: 2);
+  Timer? _finDeCarga;
+
+  /// Diferencia de posición que solo se explica por un salto del usuario.
+  static const int _saltoMs = 2500;
 
   String? _ultimoTrackUri;
   Track? _siguienteTrack;
-  bool _cargandoCola = false;
 
   Track? _ultimoTrack;
   bool _ultimoSonando = false;
-  int _ultimoProgresoMs = 0;
+
+  /// Momento en el que habría empezado la canción de sonar sin interrupción.
+  int _inicioMs = 0;
+  int _inicioEnviadoMs = 0;
   String? _ultimaFirma;
 
   String get clientId => _clientId;
@@ -53,72 +79,59 @@ class DiscordRpc {
     }
     _clientId = nuevoId;
     _activo = true;
-    _esperaReintentoSeg = _esperaInicialSeg;
     _reintentoTimer?.cancel();
-    _reintentoTimer = null;
-    _iniciarConexion();
-  }
-
-  void _programarReintento() {
-    if (!_activo) return;
-    _reintentoTimer?.cancel();
-    final conectado = _transporte.conectado;
-    final espera = Duration(
-      seconds: conectado ? _esperaInicialSeg : _esperaReintentoSeg,
-    );
-    if (!conectado) {
-      _esperaReintentoSeg = (_esperaReintentoSeg * 2).clamp(
-        _esperaInicialSeg,
-        _esperaMaximaSeg,
-      );
-    }
-    _reintentoTimer = Timer(espera, () {
-      _reintentoTimer = null;
-      if (_transporte.conectado) {
-        _programarReintento();
-      } else {
-        _iniciarConexion();
-      }
-    });
-  }
-
-  void _iniciarConexion() {
-    if (!_activo || _clientId.isEmpty) return;
+    _reintentoTimer = Timer.periodic(_revision, (_) => _revisar());
     unawaited(_conectar());
   }
 
+  void _revisar() {
+    if (!_activo) return;
+    _transporte.atender();
+    if (!_transporte.conectado) unawaited(_conectar());
+  }
+
   Future<void> _conectar() async {
+    if (_conectando || !_activo || _clientId.isEmpty) return;
+    _conectando = true;
+    final id = _clientId;
     try {
-      final ok = await _transporte.conectar(_clientId);
-      if (ok && _activo) {
-        _esperaReintentoSeg = _esperaInicialSeg;
-        if (_ultimoTrack != null && !_pausaExpirada) {
-          await _enviarActividad(
-            track: _ultimoTrack,
-            siguiente: _siguienteTrack,
-            sonando: _ultimoSonando,
-            progresoMs: _ultimoProgresoMs,
-            forzar: true,
-          );
-        }
+      final ok = await _transporte.conectar(id);
+      if (!_activo) {
+        await _transporte.desconectar();
+      } else if (ok && id == _clientId) {
+        // Conexión nueva: Discord no sabe nada de lo que suena.
+        _ultimaFirma = null;
+        _envios.clear();
+        await _enviarActividad();
       }
     } catch (_) {
+    } finally {
+      _conectando = false;
     }
-    _programarReintento();
+    // Se ha cambiado el Client ID mientras se conectaba con el anterior.
+    if (_activo && id != _clientId) unawaited(_conectar());
+  }
+
+  void _olvidarPista() {
+    _timeoutPausa?.cancel();
+    _timeoutPausa = null;
+    _finDeCarga?.cancel();
+    _finDeCarga = null;
+    _envioPendiente?.cancel();
+    _envioPendiente = null;
+    _firmaPendiente = null;
+    _ultimoTrackUri = null;
+    _siguienteTrack = null;
+    _ultimoTrack = null;
+    _ultimaFirma = null;
   }
 
   Future<void> stop() async {
     _activo = false;
     _reintentoTimer?.cancel();
     _reintentoTimer = null;
-    _esperaReintentoSeg = _esperaInicialSeg;
-    _timeoutPausa?.cancel();
-    _timeoutPausa = null;
     _pausaExpirada = false;
-    _ultimoTrackUri = null;
-    _siguienteTrack = null;
-    _ultimoTrack = null;
-    _ultimaFirma = null;
+    _olvidarPista();
 
     if (_transporte.conectado) {
       try {
@@ -129,12 +142,7 @@ class DiscordRpc {
   }
 
   Future<void> limpiar() async {
-    _timeoutPausa?.cancel();
-    _timeoutPausa = null;
-    _ultimoTrackUri = null;
-    _siguienteTrack = null;
-    _ultimoTrack = null;
-    _ultimaFirma = null;
+    _olvidarPista();
 
     if (_transporte.conectado) {
       try {
@@ -149,95 +157,129 @@ class DiscordRpc {
     required int progresoMs,
     required Future<List<Track>> Function() obtenerCola,
   }) {
-    _ultimoTrack = track;
-    _ultimoSonando = sonando;
-    _ultimoProgresoMs = progresoMs;
-
     if (track == null) {
-      _timeoutPausa?.cancel();
-      _timeoutPausa = null;
+      final habia = _ultimoTrack != null || _ultimaFirma != null;
       _pausaExpirada = false;
-      unawaited(limpiar());
+      if (habia) unawaited(limpiar());
       return;
     }
 
+    final cambiaDePista = track.uri != _ultimoTrackUri;
+    final venia = _ultimoTrack != null && _sonando;
+    _ultimoTrack = track;
+    _ultimoSonando = sonando;
+    _inicioMs = _reloj().millisecondsSinceEpoch - progresoMs;
+
     if (!_activo || _clientId.isEmpty) return;
 
-    if (track.uri != _ultimoTrackUri) {
+    if (sonando || cambiaDePista) {
       _pausaExpirada = false;
       _timeoutPausa?.cancel();
       _timeoutPausa = null;
+      _finDeCarga?.cancel();
+      _finDeCarga = null;
     }
-
-    if (sonando) {
-      _pausaExpirada = false;
-      _timeoutPausa?.cancel();
-      _timeoutPausa = null;
-    } else if (!_pausaExpirada && _timeoutPausa == null) {
-      _timeoutPausa = Timer(_duracionTimeoutPausa, () {
-        _timeoutPausa = null;
-        _pausaExpirada = true;
-        unawaited(limpiar());
-      });
-    }
-
-    if (_pausaExpirada) return;
-
-    if (track.uri != _ultimoTrackUri) {
-      _ultimoTrackUri = track.uri;
-      _siguienteTrack = null;
-      if (!_cargandoCola) {
-        _cargandoCola = true;
-        obtenerCola().then((cola) {
-          _cargandoCola = false;
-          if (_ultimoTrackUri == track.uri) {
-            _siguienteTrack = cola.isNotEmpty ? cola.first : null;
-            if (!_pausaExpirada) {
-              unawaited(_enviarActividad(
-                track: track,
-                siguiente: _siguienteTrack,
-                sonando: _ultimoSonando,
-                progresoMs: _ultimoProgresoMs,
-              ));
-            }
-          }
-        }).catchError((_) {
-          _cargandoCola = false;
+    if (!sonando) {
+      if (cambiaDePista && venia) {
+        _finDeCarga = Timer(_cargaNormal, () {
+          _finDeCarga = null;
+          _programarEnvio();
+        });
+      }
+      if (!_pausaExpirada) {
+        _timeoutPausa ??= Timer(_duracionTimeoutPausa, () {
+          _timeoutPausa = null;
+          _pausaExpirada = true;
+          _envioPendiente?.cancel();
+          _envioPendiente = null;
+          _firmaPendiente = null;
+          // Se recuerda la pista: con ella aún en pausa no debe reaparecer.
+          _ultimaFirma = null;
+          if (_transporte.conectado) unawaited(_enviarPayloadLimpiar());
         });
       }
     }
 
-    unawaited(_enviarActividad(
-      track: track,
-      siguiente: _siguienteTrack,
-      sonando: sonando,
-      progresoMs: progresoMs,
-    ));
+    if (_pausaExpirada) return;
+
+    if (cambiaDePista) {
+      _ultimoTrackUri = track.uri;
+      _siguienteTrack = null;
+      unawaited(_pedirSiguiente(track.uri, obtenerCola));
+    }
+    _programarEnvio();
   }
 
-  Future<void> _enviarActividad({
-    required Track? track,
-    Track? siguiente,
-    required bool sonando,
-    required int progresoMs,
-    bool forzar = false,
-  }) async {
-    if (!_activo || !_transporte.conectado || track == null) return;
+  Future<void> _pedirSiguiente(
+    String uri,
+    Future<List<Track>> Function() obtenerCola,
+  ) async {
+    try {
+      final cola = await obtenerCola();
+      if (_ultimoTrackUri != uri || _pausaExpirada) return;
+      _siguienteTrack = cola.firstOrNull;
+      _programarEnvio();
+    } catch (_) {
+      // Sin la cola se enseña solo la canción.
+    }
+  }
 
-    final ahora = DateTime.now();
-    final firma = '${track.uri}|$sonando|${siguiente?.uri}';
+  /// Lo que ve la gente: cargar la siguiente canción cuenta como sonar.
+  bool get _sonando => _ultimoSonando || _finDeCarga != null;
 
-    if (!forzar && firma == _ultimaFirma) {
+  String? get _firma => _ultimoTrack == null
+      ? null
+      : '${_ultimoTrack!.uri}|$_sonando|${_siguienteTrack?.uri}';
+
+  bool get _hayCambios =>
+      _firma != _ultimaFirma ||
+      (_ultimoSonando && (_inicioMs - _inicioEnviadoMs).abs() > _saltoMs);
+
+  void _programarEnvio() {
+    if (!_activo || !_hayCambios) return;
+    if (!_transporte.conectado) {
+      unawaited(_conectar());
+      return;
+    }
+    // Si lo nuevo llega con otro cambio en espera, se cuenta desde el último.
+    if (_envioPendiente != null && _firma == _firmaPendiente) return;
+    _firmaPendiente = _firma;
+    _envioPendiente?.cancel();
+    final ahora = _reloj();
+    _envios.removeWhere((e) => ahora.difference(e) >= _ventanaEnvios);
+    final espera = _envios.length >= _maxEnvios
+        ? _ventanaEnvios - ahora.difference(_envios.first)
+        : _envios.length >= 3
+            ? _agruparConPrisa
+            : _agrupar;
+    _envioPendiente = Timer(espera, () {
+      _envioPendiente = null;
+      _firmaPendiente = null;
+      unawaited(_enviarActividad());
+    });
+  }
+
+  Future<void> _enviarActividad() async {
+    final track = _ultimoTrack;
+    if (!_activo ||
+        _pausaExpirada ||
+        !_transporte.conectado ||
+        track == null ||
+        !_hayCambios) {
       return;
     }
 
+    final ahora = _reloj();
+    final firma = _firma;
     _ultimaFirma = firma;
+    _inicioEnviadoMs = _inicioMs;
+    _envios.add(ahora);
 
     final actividad = construirActividad(
       track: track,
-      siguiente: siguiente,
-      sonando: sonando,
-      progresoMs: progresoMs,
+      siguiente: _siguienteTrack,
+      sonando: _sonando,
+      progresoMs: ahora.millisecondsSinceEpoch - _inicioMs,
       ahora: ahora,
     );
 
@@ -247,7 +289,11 @@ class DiscordRpc {
       activity: actividad,
     );
 
-    await _transporte.enviar(1, jsonEncode(payload));
+    if (!await _transporte.enviar(1, jsonEncode(payload))) {
+      // Discord se ha cerrado o reiniciado: al reconectar se repite.
+      _ultimaFirma = null;
+      unawaited(_conectar());
+    }
   }
 
   Future<void> _enviarPayloadLimpiar() async {
@@ -256,6 +302,7 @@ class DiscordRpc {
       nonce: (++_nonce).toString(),
       activity: null,
     );
+    _envios.add(_reloj());
     await _transporte.enviar(1, jsonEncode(payload));
   }
 
@@ -336,6 +383,9 @@ abstract class DiscordTransport {
   bool get conectado;
   Future<bool> conectar(String clientId);
   Future<bool> enviar(int opcode, String jsonStr);
+
+  /// Lee lo que haya contestado Discord y se entera de si se ha cerrado.
+  void atender();
   Future<void> desconectar();
 }
 
@@ -354,6 +404,9 @@ class _NoopTransport implements DiscordTransport {
 
   @override
   Future<bool> enviar(int opcode, String jsonStr) async => false;
+
+  @override
+  void atender() {}
 
   @override
   Future<void> desconectar() async {}
@@ -543,8 +596,41 @@ class _WindowsPipeTransport implements DiscordTransport {
     return false;
   }
 
+  /// Discord contesta a cada envío. Sin leerlo, la tubería se va llenando y
+  /// tampoco se nota que la ha cerrado hasta el siguiente cambio de canción.
+  @override
+  void atender() {
+    final peek = _peekNamedPipe;
+    final readFile = _readFile;
+    if (!conectado || peek == null || readFile == null) return;
+    final disponibles = calloc<Uint32>();
+    final leidos = calloc<Uint32>();
+    final buf = calloc<Uint8>(4096);
+    try {
+      while (true) {
+        if (peek(_handle, nullptr, 0, nullptr, disponibles, nullptr) == 0) {
+          unawaited(desconectar());
+          return;
+        }
+        final pendientes = disponibles.value;
+        if (pendientes == 0) return;
+        final n = pendientes < 4096 ? pendientes : 4096;
+        if (readFile(_handle, buf, n, leidos, nullptr) == 0 ||
+            leidos.value == 0) {
+          unawaited(desconectar());
+          return;
+        }
+      }
+    } finally {
+      calloc.free(disponibles);
+      calloc.free(leidos);
+      calloc.free(buf);
+    }
+  }
+
   @override
   Future<bool> enviar(int opcode, String jsonStr) async {
+    atender();
     final handle = _handle;
     final writeFile = _writeFile;
     if (!_conectado || handle == 0 || handle == -1 || writeFile == null) {
@@ -662,6 +748,10 @@ class _LinuxSocketTransport implements DiscordTransport {
 
     return false;
   }
+
+  // El socket ya se lee solo: `listen` avisa también cuando se cierra.
+  @override
+  void atender() {}
 
   @override
   Future<bool> enviar(int opcode, String jsonStr) async {

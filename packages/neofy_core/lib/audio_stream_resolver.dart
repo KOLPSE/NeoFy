@@ -119,6 +119,7 @@ class AudioStreamResolver {
     this._enableYtDlpFallback = true,
     this._conSesion,
     this._visitanteDeSesion,
+    this._sesionValida,
     this._archivoCache,
     this._anotar,
     DateTime Function()? clock,
@@ -136,6 +137,10 @@ class AudioStreamResolver {
   /// Identificador de visitante de la cuenta, con el que YouTube entrega el
   /// audio al momento, sin reto ni espera (así arranca NeoTube Music).
   final Future<String?> Function()? _visitanteDeSesion;
+
+  /// La cuenta está iniciada y YouTube no dice lo contrario. Entonces no se
+  /// pide iniciarla otra vez: no arreglaría nada.
+  final Future<bool> Function()? _sesionValida;
   static const List<String> _clientesInmediatos = ['VISIONOS', 'ANDROID_VR'];
   static const Duration kPausaInmediata = Duration(minutes: 10);
   int _rechazosInmediatos = 0;
@@ -472,7 +477,13 @@ class AudioStreamResolver {
       return await _resolverAnonimo(videoId, excluirClientes: excluirClientes);
     } on AccesoYouTube {
       final conSesion = await _conSesion?.call(videoId, excluir: excluidos);
-      if (conSesion == null) rethrow;
+      if (conSesion == null) {
+        if (await _sesionValida?.call() ?? false) {
+          _anotar?.call('sesion=valida sin audio');
+          return null;
+        }
+        rethrow;
+      }
       _sesionHasta = _clock().add(kPausaAnonima);
       _guardarEnCache(conSesion);
       return conSesion;

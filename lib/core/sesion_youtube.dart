@@ -32,13 +32,54 @@ class AlmacenDelSistema implements AlmacenSeguro {
 
   static const _almacen = FlutterSecureStorage();
 
+  /// En Windows el almacén borra su archivo en cuanto no puede descifrarlo una
+  /// vez, aunque sea un fallo pasajero o una escritura a medias al apagar el
+  /// equipo. Se guarda al lado una copia, igual de cifrada, para recuperarlo.
+  static File? get _archivo {
+    final base = Platform.isWindows ? Platform.environment['APPDATA'] : null;
+    return base == null
+        ? null
+        : File(p.join(base, 'xyz.neogex', 'NeoFy', 'flutter_secure_storage.dat'));
+  }
+
+  static File get _copia => File(p.join(appDataDir().path, 'youtube_sesion.bak'));
+
+  static Future<void> _copiar(File origen, File destino) async {
+    try {
+      if (!await origen.exists()) return;
+      await destino.parent.create(recursive: true);
+      final tmp = await origen.copy('${destino.path}.tmp');
+      await tmp.rename(destino.path);
+    } catch (_) {}
+  }
+
   @override
-  Future<String?> leer(String clave) => _almacen.read(key: clave);
+  Future<String?> leer(String clave) async {
+    final archivo = _archivo;
+    if (archivo == null) return _almacen.read(key: clave);
+    try {
+      final valor = await _almacen.read(key: clave);
+      if (valor != null) {
+        if (!await _copia.exists()) await _copiar(archivo, _copia);
+        return valor;
+      }
+    } catch (_) {}
+    if (!await _copia.exists()) return null;
+    await _copiar(_copia, archivo);
+    return _almacen.read(key: clave);
+  }
+
   @override
-  Future<void> guardar(String clave, String valor) =>
-      _almacen.write(key: clave, value: valor);
+  Future<void> guardar(String clave, String valor) async {
+    await _almacen.write(key: clave, value: valor);
+    if (_archivo case final archivo?) await _copiar(archivo, _copia);
+  }
+
   @override
-  Future<void> borrar(String clave) => _almacen.delete(key: clave);
+  Future<void> borrar(String clave) async {
+    if (_archivo != null && await _copia.exists()) await _copia.delete();
+    await _almacen.delete(key: clave);
+  }
 }
 
 /// Cuenta de YouTube del modo sin Premium. Se inicia una vez en una ventana de
@@ -79,6 +120,10 @@ class SesionYouTube extends ChangeNotifier with CuentaYouTube {
   @override
   Future<void> cargar() => _carga ??= _cargar();
 
+  /// Lecturas fallidas seguidas: el llavero puede tardar en estar listo al
+  /// iniciar el equipo, y darlo por vacío pedía iniciar sesión otra vez.
+  int _lecturasFallidas = 0;
+
   Future<void> _cargar() async {
     try {
       final guardada = await _almacen.leer(claveAlmacen);
@@ -86,7 +131,12 @@ class SesionYouTube extends ChangeNotifier with CuentaYouTube {
         sesionDescodificada(guardada);
       }
     } catch (_) {
-      // Llavero bloqueado o datos ilegibles: se podrá volver a iniciar sesión.
+      // Llavero bloqueado o datos ilegibles: se vuelve a mirar con la
+      // siguiente canción y, si no, se podrá iniciar sesión.
+      if (++_lecturasFallidas < 5) {
+        scheduleMicrotask(() => _carga = null);
+        return;
+      }
     }
     if (!activa) await _recuperarDelPerfil();
     if (activa) notifyListeners();
@@ -94,8 +144,14 @@ class SesionYouTube extends ChangeNotifier with CuentaYouTube {
 
   @override
   @protected
-  Future<void> guardarSesion() =>
-      _almacen.guardar(claveAlmacen, sesionCodificada());
+  Future<void> guardarSesion() => _escritura = _escritura
+      .catchError((_) {})
+      .then((_) async {
+        if (activa) await _almacen.guardar(claveAlmacen, sesionCodificada());
+      });
+
+  /// Las cookies renovadas pueden llegar a la vez: se escriben por turnos.
+  Future<void> _escritura = Future.value();
 
   Directory get _dirPerfil =>
       _perfil ?? Directory(p.join(cacheDir().path, 'youtube_web'));
@@ -244,6 +300,9 @@ class SesionYouTube extends ChangeNotifier with CuentaYouTube {
   Future<void> cerrar() async {
     aplicarSesion(const []);
     notifyListeners();
+    try {
+      await _escritura;
+    } catch (_) {}
     try {
       await _almacen.borrar(claveAlmacen);
     } catch (_) {}
