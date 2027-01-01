@@ -25,10 +25,14 @@ class VersionPublicada {
     required this.instalador,
     this.fecha,
     this.notas,
+    this.portable,
   });
 
   final String version;
   final String instalador;
+
+  /// La versión sin instalador, para abrirla aparte. `null` si no la hay.
+  final String? portable;
   final DateTime? fecha;
   final String? notas;
 
@@ -221,11 +225,37 @@ class Updater extends ChangeNotifier {
     return url;
   }
 
-  /// Las versiones de la rama elegida que se pueden instalar, de la más nueva a
-  /// la más antigua y sin la que ya está puesta.
+  static final _uriProyecto =
+      'https://$kHostActualizaciones/api/v4/projects/'
+      '${Uri.encodeComponent(kProyectoActualizaciones)}';
+
+  /// Las versiones que hay sin instalador.
+  Future<Set<String>> _portables() async {
+    try {
+      final res = await _http.get(
+        Uri.parse(
+          '$_uriProyecto/packages?package_type=generic'
+          '&package_name=$_paquetePortable&per_page=100',
+        ),
+        headers: {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 15));
+      return {
+        for (final j in (jsonDecode(res.body) as List))
+          if (j is Map && j['name'] == _paquetePortable) '${j['version']}',
+      };
+    } catch (_) {
+      // Sin esta lista se pueden instalar igualmente.
+      return const {};
+    }
+  }
+
+  static const _paquetePortable = 'neofy-portable';
+
+  /// Todas las versiones publicadas, de cualquier rama, de la más nueva a la más
+  /// antigua y sin la que ya está puesta.
   Future<List<VersionPublicada>> otrasVersiones() async {
-    final canal = _canal;
-    final uri = uriUltimaReleasePara(canal);
+    final buscandoPortables = _portables();
+    final uri = uriUltimaReleasePara(_canal);
     final versiones = <String, VersionPublicada>{};
     for (var pagina = 1; pagina <= 10; pagina++) {
       final res = await _http.get(
@@ -243,7 +273,7 @@ class Updater extends ChangeNotifier {
       for (final j in releases.whereType<Map<String, dynamic>>()) {
         final version = ((j['tag_name'] as String?)?.trim() ?? '')
             .replaceFirst(_rePrefijoV, '');
-        if (version == _versionActual || !canal.coincideVersion(version)) {
+        if (version == _versionActual || !kRegexVersionValida.hasMatch(version)) {
           continue;
         }
         final String instalador;
@@ -262,8 +292,20 @@ class Updater extends ChangeNotifier {
       }
       if (releases.length < 100) break;
     }
-    return versiones.values.toList()
-      ..sort((a, b) => esMasNueva(a.version, b.version) ? -1 : 1);
+    final portables = await buscandoPortables;
+    return [
+      for (final v in versiones.values)
+        VersionPublicada(
+          version: v.version,
+          instalador: v.instalador,
+          fecha: v.fecha,
+          notas: v.notas,
+          portable: portables.contains(v.version)
+              ? '$_uriProyecto/packages/generic/$_paquetePortable/${v.version}'
+                    '/NeoFy-${v.version}-windows-x64.zip'
+              : null,
+        ),
+    ]..sort((a, b) => esMasNueva(a.version, b.version) ? -1 : 1);
   }
 
   /// Deja [elegida] lista para descargarse, aunque sea anterior a la instalada.

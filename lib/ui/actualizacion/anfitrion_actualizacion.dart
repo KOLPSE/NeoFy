@@ -85,6 +85,14 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
   /// versión nueva. La ventana sigue abierta.
   Future<void> Function()? ceder;
 
+  /// Lo que necesita una versión antigua para abrirse sin login. Aquí `ceder`
+  /// deja a este NeoFy con la sesión, para poder prestarla.
+  ({
+    Future<void> Function() ceder,
+    Future<String> Function() token,
+    String clientId,
+  }) Function()? prestar;
+
   /// La pantalla tapa NeoFy.
   final ValueNotifier<bool> ocupado = ValueNotifier(false);
 

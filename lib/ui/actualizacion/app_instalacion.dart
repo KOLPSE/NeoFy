@@ -142,17 +142,21 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
 
   /// NeoFy tiene este puerto ocupado mientras está abierto.
   Future<void> _esperarAQueCierreNeoFy() async {
-    for (var i = 0; i < 150; i++) {
-      try {
-        final puerto = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          widget.puertoNeoFy,
-        );
-        await puerto.close();
-        return;
-      } on SocketException {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
+    for (var i = 0; i < 150 && !await _neofyCerrado(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<bool> _neofyCerrado() async {
+    try {
+      final puerto = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        widget.puertoNeoFy,
+      );
+      await puerto.close();
+      return true;
+    } on SocketException {
+      return false;
     }
   }
 
@@ -191,6 +195,8 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
       relevo.neofyAbierto,
       Duration(seconds: avisa ? 30 : 4),
     );
+    // Los instaladores anteriores a la 0.1.8 no abren NeoFy al terminar.
+    if (!avisa && await _neofyCerrado()) return _abrirAnterior();
     exit(0);
   }
 

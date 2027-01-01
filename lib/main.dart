@@ -526,7 +526,12 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         suenaAqui: _player.suenaAqui,
         sinPremium: _player.enModoFallback,
       ))
-      ..ceder = _cederAlNuevo;
+      ..ceder = _cederAlNuevo
+      ..prestar = (() => (
+        ceder: () => _cederAlNuevo(conservarSesion: true),
+        token: _auth.accessToken,
+        clientId: widget.config.clientId,
+      ));
     windowManager.addListener(this);
     trayManager.addListener(this);
     _mediaKeys.start();
@@ -1097,8 +1102,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     await windowManager.destroy();
   }
 
-  /// Cede el sitio a la versión recién instalada, con la ventana aún abierta.
-  Future<void> _cederAlNuevo() async {
+  /// Cede el sitio a otra versión, con la ventana aún abierta. Con
+  /// [conservarSesion], esta sigue siendo la que habla con Spotify para renovarla.
+  Future<void> _cederAlNuevo({bool conservarSesion = false}) async {
     var ultima = _player.paraRecordar();
     if (_player.suenaAqui) {
       ultima = ultima?.conPosicion(_player.posicionActualMs);
@@ -1116,7 +1122,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       const Duration(seconds: 1), onTimeout: () {},
     );
     _api.close();
-    _auth.cortar();
+    if (!conservarSesion) _auth.cortar();
     await _instancia?.close();
     // Lo que queda debajo no se ve, pero seguiría pidiendo cosas a Spotify.
     if (mounted) setState(() => _booting = true);

@@ -19,6 +19,7 @@ import 'controles_neofy.dart';
 import 'movimiento.dart';
 import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
+import 'version_antigua_dialog.dart';
 import 'versiones_dialog.dart';
 
 Future<void> mostrarAjustes(
@@ -729,8 +730,24 @@ class _Actualizaciones extends StatelessWidget {
   final Future<void> Function() onSalirParaActualizar;
 
   Future<void> _elegirVersion(BuildContext context) async {
-    final version = await elegirVersionDeNeoFy(context, updater);
-    if (version == null || !context.mounted) return;
+    final anfitrion = AnfitrionActualizacion.de(context);
+    final prestar = anfitrion?.prestar;
+    final eleccion = await elegirVersionDeNeoFy(
+      context,
+      updater,
+      sePuedenAbrir: prestar != null,
+    );
+    if (eleccion == null || !context.mounted) return;
+    final version = eleccion.version;
+    if (eleccion.abrir && prestar != null) {
+      return abrirVersionAntigua(
+        context,
+        version: version,
+        sinLogin: eleccion.sinLogin,
+        prestamo: prestar(),
+        salir: onSalirParaActualizar,
+      );
+    }
     // La animación parte de una foto de NeoFy: que no salga el panel a medio
     // cerrar.
     await Future<void>.delayed(
@@ -906,12 +923,12 @@ class _Actualizaciones extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         T(
-                          'Instalar otra versión',
+                          'Otras versiones',
                           style: theme.textTheme.bodyMedium,
                         ),
                         const SizedBox(height: 2),
                         T(
-                          'Vuelve a una versión anterior de la rama elegida.',
+                          'Instala o abre cualquier versión publicada.',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),

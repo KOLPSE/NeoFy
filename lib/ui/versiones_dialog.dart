@@ -8,19 +8,33 @@ import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart' show formatearFechaAdicion;
 
-/// Enseña las versiones de la rama elegida y devuelve la que se quiere
-/// instalar, o `null` si se cancela.
-Future<VersionPublicada?> elegirVersionDeNeoFy(
+/// La versión elegida y qué hacer con ella.
+typedef EleccionDeVersion = ({
+  VersionPublicada version,
+  bool abrir,
+  bool sinLogin,
+});
+
+/// Enseña todas las versiones publicadas y devuelve la elegida, o `null` si se
+/// cancela. Con [sePuedenAbrir] ofrece también abrirlas sin instalarlas.
+Future<EleccionDeVersion?> elegirVersionDeNeoFy(
   BuildContext context,
-  Updater updater,
-) async {
+  Updater updater, {
+  bool sePuedenAbrir = false,
+}) async {
   final elegida = ValueNotifier<VersionPublicada?>(null);
-  return mostrarPanelNeoFy<VersionPublicada>(
+  final sinLogin = ValueNotifier(true);
+  return mostrarPanelNeoFy<EleccionDeVersion>(
     context: context,
     key: const ValueKey('panel-versiones'),
-    titulo: 'Instalar otra versión',
-    ancho: 428,
-    contenido: (ctx) => _ListaDeVersiones(updater: updater, elegida: elegida),
+    titulo: 'Otras versiones',
+    ancho: 468,
+    contenido: (ctx) => _ListaDeVersiones(
+      updater: updater,
+      elegida: elegida,
+      sinLogin: sinLogin,
+      sePuedenAbrir: sePuedenAbrir,
+    ),
     acciones: (ctx) => [
       TextButton(
         onPressed: () => Navigator.of(ctx).pop(),
@@ -28,22 +42,53 @@ Future<VersionPublicada?> elegirVersionDeNeoFy(
       ),
       ValueListenableBuilder(
         valueListenable: elegida,
-        builder: (ctx, version, _) => FilledButton(
-          onPressed: version == null
+        builder: (ctx, version, _) {
+          final abrible = sePuedenAbrir && version?.portable != null;
+          VoidCallback? con({required bool abrir}) => version == null
               ? null
-              : () => Navigator.of(ctx).pop(version),
-          child: const T('Instalar'),
-        ),
+              : () => Navigator.of(ctx).pop((
+                  version: version,
+                  abrir: abrir,
+                  sinLogin: sinLogin.value,
+                ));
+          if (!abrible) {
+            return FilledButton(
+              onPressed: con(abrir: false),
+              child: const T('Instalar'),
+            );
+          }
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: con(abrir: false),
+                child: const T('Instalar'),
+              ),
+              FilledButton(
+                onPressed: con(abrir: true),
+                child: const T('Abrir sin instalar'),
+              ),
+            ],
+          );
+        },
       ),
     ],
   );
 }
 
 class _ListaDeVersiones extends StatefulWidget {
-  const _ListaDeVersiones({required this.updater, required this.elegida});
+  const _ListaDeVersiones({
+    required this.updater,
+    required this.elegida,
+    required this.sinLogin,
+    required this.sePuedenAbrir,
+  });
 
   final Updater updater;
   final ValueNotifier<VersionPublicada?> elegida;
+  final ValueNotifier<bool> sinLogin;
+  final bool sePuedenAbrir;
 
   @override
   State<_ListaDeVersiones> createState() => _ListaDeVersionesState();
@@ -102,7 +147,7 @@ class _ListaDeVersionesState extends State<_ListaDeVersiones> {
       );
     }
     if (versiones.isEmpty) {
-      return T('No hay otras versiones en esta rama.', style: gris);
+      return T('No hay otras versiones.', style: gris);
     }
     return ValueListenableBuilder(
       valueListenable: widget.elegida,
@@ -129,11 +174,25 @@ class _ListaDeVersionesState extends State<_ListaDeVersiones> {
               ),
             ),
           ),
+          if (widget.sePuedenAbrir && elegida?.portable != null) ...[
+            const SizedBox(height: 12),
+            ValueListenableBuilder(
+              valueListenable: widget.sinLogin,
+              builder: (context, sinLogin, _) => FilaInterruptorNeoFy(
+                titulo: 'Saltarse el login',
+                subtitulo:
+                    'Al abrirla sin instalar, entra con la sesión que ya '
+                    'tienes y enseña tu biblioteca.',
+                valor: sinLogin,
+                onChanged: (valor) => widget.sinLogin.value = valor,
+              ),
+            ),
+          ],
           if (elegida != null && !elegida.seActualizaSola) ...[
             const SizedBox(height: 12),
             T(
-              'Esta versión ya no encuentra actualizaciones. Para volver a una '
-              'nueva tendrás que descargar el instalador.',
+              'Si la instalas, puedes perder tus ajustes y para volver tendrás '
+              'que descargar el instalador de la nueva.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.error,
               ),
