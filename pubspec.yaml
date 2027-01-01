@@ -54,6 +54,8 @@ flutter:
     - assets/tray.png
     - assets/neofy.png
     - assets/certs/cacert.pem
+  shaders:
+    - shaders/vinilo.frag
   fonts:
     - family: Figtree
       fonts:

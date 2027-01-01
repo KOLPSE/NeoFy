@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/almacen.dart';
+import '../core/canal.dart';
 import 'app.dart';
 import '../core/idioma.dart';
 import '../core/web_api.dart';
@@ -168,7 +169,7 @@ class _PestanaBibliotecaState extends State<PestanaBiblioteca> {
             Align(
               alignment: Alignment.centerLeft,
               child: FilaDeChips(
-                etiquetas: [for (final t in const ['Playlists', 'Artistas', 'Álbumes', 'Pódcasts']) tr(t)],
+                etiquetas: [for (final t in ['Playlists', 'Artistas', 'Álbumes', if (conPodcasts) 'Pódcasts']) tr(t)],
                 elegido: _filtro,
                 onCambio: (i) => setState(() => _filtro = i),
               ),

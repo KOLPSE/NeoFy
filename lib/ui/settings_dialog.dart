@@ -12,7 +12,9 @@ import '../core/servidor_sonido.dart';
 import '../core/sesion_youtube.dart' show SesionYouTubeException;
 import '../core/settings.dart';
 import '../core/temas.dart';
+import '../core/traductor.dart' show TraductorScope;
 import '../core/updater.dart';
+import 'actualizacion/anfitrion_actualizacion.dart';
 import 'controles_neofy.dart';
 import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
@@ -206,6 +208,7 @@ class PanelAjustes extends StatelessWidget {
     _Actualizaciones(
       updater: updater,
       settings: settings,
+      monitor: monitor,
       onSalirParaActualizar: onSalirParaActualizar,
     ),
   ];
@@ -714,14 +717,30 @@ class _Actualizaciones extends StatelessWidget {
   const _Actualizaciones({
     required this.updater,
     required this.settings,
+    required this.monitor,
     required this.onSalirParaActualizar,
   });
 
   final Updater updater;
   final Settings settings;
+  final ResourceMonitor monitor;
   final Future<void> Function() onSalirParaActualizar;
 
-  Future<void> _actualizar() async {
+  Future<void> _actualizar(BuildContext context) async {
+    final anfitrion = AnfitrionActualizacion.de(context);
+    if (anfitrion != null) {
+      final navegador = Navigator.of(context, rootNavigator: true);
+      return anfitrion.empezar(
+        PeticionActualizacion(
+          updater: updater,
+          memoria: monitor.registro.instantanea(),
+          traductor: TraductorScope.of(context),
+          salir: onSalirParaActualizar,
+          hoja: cajaDelPanel(context),
+          alTapar: () => navegador.popUntil((ruta) => ruta.isFirst),
+        ),
+      );
+    }
     await updater.descargar();
     if (updater.estado != EstadoActualizacion.listaParaInstalar) return;
     if (await updater.instalar()) {
@@ -815,7 +834,7 @@ class _Actualizaciones extends StatelessWidget {
                 if (estado == EstadoActualizacion.disponible &&
                     updater.instalaSolo)
                   FilledButton(
-                    onPressed: _actualizar,
+                    onPressed: () => unawaited(_actualizar(context)),
                     child: T(cambioAEstable ? 'Instalar' : 'Actualizar'),
                   )
                 else if (estado != EstadoActualizacion.descargando &&

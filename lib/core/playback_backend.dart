@@ -102,6 +102,10 @@ abstract interface class PlaybackBackend {
     int? volume,
   });
 
+  /// Al acabar la canción se queda en pausa, sin mezclar ni sonar la siguiente.
+  /// Vuelve a `false` cuando ya ha parado.
+  abstract bool pararAlAcabar;
+
   Future<void> detener();
 
   void dispose();

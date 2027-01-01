@@ -3,9 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:neofy_core/novedades.dart';
 
+import 'actualizacion/pantalla_actualizacion.dart' show Entrada;
 import 'texto_traducido.dart';
 
-/// Se presenta antes de Inicio, sin esperar al catálogo ni a la red.
+/// Se presenta encima de NeoFy, sin esperar al catálogo ni a la red.
 class NovedadesScreen extends StatefulWidget {
   const NovedadesScreen({
     super.key,
@@ -30,11 +31,31 @@ class _NovedadesScreenState extends State<NovedadesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final quieto = MediaQuery.disableAnimationsOf(context);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ModalBarrier(dismissible: false, color: Colors.black54),
+        FocusScope(
+          autofocus: true,
+          child: Entrada(
+            activa: !quieto,
+            dura: 450,
+            sube: 14,
+            child: _tarjeta(context),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tarjeta(BuildContext context) {
     final tema = Theme.of(context);
     final colores = tema.colorScheme;
     final resumen = widget.resumen;
-    return Scaffold(
-      body: SafeArea(
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),

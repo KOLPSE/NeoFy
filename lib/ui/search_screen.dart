@@ -1042,6 +1042,10 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _cuerpoVacioExperimental(ThemeData theme) {
+    final categorias = [
+      for (final c in _categoriasExplorar)
+        if (widget.onAbrirPodcast != null || c.titulo != 'Pódcasts') c,
+    ];
     final recientes = widget.settings?.busquedasRecientes ?? const [];
     final tieneTop = _filter == SearchFilter.masEscuchadas &&
         (_top50 != null || _cargandoTop50 || _errorTop50 != null);
@@ -1106,14 +1110,14 @@ class _SearchScreenState extends State<SearchScreen> {
             key: const ValueKey('rejilla-explorar-todo'),
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: _categoriasExplorar.length,
+            itemCount: categorias.length,
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: 210,
               mainAxisExtent: 108,
               crossAxisSpacing: 14,
               mainAxisSpacing: 14,
             ),
-            itemBuilder: (_, i) => _tarjetaExplorar(_categoriasExplorar[i]),
+            itemBuilder: (_, i) => _tarjetaExplorar(categorias[i]),
           ),
         ),
       ],

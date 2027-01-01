@@ -1492,6 +1492,8 @@ void main() {
   testWidgets(
     'NeoFy Experimental renueva Inicio con chips, cuadrícula 2x4, Play flotante y álbum a vista',
     (t) async {
+      podcastsDePrueba = true;
+      addTearDown(() => podcastsDePrueba = null);
       await t.binding.setSurfaceSize(const Size(1280, 760));
       addTearDown(() => t.binding.setSurfaceSize(null));
 
@@ -1583,6 +1585,21 @@ void main() {
           ),
         ),
       );
+      await t.pumpAndSettle();
+
+      // En la versión estable no hay pódcasts; en Preview, sí.
+      podcastsDePrueba = false;
+      await t.tap(find.text('Música'));
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(HomeScreen),
+          matching: find.text('Pódcasts'),
+        ),
+        findsNothing,
+      );
+      podcastsDePrueba = true;
+      await t.tap(find.text('Todo'));
       await t.pumpAndSettle();
 
       // Chips de filtro y cuadrícula 2x4 (8 accesos rápidos visibles sin "Última escucha")
@@ -2378,6 +2395,8 @@ void main() {
   testWidgets(
     'Home Experimental usa chips sticky blanco/negro sin título Inicio, enriquece accesos y abre Mostrar todo',
     (t) async {
+      podcastsDePrueba = true;
+      addTearDown(() => podcastsDePrueba = null);
       await t.binding.setSurfaceSize(const Size(1280, 820));
       addTearDown(() => t.binding.setSurfaceSize(null));
       addTearDown(() => modoRendimiento.value = false);

@@ -7,6 +7,8 @@ import 'dart:math' as math;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
+import 'registro_memoria.dart';
+
 class UsoDeRecursos {
   const UsoDeRecursos({
     this.app = 0,
@@ -152,7 +154,11 @@ class ResourceMonitor extends ChangeNotifier {
 
   UsoDeRecursos uso = const UsoDeRecursos();
   Timer? _timer;
+  Timer? _apuntes;
   bool _activo = false;
+
+  /// Solo Windows se actualiza solo, así que solo ahí hace falta.
+  final RegistroDeMemoria registro = RegistroDeMemoria();
   bool _visible = true;
 
   int? techoBytes;
@@ -195,6 +201,10 @@ class ResourceMonitor extends ChangeNotifier {
 
   void start() {
     _activo = true;
+    if (Platform.isWindows) {
+      // Sigue aunque la ventana esté oculta: son tres consultas al sistema.
+      _apuntes ??= Timer.periodic(RegistroDeMemoria.cada, (_) => _apuntar());
+    }
     if (!_visible) return;
     _muestrear();
     _timer ??= Timer.periodic(_intervalo, (_) => _muestrear());
@@ -212,6 +222,14 @@ class ResourceMonitor extends ChangeNotifier {
       _muestrear();
       _timer ??= Timer.periodic(_intervalo, (_) => _muestrear());
     }
+  }
+
+  void _apuntar() {
+    var total = 0;
+    for (final p in [pid, ...pidsDeSidecars()]) {
+      total += _medir(p).$1;
+    }
+    registro.apuntar(total);
   }
 
   void _muestrear() {
@@ -408,6 +426,7 @@ class ResourceMonitor extends ChangeNotifier {
   @override
   void dispose() {
     _timer?.cancel();
+    _apuntes?.cancel();
     super.dispose();
   }
 }

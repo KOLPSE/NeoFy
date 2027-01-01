@@ -105,6 +105,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         final i = _contextTracks.indexWhere((t) => t.uri == pista.uri);
         if (i < 0) return playTrack(pista.uri, pista: pista);
         _contextIndex = i;
+        _deLaCola = false;
         _currentTrack = _contextTracks[i];
       }
     }
@@ -132,6 +133,13 @@ class LocalFallbackBackend implements PlaybackBackend {
   int _contextIndex = -1;
   Track? _currentTrack;
   String? _contextUri;
+
+  /// La que suena salió de la cola del usuario: el puntero de la lista sigue en
+  /// la canción anterior, que es a la que hay que volver.
+  bool _deLaCola = false;
+
+  @override
+  bool pararAlAcabar = false;
 
   AccesoYouTube? _accesoYouTube;
 
@@ -288,6 +296,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       _contextIndex = startIdx;
     }
     _currentTrack = _contextTracks[_contextIndex];
+    _deLaCola = false;
 
     final continuarPaginando = carga.continuar;
     if (continuarPaginando != null) {
@@ -339,6 +348,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       _contextIndex = idx;
     }
     _currentTrack = _contextTracks[_contextIndex];
+    _deLaCola = false;
 
     await _reproducirPistaActual(startMs: posicionMs ?? 0, gen: gen);
   }
@@ -392,6 +402,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       _contextTracks = List<Track>.of(lista);
       _contextIndex = 0;
       _currentTrack = lista.first;
+      _deLaCola = false;
       _positionMs = positionMs;
       _durationMs = lista.first.durationMs;
       _emitirEstado();
@@ -458,14 +469,30 @@ class LocalFallbackBackend implements PlaybackBackend {
   @override
   Future<void> next() async {
     final gen = ++_playGeneration;
-    if (!_avanzarPunteroSiguiente()) {
-      await _sidecar.stopPlayback();
-      _isPlaying = false;
-      _positionMs = 0;
-      _emitirEstado();
-      return;
-    }
+    if (!_avanzarPunteroSiguiente()) return _pararAlPrincipio();
     await _reproducirPistaActual(startMs: 0, gen: gen);
+  }
+
+  /// Deja la canción actual en pausa y al principio. El motor ya no la tiene
+  /// cargada: reproducir la prepara otra vez en lugar de reanudar en silencio.
+  Future<void> _pararAlPrincipio() async {
+    final gen = _playGeneration;
+    _activeVideoId = null;
+    _activeClientName = null;
+    await _sidecar.stopPlayback();
+    if (gen != _playGeneration) return;
+    _isPlaying = false;
+    _positionMs = 0;
+    _latenciaSalidaMs = 0;
+    _durationMs = _currentTrack?.durationMs ?? 0;
+    _emitirEstado();
+  }
+
+  Future<void> _pararPorTemporizador() async {
+    pararAlAcabar = false;
+    ++_playGeneration;
+    if (_repeat != 'track') _avanzarPunteroSiguiente();
+    await _pararAlPrincipio();
   }
 
   @override
@@ -475,7 +502,11 @@ class LocalFallbackBackend implements PlaybackBackend {
       return;
     }
     final gen = ++_playGeneration;
-    if (_contextIndex > 0) {
+    if (_deLaCola &&
+        _contextIndex >= 0 &&
+        _contextIndex < _contextTracks.length) {
+      _currentTrack = _contextTracks[_contextIndex];
+    } else if (_contextIndex > 0) {
       _contextIndex--;
       _currentTrack = _contextTracks[_contextIndex];
     } else if (_repeat == 'context' && _contextTracks.isNotEmpty) {
@@ -487,6 +518,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     } else {
       return;
     }
+    _deLaCola = false;
     await _reproducirPistaActual(startMs: 0, gen: gen);
   }
 
@@ -554,7 +586,11 @@ class LocalFallbackBackend implements PlaybackBackend {
     _shuffle = on;
     _smartShuffle = on && smart;
     if (_originalContext.isNotEmpty) {
-      final actual = _currentTrack;
+      final actual = _deLaCola &&
+              _contextIndex >= 0 &&
+              _contextIndex < _contextTracks.length
+          ? _contextTracks[_contextIndex]
+          : _currentTrack;
       if (on) {
         final anchorIdx = actual == null
             ? 0
@@ -845,16 +881,19 @@ class LocalFallbackBackend implements PlaybackBackend {
   bool _avanzarPunteroSiguiente() {
     if (_userUpNext.isNotEmpty) {
       _currentTrack = _userUpNext.removeAt(0);
+      _deLaCola = true;
       return true;
     }
     if (_contextIndex + 1 < _contextTracks.length) {
       _contextIndex++;
       _currentTrack = _contextTracks[_contextIndex];
+      _deLaCola = false;
       return true;
     }
     if (_repeat == 'context' && _contextTracks.isNotEmpty) {
       _contextIndex = 0;
       _currentTrack = _contextTracks[0];
+      _deLaCola = false;
       return true;
     }
     return false;
@@ -1183,7 +1222,11 @@ class LocalFallbackBackend implements PlaybackBackend {
     final fade = _crossfadeMs;
     final restante = _durationMs - _positionMs;
     final siguiente = _peekSiguiente();
-    if (!_isPlaying || _repeat == 'track' || siguiente == null || restante < 200) {
+    if (!_isPlaying ||
+        pararAlAcabar ||
+        _repeat == 'track' ||
+        siguiente == null ||
+        restante < 200) {
       return;
     }
     if (fade < 200) {
@@ -1265,6 +1308,10 @@ class LocalFallbackBackend implements PlaybackBackend {
         if (!ev.crossfadeActive) _intentarMezcla();
       case AudioEndedEvent():
         if (track != null && ev.trackId.isNotEmpty && ev.trackId != track.id) {
+          return;
+        }
+        if (pararAlAcabar) {
+          unawaited(_pararPorTemporizador());
           return;
         }
         if (_repeat == 'track' && _currentTrack != null) {
@@ -1391,13 +1438,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     if (gen != _playGeneration) return;
     if (_peekSiguiente() != null) {
       final sigGen = ++_playGeneration;
-      if (!_avanzarPunteroSiguiente()) {
-        await _sidecar.stopPlayback();
-        _isPlaying = false;
-        _positionMs = 0;
-        _emitirEstado();
-        return;
-      }
+      if (!_avanzarPunteroSiguiente()) return _pararAlPrincipio();
       await _reproducirPistaActual(
         startMs: 0,
         gen: sigGen,
@@ -1412,6 +1453,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     final current = _currentTrack;
     final hasNext = _peekSiguiente() != null;
     final hasPrev = _contextIndex > 0 ||
+        _deLaCola ||
         (_repeat == 'context' && _contextTracks.isNotEmpty);
     _onEstado(
       track: current,

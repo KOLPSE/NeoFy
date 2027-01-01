@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -105,11 +106,33 @@ class _CaratulaDeFondo extends StatefulWidget {
 class _CaratulaDeFondoState extends State<_CaratulaDeFondo> {
   String? _urlCargada;
   Future<File?>? _futuro;
+  Timer? _reintento;
 
   void _actualizarUrl(String? url) {
     if (url == _urlCargada) return;
     _urlCargada = url;
-    _futuro = url == null ? null : ArtCache.file(url);
+    _reintento?.cancel();
+    _futuro = url == null ? null : _pedir(url, 0);
+  }
+
+  /// Si falla la red, vuelve a intentarlo sin esperar a la siguiente canción.
+  Future<File?> _pedir(String url, int intento) async {
+    final fichero = await ArtCache.file(url);
+    if (fichero != null || !mounted || url != _urlCargada) return fichero;
+    const esperas = [2, 6, 15, 40, 90];
+    if (intento < esperas.length) {
+      _reintento = Timer(Duration(seconds: esperas[intento]), () {
+        if (!mounted || url != _urlCargada) return;
+        setState(() => _futuro = _pedir(url, intento + 1));
+      });
+    }
+    return null;
+  }
+
+  @override
+  void dispose() {
+    _reintento?.cancel();
+    super.dispose();
   }
 
   @override

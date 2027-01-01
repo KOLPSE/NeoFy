@@ -16,7 +16,7 @@
 
 class FlutterWindow : public Win32Window {
  public:
-  explicit FlutterWindow(const flutter::DartProject& project);
+  FlutterWindow(const flutter::DartProject& project, bool solo_pantalla);
   virtual ~FlutterWindow();
 
  protected:
@@ -45,6 +45,9 @@ class FlutterWindow : public Win32Window {
 
   flutter::DartProject project_;
 
+  // Sin teclas multimedia, panel del sistema ni vigilancia del audio.
+  const bool solo_pantalla_;
+
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
@@ -62,6 +65,12 @@ class FlutterWindow : public Win32Window {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       volumen_sesion_channel_;
+
+  // Windows avisa así de que el explorador se ha reiniciado y ha olvidado los
+  // iconos de al lado del reloj.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      bandeja_channel_;
+  UINT mensaje_barra_creada_ = 0;
 
   SystemMediaControls system_media_;
   ThumbBar thumb_bar_;

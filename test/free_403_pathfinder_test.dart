@@ -2040,6 +2040,9 @@ class _DummyFallbackBackend implements PlaybackBackend {
   bool sesionYouTubeActiva = false;
 
   @override
+  bool pararAlAcabar = false;
+
+  @override
   Future<void> iniciarSesionYouTube() async {
     accesosPedidos++;
     if (falloAlIniciar case final fallo?) throw fallo;

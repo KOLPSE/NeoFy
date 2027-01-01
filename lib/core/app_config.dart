@@ -61,6 +61,12 @@ CanalActualizacion canalDeVersion(String version) => esVersionPreview(version)
 
 bool get kEsCompilacionPreview => esVersionPreview(kVersion);
 
+/// Los pódcasts se prueban en NeoFy Preview antes de llegar a la estable.
+bool get conPodcasts => podcastsDePrueba ?? kEsCompilacionPreview;
+
+/// Solo para las pruebas: fuerza que haya pódcasts o que no los haya.
+bool? podcastsDePrueba;
+
 String nombreVentanaNeoFy({required bool preview, bool debug = false}) {
   final base = preview ? 'NeoFy (PREVIEW)' : 'NeoFy';
   return debug ? '$base (debug)' : base;

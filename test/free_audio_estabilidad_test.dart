@@ -903,6 +903,41 @@ void main() {
     expect(intentos, ['v4:ANDROID']);
   });
 
+  test('Anterior, tras una canción de la cola, vuelve a la de la lista', () async {
+    final m = await _motorDePrueba(const ['t1', 't2', 't3']);
+    await m.backend.next();
+    await m.backend.addToQueue('spotify:track:cola', pista: _pista('cola'));
+    await m.backend.next();
+    await m.backend.previous();
+    await _unMomento();
+    expect(m.sidecar.puestas, ['t1', 't2', 'cola', 't2']);
+    await m.backend.previous();
+    await _unMomento();
+    expect(m.sidecar.puestas.last, 't1');
+  });
+
+  test('Al acabar la lista, reproducir vuelve a poner la canción', () async {
+    final m = await _motorDePrueba(const ['t1']);
+    m.sidecar.emitir(const AudioEndedEvent('t1'));
+    await _unMomento();
+    expect(m.sidecar.puestas, ['t1']);
+    await m.backend.togglePlay();
+    await _unMomento();
+    expect(m.sidecar.puestas, ['t1', 't1']);
+  });
+
+  test('El temporizador para al final aunque se repita la canción', () async {
+    final m = await _motorDePrueba(const ['t1', 't2']);
+    // Apagado, lista y canción.
+    await m.backend.cycleRepeat();
+    await m.backend.cycleRepeat();
+    m.backend.pararAlAcabar = true;
+    m.sidecar.emitir(const AudioEndedEvent('t1'));
+    await _unMomento();
+    expect(m.sidecar.puestas, ['t1']);
+    expect(m.backend.pararAlAcabar, isFalse);
+  });
+
   test('LocalFallbackBackend precarga las 2 siguientes pistas y preabre la próxima al final sin crossfade', () async {
     final tmp = Directory.systemTemp.createTempSync('neofy_preopen_');
     addTearDown(() => tmp.deleteSync(recursive: true));
@@ -996,6 +1031,96 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(preparados, ['t2']);
   });
+}
+
+/// Motor Free con canciones inventadas: solo interesa a cuál se pasa.
+Future<({LocalFallbackBackend backend, _SidecarQueApunta sidecar})>
+_motorDePrueba(List<String> ids) async {
+  final tmp = Directory.systemTemp.createTempSync('neofy_motor_');
+  addTearDown(() => tmp.deleteSync(recursive: true));
+  final config = AppConfig(modoTransicion: ModoTransicion.desactivado);
+  final mockHttp = MockClient((_) async => http.Response('{}', 200));
+  final api = SpotifyApi(
+    SpotifyAuth(config, cliente: mockHttp, directorio: tmp),
+    cliente: mockHttp,
+  );
+  final cache = MatchCache(persistToDisk: false);
+  for (final id in [...ids, 'cola']) {
+    await cache.put(
+      MatchEntry(
+        spotifyTrackId: id,
+        videoId: 'vid_$id',
+        title: 'Track $id',
+        channel: 'Artist $id',
+        confidence: 95,
+        verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+  final matcher = TrackMatcher(
+    cache: cache,
+    httpClient: mockHttp,
+    searchFn: (_, {params}) async => null,
+  );
+  addTearDown(matcher.dispose);
+  final resolver = AudioStreamResolver(
+    httpClient: mockHttp,
+    enableYtDlpFallback: false,
+    playerPostFn: (videoId, clientName, body, headers, timeout) async => {
+      'streamingData': {
+        'expiresInSeconds': '21600',
+        'adaptiveFormats': [
+          {
+            'url': 'https://audio.test/$videoId.m4a',
+            'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+            'bitrate': 128000,
+            'approxDurationMs': '180000',
+          },
+        ],
+      },
+    },
+  );
+  addTearDown(resolver.dispose);
+  final sidecar = _SidecarQueApunta();
+  addTearDown(sidecar.dispose);
+  final backend = LocalFallbackBackend(
+    api: api,
+    config: config,
+    catalog: api.catalog,
+    matcher: matcher,
+    streamResolver: resolver,
+    sidecar: sidecar,
+    onEstado: _ignorarEstado,
+    onError: (_) {},
+  );
+  addTearDown(backend.dispose);
+  await backend.playLista(
+    [for (final id in ids) 'spotify:track:$id'],
+    pistas: [for (final id in ids) _pista(id)],
+  );
+  await _unMomento();
+  return (backend: backend, sidecar: sidecar);
+}
+
+Future<void> _unMomento() =>
+    Future<void>.delayed(const Duration(milliseconds: 30));
+
+class _SidecarQueApunta extends _SidecarSpy {
+  final List<String> puestas = [];
+
+  void emitir(AudioSidecarEvent ev) => _ctrl.add(ev);
+
+  @override
+  Future<bool> play({
+    required String url,
+    required String trackId,
+    int startMs = 0,
+    String? userAgent,
+    String? mimeType,
+  }) async {
+    puestas.add(trackId);
+    return true;
+  }
 }
 
 class _SidecarConPreparacion extends _SidecarSpy {

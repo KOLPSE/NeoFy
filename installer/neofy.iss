@@ -230,7 +230,7 @@ Name: "{userstartup}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"; Tasks: startup
 
 [Run]
 Filename: "{app}\{#Ejecutable}"; Description: "{cm:LaunchProgram,{#Nombre}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#Ejecutable}"; Flags: nowait runasoriginaluser; Check: WizardSilent
+Filename: "{app}\{#Ejecutable}"; Parameters: "{code:TrasActualizar}"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM neofy.exe"; Flags: runhidden; RunOnceId: "MatarApp"
@@ -248,6 +248,42 @@ var
   EditRedirect: TNewEdit;
   EditClientId: TNewEdit;
   EstadoClientId: TNewStaticText;
+  UltimoProgreso: Integer;
+
+{ NeoFy pinta su propia pantalla al actualizar: pasa /PROGRESO=archivo y el
+  instalador, invisible, va escribiendo ahí de 0 a 100. }
+procedure EscribirProgreso(Valor: Integer);
+var
+  Ruta: String;
+begin
+  Ruta := ExpandConstant('{param:progreso|}');
+  if Ruta <> '' then
+    SaveStringToFile(Ruta, IntToStr(Valor), False);
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Valor: Integer;
+begin
+  if MaxProgress <= 0 then Exit;
+  { Se divide antes: con instaladores grandes, multiplicar por 100 se desborda. }
+  if MaxProgress >= 100 then
+    Valor := CurProgress div (MaxProgress div 100)
+  else
+    Valor := CurProgress * 100 div MaxProgress;
+  if Valor > 100 then Valor := 100;
+  if Valor = UltimoProgreso then Exit;
+  UltimoProgreso := Valor;
+  EscribirProgreso(Valor);
+end;
+
+function TrasActualizar(Param: String): String;
+begin
+  if ExpandConstant('{param:progreso|}') <> '' then
+    Result := '--tras-actualizar'
+  else
+    Result := '';
+end;
 
 function ProcesoVivo(Nombre: String): Boolean;
 var
@@ -279,6 +315,8 @@ function InitializeSetup(): Boolean;
 var
   Codigo: Integer;
 begin
+  UltimoProgreso := -1;
+  EscribirProgreso(0);
   EsperarAQueMuera('neofy.exe', 16);
 
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM neofy.exe', '',
