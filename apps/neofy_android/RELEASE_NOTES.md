@@ -1,3 +1,3 @@
 ## Fixes
 
-Sin cambios en Android: es una versión de prueba de la actualización en Windows.
+Sin cambios en Android: volver a una versión anterior solo está en Windows.
