@@ -8,9 +8,16 @@ import 'package:path/path.dart' as p;
 
 /// A esta dirección piden el token todas las versiones de NeoFy. Va entera en el
 /// ejecutable, así que se puede cambiar por otra con las mismas letras.
-const _direccionSpotify = 'https://accounts.spotify.com/api/token';
-const _direccionPrestada = 'http://127.0.0.1:$_puertoPrestada/neofy/api/token';
-const _puertoPrestada = 53340;
+const kDireccionSpotify = 'https://accounts.spotify.com/api/token';
+
+/// La de este NeoFy, con las mismas letras si el puerto tiene cinco cifras.
+String direccionPrestada(int puerto) =>
+    'http://127.0.0.1:$puerto/neofy/api/token';
+
+final _reDireccion = RegExp(
+  '${RegExp.escape(kDireccionSpotify)}'
+  r'|http://127\.0\.0\.1:\d{5}/neofy/api/token',
+);
 
 /// Lo que ha ido pidiendo cada versión: si falta uno, pide iniciar sesión.
 const _permisos =
@@ -124,7 +131,7 @@ class VersionAntigua {
     await datos.create(recursive: true);
     final sesion = token == null ? null : await SesionPrestada.abrir(token);
     try {
-      await _prepararLogin(datos, sesion?.clave, clientId);
+      await _prepararLogin(datos, sesion, clientId);
       await _prepararAudio(
         datos,
         credencialesDeAudio,
@@ -150,19 +157,15 @@ class VersionAntigua {
 
   Future<void> _prepararLogin(
     Directory datos,
-    String? clave,
+    SesionPrestada? sesion,
     String clientId,
   ) async {
     final tokens = File(p.join(datos.path, 'tokens.json'));
-    final (de, a) = clave == null
-        ? (_direccionPrestada, _direccionSpotify)
-        : (_direccionSpotify, _direccionPrestada);
-    final esta = await cambiarTexto(
+    final esta = await ponerDireccion(
       File(p.join(_programa, 'data', 'app.so')),
-      de: de,
-      a: a,
+      sesion == null ? kDireccionSpotify : direccionPrestada(sesion.puerto),
     );
-    if (clave == null) {
+    if (sesion == null) {
       // La clave de la última vez ya no abre nada.
       if (await tokens.exists() &&
           (await tokens.readAsString()).contains(SesionPrestada.prefijo)) {
@@ -172,7 +175,7 @@ class VersionAntigua {
     }
     if (!esta) throw 'NeoFy $version no permite saltarse el login';
     await tokens.writeAsString(
-      jsonEncode({'refresh_token': clave, 'scope': _permisos}),
+      jsonEncode({'refresh_token': sesion.clave, 'scope': _permisos}),
     );
     final config = File(p.join(datos.path, 'config.json'));
     if (!await config.exists()) {
@@ -207,25 +210,19 @@ class VersionAntigua {
   }
 }
 
-/// Cambia [de] por [a] en un ejecutable. Devuelve si [a] ha quedado puesto,
-/// también cuando ya lo estaba.
-Future<bool> cambiarTexto(
-  File archivo, {
-  required String de,
-  required String a,
-}) async {
-  if (de.length != a.length) {
-    throw ArgumentError('Los dos textos deben medir lo mismo');
+/// Hace que un ejecutable pida el token a [direccion], venga de la de Spotify o
+/// de la que se le puso la última vez. `false` si no tiene ninguna.
+Future<bool> ponerDireccion(File ejecutable, String direccion) async {
+  if (direccion.length != kDireccionSpotify.length) {
+    throw ArgumentError('La dirección debe medir lo mismo que la de Spotify');
   }
-  final bytes = await archivo.readAsBytes();
-  final texto = latin1.decode(bytes);
-  var cambios = 0;
-  for (var i = texto.indexOf(de); i >= 0; i = texto.indexOf(de, i + 1)) {
-    bytes.setAll(i, latin1.encode(a));
-    cambios++;
+  final bytes = await ejecutable.readAsBytes();
+  final sitios = _reDireccion.allMatches(latin1.decode(bytes)).toList();
+  if (sitios.isEmpty) return false;
+  for (final sitio in sitios) {
+    bytes.setAll(sitio.start, latin1.encode(direccion));
   }
-  if (cambios == 0) return texto.contains(a);
-  await archivo.writeAsBytes(bytes, flush: true);
+  await ejecutable.writeAsBytes(bytes, flush: true);
   return true;
 }
 
@@ -244,17 +241,15 @@ class SesionPrestada {
 
   int get puerto => _servidor.port;
 
-  static Future<SesionPrestada> abrir(
-    Future<String> Function() token, {
-    int puerto = _puertoPrestada,
-  }) async {
+  static Future<SesionPrestada> abrir(Future<String> Function() token) async {
     final azar = Random.secure();
     final clave = List.generate(
       32,
       (_) => azar.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
     return SesionPrestada._(
-      await HttpServer.bind(InternetAddress.loopbackIPv4, puerto),
+      // Uno libre, el que dé el sistema: siempre son de cinco cifras.
+      await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
       '$prefijo$clave',
       token,
     );

@@ -18,6 +18,8 @@ Future<void> main(List<String> paquetes) async {
     await peticion.response.addStream(zip.openRead());
     await peticion.response.close();
   });
+  // El de NeoTube, que puede estar abierto a la vez.
+  final neotube = await ServerSocket.bind(InternetAddress.loopbackIPv4, 53340);
   var fallos = 0;
   void comprobar(String que, bool bien) {
     if (!bien) fallos++;
@@ -62,6 +64,7 @@ Future<void> main(List<String> paquetes) async {
   ];
   comprobar('solo queda el programa de la última', guardadas.length == 1);
   await servidor.close(force: true);
+  await neotube.close();
   try {
     raiz.deleteSync(recursive: true);
   } on FileSystemException catch (e) {

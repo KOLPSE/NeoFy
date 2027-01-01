@@ -10,31 +10,37 @@ void main() {
   setUp(() => temporal = Directory.systemTemp.createTempSync('neofy-antigua'));
   tearDown(() => temporal.deleteSync(recursive: true));
 
-  test('cambia un texto del ejecutable y lo deja como estaba', () async {
+  test('cambia la dirección del ejecutable, también de un puerto a otro', () async {
     final f = File('${temporal.path}/app.so');
-    final original = [0, 255, ...utf8.encode('xxhttps://unoyy'), 200];
+    final original = [0, 255, ...utf8.encode('xx${kDireccionSpotify}yy'), 200];
     f.writeAsBytesSync(original);
 
-    expect(
-      await cambiarTexto(f, de: 'https://uno', a: 'http://dos.'),
-      isTrue,
-    );
-    expect(f.lengthSync(), original.length);
-    // Ya estaba cambiado.
-    expect(
-      await cambiarTexto(f, de: 'https://uno', a: 'http://dos.'),
-      isTrue,
-    );
-    await cambiarTexto(f, de: 'http://dos.', a: 'https://uno');
+    for (final puerto in [53341, 61000]) {
+      expect(await ponerDireccion(f, direccionPrestada(puerto)), isTrue);
+      final texto = latin1.decode(f.readAsBytesSync());
+      expect(texto, contains('xx${direccionPrestada(puerto)}yy'));
+      expect(texto.length, original.length);
+    }
+    expect(await ponerDireccion(f, kDireccionSpotify), isTrue);
     expect(f.readAsBytesSync(), original);
-    expect(await cambiarTexto(f, de: 'nada', a: 'algo'), isFalse);
+
+    f.writeAsStringSync('nada');
+    expect(await ponerDireccion(f, kDireccionSpotify), isFalse);
+  });
+
+  test('se pueden prestar dos sesiones a la vez: no hay puerto fijo', () async {
+    final una = await SesionPrestada.abrir(() async => 'a');
+    addTearDown(una.cerrar);
+    final otra = await SesionPrestada.abrir(() async => 'b');
+    addTearDown(otra.cerrar);
+    expect(otra.puerto, isNot(una.puerto));
+    expect(direccionPrestada(una.puerto).length, kDireccionSpotify.length);
   });
 
   test('la sesión solo se presta a quien tiene la clave', () async {
     var conSesion = true;
     final sesion = await SesionPrestada.abrir(
       () async => conSesion ? 'token-real' : throw 'sin sesión',
-      puerto: 0,
     );
     addTearDown(sesion.cerrar);
     Future<(int, String)> pedir(String clave) async {
