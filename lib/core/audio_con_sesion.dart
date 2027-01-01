@@ -76,6 +76,9 @@ class AudioConSesion {
   /// Visitante de la cuenta para las vías inmediatas; `null` sin sesión.
   Future<String?> visitanteDeSesion() => sesion.visitante(_http);
 
+  /// Hay cuenta iniciada y YouTube no la ha rechazado.
+  Future<bool> sesionValida() async => await sesion.comprobar(_http) != false;
+
   /// Audio de [videoId], o `null` si no hay sesión o no se encuentra. Lanza
   /// [AccesoYouTube] si YouTube ya no acepta la sesión.
   Future<ResolvedAudioStream?> resolver(
@@ -107,11 +110,19 @@ class AudioConSesion {
       await previo;
       final lento = await _porYtDlp(videoId);
       // Si no llega a activarse, el motor avisará y se buscará otra fuente.
-      if (lento != null) await _esperarActiva(lento);
-      return lento;
+      if (lento != null) {
+        await _esperarActiva(lento);
+        return lento;
+      }
     } finally {
       fin.complete();
     }
+    // Ni el aviso de bot ni una canción sin audio significan que la cuenta haya
+    // caducado: solo se pide iniciarla de nuevo si YouTube lo confirma.
+    if (await sesion.comprobar(_http) == false) {
+      throw AccesoYouTube.sesionCaducada;
+    }
+    return null;
   }
 
   /// YouTube no activa la dirección hasta pasado el hueco del anuncio inicial,
@@ -190,6 +201,7 @@ class AudioConSesion {
             }),
           )
           .timeout(const Duration(seconds: 4));
+      unawaited(sesion.renovarCon(res));
       if (res.statusCode != 200) return fallo('http ${res.statusCode}');
       final json = jsonDecode(utf8.decode(res.bodyBytes));
       if (json is! Map<String, dynamic>) return fallo('respuesta');
@@ -372,18 +384,10 @@ class AudioConSesion {
         ],
         const Duration(seconds: 40),
       );
-      if (res.exitCode != 0) {
-        final motivo = '${res.stderr}';
-        if (AccesoYouTube.esAvisoDeBot(motivo) ||
-            motivo.contains('Sign in to confirm') ||
-            motivo.contains('cookies are no longer valid')) {
-          throw AccesoYouTube.sesionCaducada;
-        }
-        return null;
-      }
+      // yt-dlp deja en el archivo las cookies que YouTube ha renovado.
+      await sesion.renovarDesdeNetscape(await cookies.readAsString());
+      if (res.exitCode != 0) return null;
       return leerSalidaYtDlp('${res.stdout}', videoId);
-    } on AccesoYouTube {
-      rethrow;
     } catch (_) {
       return null;
     } finally {

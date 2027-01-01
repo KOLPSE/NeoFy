@@ -31,6 +31,13 @@ class _Guardada {
   });
 
   Track? pista;
+
+  /// El archivo es de otra canción: no cuenta como descargada.
+  bool get otra => switch (pista) {
+    null => false,
+    final p => _otra ??= TrackMatcher.esOtraCancion(p, match),
+  };
+  bool? _otra;
   final MatchEntry match;
   final String archivo;
   final String tipo;
@@ -132,6 +139,10 @@ abstract class Descargas {
 
   int get bytes => _pistas.values.fold(0, (suma, g) => suma + g.bytes);
   int get canciones => _pistas.length;
+
+  /// Las que se guardaron con el audio de otra canción.
+  int get ajenas => _ajenas;
+  int _ajenas = 0;
   String get carpeta => _dir.absolute.path;
   String? rutaDe(String id) {
     final g = _pistas[id];
@@ -174,6 +185,8 @@ abstract class Descargas {
           if (g != null &&
               g.bytes > 0 &&
               await _archivo(g).length() == g.bytes) {
+            // Se comprueba aquí, poco a poco, y no al pintar la lista.
+            if (g.otra) _ajenas++;
             _pistas[id] = g;
           }
         } catch (_) {
@@ -211,7 +224,7 @@ abstract class Descargas {
   /// Audio guardado de la canción, listo para el motor local.
   AudioDePista? de(String trackId) {
     final g = _pistas[trackId];
-    if (g == null) return null;
+    if (g == null || g.otra) return null;
     final f = _archivo(g);
     if (!f.existsSync()) return null;
     return (
@@ -232,9 +245,10 @@ abstract class Descargas {
 
   DescargaEnCurso? enCurso(String lista) => _enCurso[lista];
 
-  int guardadasDe(String lista, Iterable<Track> pistas) => pistas
-      .where((t) => _pistas[t.id]?.listas.contains(lista) ?? false)
-      .length;
+  int guardadasDe(String lista, Iterable<Track> pistas) => pistas.where((t) {
+    final g = _pistas[t.id];
+    return g != null && !g.otra && g.listas.contains(lista);
+  }).length;
 
   bool completa(String lista, Iterable<Track> pistas) {
     final validas = pistas.where(sePuede);
@@ -307,7 +321,7 @@ abstract class Descargas {
       _enEscritura.add(t.id);
       try {
         final ya = _pistas[t.id];
-        if (ya != null && _archivo(ya).existsSync()) {
+        if (ya != null && !ya.otra && _archivo(ya).existsSync()) {
           ya.pista ??= t;
           ya.listas.add(lista);
           estado.hechas++;
@@ -368,6 +382,7 @@ abstract class Descargas {
           await destino.delete();
           return false;
         }
+        final previa = _pistas[t.id];
         _pistas[t.id] = _Guardada(
           pista: t,
           match: audio.match,
@@ -376,8 +391,11 @@ abstract class Descargas {
           kbps: audio.stream.bitrate,
           ms: audio.stream.durationMs,
           bytes: bytes,
-          listas: {lista},
+          listas: {...?previa?.listas, lista},
         );
+        if (previa != null && previa.archivo != nombre) {
+          await _archivo(previa).delete().then((_) {}, onError: (_) {});
+        }
         return true;
       } on FileSystemException {
         rethrow;

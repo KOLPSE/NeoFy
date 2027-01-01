@@ -26,7 +26,11 @@ class ThumbBar {
   bool MessageHandler(UINT message, WPARAM wparam, LPARAM lparam);
 
  private:
-  void Colocar();
+  // Devuelve false si la barra de tareas no los ha aceptado.
+  bool Colocar();
+
+  // Vuelve a intentarlo dentro de un momento, cada vez más espaciado.
+  void ProgramarIntento(bool desde_cero);
 
   void Refrescar();
 
@@ -42,6 +46,7 @@ class ThumbBar {
 
   UINT mensaje_creada_ = 0;
   bool colocados_ = false;
+  int intento_ = 0;
 
   int lado_ = 0;
   bool tema_claro_ = false;

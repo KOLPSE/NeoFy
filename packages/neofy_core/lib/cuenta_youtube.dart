@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Cookie;
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -183,6 +184,151 @@ mixin CuentaYouTube {
     ].join('\n');
   }
 
+  /// Cambian en cada respuesta y no identifican a la cuenta: se usan las
+  /// nuevas, pero no se escribe en el disco solo por ellas.
+  static const _pasajeras = {'SIDCC', '__Secure-1PSIDCC', '__Secure-3PSIDCC'};
+
+  /// YouTube va cambiando las cookies de la cuenta y al cabo de un tiempo deja
+  /// de aceptar las viejas: quedarse con las del primer día obligaba a iniciar
+  /// sesión cada poco.
+  Future<void> renovarCookies(Iterable<CookieYouTube> recibidas) async {
+    if (!activa) return;
+    final nuevas = {
+      for (final c in filtrar(recibidas))
+        if (c.valor != 'EXPIRED') c.nombre: c,
+    };
+    var guardar = false;
+    final juntas = <CookieYouTube>[];
+    for (final c in _cookies) {
+      final n = nuevas.remove(c.nombre);
+      if (n == null || (n.valor == c.valor && n.caduca == c.caduca)) {
+        juntas.add(c);
+        continue;
+      }
+      juntas.add(_con(n, c.dominio));
+      if (n.valor != c.valor && !_pasajeras.contains(c.nombre)) guardar = true;
+    }
+    for (final n in nuevas.values) {
+      juntas.add(_con(n, '.youtube.com'));
+      if (!_pasajeras.contains(n.nombre)) guardar = true;
+    }
+    if (!suficientes(juntas)) return;
+    _cookies = List.unmodifiable(juntas);
+    if (!guardar) return;
+    try {
+      await guardarSesion();
+    } catch (_) {
+      // Valen mientras la app siga abierta.
+    }
+  }
+
+  static CookieYouTube _con(CookieYouTube c, String dominio) => CookieYouTube(
+    nombre: c.nombre,
+    valor: c.valor,
+    dominio: dominio,
+    ruta: c.ruta,
+    caduca: c.caduca,
+    segura: c.segura,
+  );
+
+  /// Cookies que trae una respuesta de YouTube pedida con [cabeceras].
+  Future<void> renovarCon(http.BaseResponse respuesta) async {
+    final recibidas = respuesta.headersSplitValues['set-cookie'];
+    if (recibidas == null || recibidas.isEmpty) return;
+    // Puede llegar tarde, con otra cuenta ya iniciada.
+    final firma = _valor('SAPISID') ?? _valor('__Secure-3PAPISID');
+    final enviadas = respuesta.request?.headers['Cookie'] ?? '';
+    if (firma == null || !enviadas.contains(firma)) return;
+    await renovarCookies([
+      for (final texto in recibidas) ?_deSetCookie(texto),
+    ]);
+  }
+
+  static CookieYouTube? _deSetCookie(String texto) {
+    try {
+      final c = Cookie.fromSetCookieValue(texto);
+      final edad = c.maxAge;
+      return CookieYouTube(
+        nombre: c.name,
+        valor: c.value,
+        dominio: c.domain ?? 'www.youtube.com',
+        ruta: c.path ?? '/',
+        caduca: edad != null
+            ? _ahora() + edad
+            : c.expires == null
+            ? null
+            : c.expires!.millisecondsSinceEpoch ~/ 1000,
+        segura: c.secure,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Cookies tal como las deja yt-dlp en su archivo al terminar.
+  Future<void> renovarDesdeNetscape(String texto) => renovarCookies([
+    for (final linea in const LineSplitter().convert(texto))
+      if (linea.replaceFirst('#HttpOnly_', '').split('\t') case [
+        final dominio,
+        _,
+        final ruta,
+        final segura,
+        final caduca,
+        final nombre,
+        final valor,
+      ] when !dominio.startsWith('#'))
+        CookieYouTube(
+          nombre: nombre,
+          valor: valor,
+          dominio: dominio,
+          ruta: ruta,
+          caduca: int.tryParse(caduca),
+          segura: segura == 'TRUE',
+        ),
+  ]);
+
+  static const Duration _vigenciaComprobacion = Duration(minutes: 5);
+  DateTime? _comprobadaEn;
+  Future<bool?>? _comprobando;
+
+  /// Pregunta a YouTube si la cuenta sigue iniciada; `null` si no se puede
+  /// saber. Un aviso de bot o una canción sin audio no significan que haya
+  /// caducado.
+  Future<bool?> comprobar(http.Client cliente) async {
+    await cargar();
+    if (!activa) return false;
+    final ultima = _comprobadaEn;
+    if (ultima != null &&
+        DateTime.now().difference(ultima) < _vigenciaComprobacion) {
+      return true;
+    }
+    return _comprobando ??= _preguntar(cliente).whenComplete(() {
+      _comprobando = null;
+    });
+  }
+
+  Future<bool?> _preguntar(http.Client cliente) async {
+    try {
+      final html = (await _portada(cliente)).body;
+      if (html.contains('"LOGGED_IN":true')) {
+        _comprobadaEn = DateTime.now();
+        return true;
+      }
+      return html.contains('"LOGGED_IN":false') ? false : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<http.Response> _portada(http.Client cliente) async {
+    final res = await cliente.get(
+      Uri.https('www.youtube.com', '/'),
+      headers: {'Cookie': cabeceras()['Cookie']!, 'User-Agent': _navegador},
+    ).timeout(const Duration(seconds: 8));
+    unawaited(renovarCon(res));
+    return res;
+  }
+
   Future<void>? _datos;
 
   /// Identificador de visitante de la cuenta. Es lo que permite usar las vías
@@ -199,11 +345,7 @@ mixin CuentaYouTube {
 
   Future<void> _completar(http.Client cliente) async {
     try {
-      final res = await cliente.get(
-        Uri.https('www.youtube.com', '/'),
-        headers: {'Cookie': cabeceras()['Cookie']!, 'User-Agent': _navegador},
-      ).timeout(const Duration(seconds: 8));
-      final html = res.body;
+      final html = (await _portada(cliente)).body;
       String? dato(String clave) {
         final m = RegExp('"$clave":("(?:[^"\\\\]|\\\\.)*")').firstMatch(html);
         return m == null ? null : jsonDecode(m[1]!) as String;
@@ -229,6 +371,7 @@ mixin CuentaYouTube {
     String? indice,
   }) {
     _cookies = suficientes(cookies) ? cookies : const [];
+    _comprobadaEn = null;
     _visitorData = visitorData;
     _datasyncId = datasyncId;
     _indice = indice == null || indice.isEmpty ? '0' : indice;

@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import 'letra_youtube.dart';
 import 'models.dart';
 
 /// Parametro de filtro `Canciones` (`Songs`) en Innertube `WEB_REMIX`.
@@ -28,6 +30,8 @@ class MatchEntry {
     this.durationMs,
     this.isrc,
     this.album = '',
+    this.revisada = false,
+    this.porLetra = false,
   });
 
   final String spotifyTrackId;
@@ -40,6 +44,12 @@ class MatchEntry {
   final String? isrc;
   final String album;
 
+  /// Ya se ha contrastado con otras versiones y con la letra.
+  final bool revisada;
+
+  /// La letra coincide: vale aunque el título esté escrito de otra forma.
+  final bool porLetra;
+
   Map<String, dynamic> toJson() => {
     'videoId': videoId,
     if (durationMs != null) 'durationMs': durationMs,
@@ -49,6 +59,8 @@ class MatchEntry {
     'confidence': confidence,
     'verifiedAt': verifiedAtMs,
     if (isrc != null && isrc!.isNotEmpty) 'isrc': isrc,
+    if (revisada) 'revisada': true,
+    if (porLetra) 'porLetra': true,
   };
 
   static MatchEntry? fromJson(String spotifyTrackId, Map<String, dynamic> m) {
@@ -62,6 +74,8 @@ class MatchEntry {
       channel: (m['channel'] as String?) ?? '',
       album: (m['album'] as String?) ?? '',
       confidence: (m['confidence'] as num?)?.toInt() ?? 0,
+      revisada: m['revisada'] == true,
+      porLetra: m['porLetra'] == true,
       verifiedAtMs: (m['verifiedAt'] as num?)?.toInt() ?? 0,
       isrc: m['isrc'] as String?,
     );
@@ -80,6 +94,7 @@ class InnertubeTrackCandidate {
     this.durationMs,
     this.isSong = false,
     this.isOfficialVideo = false,
+    this.explicit = false,
     this.subtitle = '',
   });
 
@@ -91,6 +106,7 @@ class InnertubeTrackCandidate {
   final int? durationMs;
   final bool isSong;
   final bool isOfficialVideo;
+  final bool explicit;
   final String subtitle;
 
   String get autor => artists.isNotEmpty
@@ -324,6 +340,8 @@ class MatchCache {
 typedef InnertubeSearchPostFn =
     Future<Map<String, dynamic>?> Function(String query, {String? params});
 
+typedef _Puntuada = ({InnertubeTrackCandidate candidato, int puntos});
+
 /// Motor de correspondencia exacta entre pistas de Spotify y YouTube Music.
 ///
 /// Sigue la cascada:
@@ -332,11 +350,29 @@ typedef InnertubeSearchPostFn =
 /// 2. Busqueda por ISRC (`external_ids.isrc`) cuando existe.
 /// 3. Busqueda `WEB_REMIX` filtrada por `Songs` (`EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D`).
 /// 4. Respaldo `WEB_REMIX` sin filtro (bandas sonoras, versiones raras).
+/// 5. Si queda alguna duda y se va a reproducir, se contrasta con el primer
+///    resultado de YouTube y con la letra de cada versión.
 class TrackMatcher {
-  TrackMatcher({MatchCache? cache, http.Client? httpClient, this._searchFn})
-    : _cache = cache ?? MatchCache(),
-      _http = httpClient ?? http.Client(),
-      _ownsHttp = httpClient == null;
+  TrackMatcher({
+    MatchCache? cache,
+    http.Client? httpClient,
+    this._searchFn,
+    this._letraOriginal,
+    Future<TextoDeVideo?> Function(String videoId)? letraDeVideo,
+  }) : _cache = cache ?? MatchCache(),
+       _http = httpClient ?? http.Client(),
+       _ownsHttp = httpClient == null {
+    _letraDeVideo = letraDeVideo ?? LetraYouTube(_http).de;
+  }
+
+  /// Desde aquí título, artista, duración y tipo coinciden: no hay duda.
+  static const int kConfianzaSegura = 120;
+  static const Duration _topeDeLetras = Duration(milliseconds: 2500);
+  static const Duration _topeDeRevision = Duration(seconds: 5);
+
+  /// Letra de la canción de Spotify; sin ella no se comparan versiones.
+  final Future<String?> Function(Track track)? _letraOriginal;
+  late final Future<TextoDeVideo?> Function(String videoId) _letraDeVideo;
 
   final MatchCache _cache;
   final http.Client _http;
@@ -457,28 +493,48 @@ class TrackMatcher {
 
   /// Resuelve una pista de Spotify al `MatchEntry` mas fiable.
   ///
-  /// Deduplica peticiones concurrentes sobre la misma pista.
+  /// Deduplica peticiones concurrentes sobre la misma pista. Con [verificar],
+  /// una coincidencia dudosa se contrasta antes de darla por buena; cuesta
+  /// varias consultas, así que solo se pide para lo que se va a escuchar.
+  /// [anterior] es la versión que ya se estaba usando, por ejemplo descargada.
   Future<MatchEntry?> resolveTrack(
     Track track, {
     bool bypassCache = false,
+    bool verificar = false,
+    MatchEntry? anterior,
   }) async {
-    final clave = _clavePista(track);
-    if (clave.isEmpty) return null;
+    final pista = _clavePista(track);
+    if (pista.isEmpty) return null;
+    final revisar = verificar && _letraOriginal != null;
+    final clave = revisar ? '$pista|revisar' : pista;
 
     final elegida = await _cache.elegida(track.uri);
     // Un episodio jamás pasa por el buscador automático de canciones.
     if (elegida != null || track.isEpisode) return elegida;
     if (!bypassCache && track.id.isNotEmpty) {
       final hit = await _cache.get(track.id);
-      if (hit != null && compatible(track, hit)) return hit;
+      if (hit != null && compatible(track, hit)) {
+        if (!revisar || !esDudosa(hit)) return hit;
+        anterior ??= hit;
+      }
     }
 
     final activa = _enVuelo[clave];
     if (activa != null) return activa;
 
-    final futura = _resolverInterno(
-      track,
-    ).then((auto) async => await _cache.elegida(track.uri) ?? auto);
+    final Future<MatchEntry?> automatica;
+    if (revisar && anterior != null) {
+      // Ya hay una versión que suena: no se espera más de la cuenta por otra.
+      final previa = anterior;
+      automatica = _resolverInterno(track, revisar: true, anterior: previa)
+          .timeout(_topeDeRevision, onTimeout: () => previa)
+          .then((auto) => auto ?? previa);
+    } else {
+      automatica = _resolverInterno(track, revisar: revisar);
+    }
+    final futura = automatica.then(
+      (auto) async => await _cache.elegida(track.uri) ?? auto,
+    );
     _enVuelo[clave] = futura;
     try {
       return await futura;
@@ -488,6 +544,12 @@ class TrackMatcher {
       }
     }
   }
+
+  /// La coincidencia se aceptó con dudas y todavía no se ha contrastado.
+  bool esDudosa(MatchEntry entrada) =>
+      _letraOriginal != null &&
+      !entrada.revisada &&
+      entrada.confidence < kConfianzaSegura;
 
   /// Precarga en segundo plano la correspondencia sin propagar errores.
   void precacheTrack(Track track) {
@@ -507,7 +569,11 @@ class TrackMatcher {
     return clean == '||' ? '' : clean;
   }
 
-  Future<MatchEntry?> _resolverInterno(Track track) async {
+  Future<MatchEntry?> _resolverInterno(
+    Track track, {
+    bool revisar = false,
+    MatchEntry? anterior,
+  }) async {
     final consulta = _construirConsulta(track);
     final isrc = track.isrc?.trim();
 
@@ -515,25 +581,23 @@ class TrackMatcher {
     // Si tarda mas de 120 ms en red, adelantamos en paralelo la busqueda por
     // titulo+artista para no pagar dos viajes completos cuando el ISRC no
     // aparece en YouTube Music.
-    Future<MatchEntry?>? cancionesAdelantada;
+    Future<List<InnertubeTrackCandidate>?>? cancionesAdelantada;
+    Future<List<InnertubeTrackCandidate>?> buscarCanciones() =>
+        _buscar(consulta, params: kInnertubeSearchSongsParams);
     if (isrc != null && isrc.isNotEmpty) {
       Timer? adelanto;
       if (consulta.isNotEmpty) {
         adelanto = Timer(const Duration(milliseconds: 120), () {
-          cancionesAdelantada = _buscarYValorar(
-            track,
-            consulta,
-            params: kInnertubeSearchSongsParams,
-          );
+          cancionesAdelantada = buscarCanciones();
         });
       }
-      final MatchEntry? porIsrc;
+      final _Puntuada? porIsrc;
       try {
-        porIsrc = await _buscarYValorar(
-          track,
-          '"$isrc"',
-          params: null,
-          esIsrc: true,
+        // Un resultado exacto por ISRC que cumple duracion (+/-15s) y no cae en
+        // palabras prohibidas recibe prima de certeza.
+        porIsrc = _mejor(
+          _puntuar(track, await _buscar('"$isrc"', params: null), prima: 35),
+          umbral: 30,
         );
       } finally {
         adelanto?.cancel();
@@ -542,90 +606,193 @@ class TrackMatcher {
         if (cancionesAdelantada != null) {
           unawaited(cancionesAdelantada!.catchError((_) => null));
         }
-        await _guardarSiTieneId(track, porIsrc);
-        return porIsrc;
+        return _guardar(track, _entrada(track, porIsrc, revisada: revisar));
       }
     }
 
     if (consulta.isEmpty) return null;
 
     // 2. Filtro especifico Songs en WEB_REMIX.
-    final enCanciones =
-        await (cancionesAdelantada ??
-            _buscarYValorar(
-              track,
-              consulta,
-              params: kInnertubeSearchSongsParams,
-            ));
-    if (enCanciones != null && enCanciones.confidence >= 45) {
-      await _guardarSiTieneId(track, enCanciones);
-      return enCanciones;
+    final canciones = await (cancionesAdelantada ?? buscarCanciones());
+    var mejor = _mejor(_puntuar(track, canciones));
+    if (mejor != null &&
+        mejor.puntos >= (revisar ? kConfianzaSegura : 45)) {
+      return _guardar(track, _entrada(track, mejor));
     }
 
     // 3. Respaldo sin filtro (conciertos declarados o bandas sonoras).
-    final general = await _buscarYValorar(track, consulta, params: null);
-    final mejor = _elegirMejor(enCanciones, general);
-    if (mejor != null) {
-      await _guardarSiTieneId(track, mejor);
+    final general = await _buscar(consulta, params: null);
+    if (revisar && (canciones != null || general != null)) {
+      return _contrastar(track, canciones ?? const [], general ?? const [], anterior);
+    }
+    final otra = _mejor(_puntuar(track, general));
+    if (mejor == null || (otra != null && otra.puntos > mejor.puntos)) {
+      mejor = otra;
+    }
+    return mejor == null ? null : _guardar(track, _entrada(track, mejor));
+  }
+
+  /// Entre varias versiones parecidas, el título y la duración no bastan. Se
+  /// tiene en cuenta cuál pone YouTube primero y qué letra lleva cada una.
+  Future<MatchEntry?> _contrastar(
+    Track track,
+    List<InnertubeTrackCandidate> canciones,
+    List<InnertubeTrackCandidate> general,
+    MatchEntry? anterior,
+  ) async {
+    final vistos = <String>{};
+    final todos = [
+      for (final c in [...general, ...canciones])
+        if (vistos.add(c.videoId)) c,
+    ];
+    final primero = general.firstOrNull?.videoId;
+    var versiones = [
+      for (final v in _puntuar(track, todos))
+        (
+          candidato: v.candidato,
+          puntos: v.puntos + (v.candidato.videoId == primero ? 15 : 0),
+        ),
+      if (anterior != null && !vistos.contains(anterior.videoId))
+        (candidato: _comoCandidato(anterior), puntos: anterior.confidence),
+    ];
+    // Nada coincide por el título: la letra todavía puede reconocerla.
+    if (versiones.isEmpty) {
+      versiones = [
+        for (final c in todos)
+          if (_mismaVersion(track, c) &&
+              track.durationMs > 0 &&
+              (c.durationMs ?? 0) > 0 &&
+              (track.durationMs - c.durationMs!).abs() <= 15000)
+            (candidato: c, puntos: 0),
+      ];
+    }
+    if (versiones.isEmpty) return null;
+
+    final parecidos = await _compararLetras(
+      track,
+      ([...versiones]..sort((a, b) => b.puntos.compareTo(a.puntos)))
+          .take(3)
+          .toList(),
+    );
+    _Puntuada? mejor;
+    var coincide = false;
+    for (final v in versiones) {
+      final p = parecidos[v.candidato.videoId];
+      final igual = p != null && p.parecido >= 0.3;
+      if (!igual && v.puntos < 35) continue;
+      // Otra letra resta, pero no descarta: mejor la más parecida que dejar
+      // la canción muda.
+      final puntos =
+          v.puntos +
+          (igual
+              ? 40
+              : p != null && p.parecido <= 0.1
+              ? (p.subtitulos ? -20 : -40)
+              : 0);
+      if (mejor == null || puntos > mejor.puntos) {
+        mejor = (candidato: v.candidato, puntos: puntos);
+        coincide = igual;
+      }
+    }
+    if (mejor == null) return null;
+    return _guardar(
+      track,
+      _entrada(track, mejor, revisada: true, porLetra: coincide),
+    );
+  }
+
+  Future<Map<String, ({double parecido, bool subtitulos})>> _compararLetras(
+    Track track,
+    List<_Puntuada> versiones,
+  ) async {
+    final salida = <String, ({double parecido, bool subtitulos})>{};
+    Future<void> comparar() async {
+      final original = await _letraOriginal!(track);
+      if (original == null || original.trim().isEmpty) return;
+      await Future.wait([
+        for (final v in versiones)
+          () async {
+            final id = v.candidato.videoId;
+            final suya = await _letraDeVideo(id);
+            if (suya == null) return;
+            final parecido = parecidoDeLetras(original, suya.texto);
+            if (parecido == null) return;
+            salida[id] = (parecido: parecido, subtitulos: suya.subtitulos);
+          }(),
+      ]);
+    }
+
+    try {
+      await comparar().timeout(_topeDeLetras);
+    } catch (_) {
+      // Sin letra a tiempo se decide con lo demás.
+    }
+    return Map.of(salida);
+  }
+
+  static InnertubeTrackCandidate _comoCandidato(MatchEntry m) =>
+      InnertubeTrackCandidate(
+        videoId: m.videoId,
+        title: m.title,
+        channel: m.channel,
+        album: m.album,
+        durationMs: m.durationMs,
+      );
+
+  Future<MatchEntry> _guardar(Track track, MatchEntry entry) async {
+    if (track.id.isNotEmpty) await _cache.put(entry);
+    return entry;
+  }
+
+  Future<List<InnertubeTrackCandidate>?> _buscar(
+    String query, {
+    required String? params,
+  }) async {
+    final json = await _postSearch(query, params: params);
+    return json == null ? null : parseSearchCandidates(json);
+  }
+
+  static List<_Puntuada> _puntuar(
+    Track track,
+    List<InnertubeTrackCandidate>? candidatos, {
+    int prima = 0,
+  }) => [
+    for (final c in candidatos ?? const <InnertubeTrackCandidate>[])
+      if (scoreCandidate(track, c) case final s?)
+        (candidato: c, puntos: s + prima),
+  ];
+
+  static _Puntuada? _mejor(List<_Puntuada> versiones, {int umbral = 35}) {
+    _Puntuada? mejor;
+    for (final v in versiones) {
+      if (v.puntos >= umbral && (mejor == null || v.puntos > mejor.puntos)) {
+        mejor = v;
+      }
     }
     return mejor;
   }
 
-  Future<void> _guardarSiTieneId(Track track, MatchEntry entry) async {
-    if (track.id.isEmpty) return;
-    await _cache.put(entry);
-  }
-
-  MatchEntry? _elegirMejor(MatchEntry? a, MatchEntry? b) {
-    if (a == null) return b;
-    if (b == null) return a;
-    return b.confidence > a.confidence ? b : a;
-  }
-
-  Future<MatchEntry?> _buscarYValorar(
+  static MatchEntry _entrada(
     Track track,
-    String query, {
-    required String? params,
-    bool esIsrc = false,
-  }) async {
-    final json = await _postSearch(query, params: params);
-    if (json == null) return null;
-
-    final candidatos = parseSearchCandidates(json);
-    if (candidatos.isEmpty) return null;
-
-    InnertubeTrackCandidate? mejor;
-    var mejorScore = -999;
-
-    for (final c in candidatos) {
-      var s = scoreCandidate(track, c);
-      if (s == null) continue;
-      if (esIsrc) {
-        // Un resultado exacto por ISRC que cumple duracion (+/-15s) y no cae en
-        // palabras prohibidas recibe prima de certeza.
-        s += 35;
-      }
-      if (s > mejorScore) {
-        mejorScore = s;
-        mejor = c;
-      }
-    }
-
-    final umbral = esIsrc ? 30 : 35;
-    if (mejor == null || mejorScore < umbral) return null;
-
+    _Puntuada version, {
+    bool revisada = false,
+    bool porLetra = false,
+  }) {
+    final c = version.candidato;
     return MatchEntry(
       spotifyTrackId: track.id,
-      videoId: mejor.videoId,
-      durationMs: mejor.durationMs,
-      title: mejor.title,
-      channel: mejor.autor,
+      videoId: c.videoId,
+      durationMs: c.durationMs,
+      title: c.title,
+      channel: c.autor,
       // Sin álbum propio se valoró el subtítulo: hay que recordar el mismo
       // dato o la entrada guardada dejaría de cumplir sus condiciones.
-      album: mejor.album.isEmpty ? mejor.subtitle : mejor.album,
-      confidence: mejorScore,
+      album: c.album.isEmpty ? c.subtitle : c.album,
+      confidence: version.puntos,
       verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
       isrc: track.isrc,
+      revisada: revisada,
+      porLetra: porLetra,
     );
   }
 
@@ -764,17 +931,24 @@ class TrackMatcher {
 
   static bool compatible(Track t, MatchEntry m) {
     if (t.isrc != null && m.isrc != null && t.isrc != m.isrc) return false;
-    return scoreCandidate(
-          t,
-          InnertubeTrackCandidate(
-            videoId: m.videoId,
-            title: m.title,
-            channel: m.channel,
-            album: m.album,
-            durationMs: m.durationMs,
-          ),
-        ) !=
-        null;
+    return m.porLetra || scoreCandidate(t, _comoCandidato(m)) != null;
+  }
+
+  /// Las primeras versiones del buscador aceptaban lo primero que saliese, y en
+  /// las descargas quedan canciones que no tienen nada que ver con la pedida.
+  static bool esOtraCancion(Track t, MatchEntry m) {
+    // Las que elige el usuario llevan 100 y no guardan el ISRC.
+    if ((m.confidence == 100 && m.isrc == null) || compatible(t, m)) {
+      return false;
+    }
+    Set<String> palabras(String titulo) => normalizeText(
+      cleanTrackTitle(_sinAdornos(titulo)),
+    ).split(' ').where((p) => p.isNotEmpty).toSet();
+    final pedidas = palabras(t.name);
+    final guardadas = palabras(m.title);
+    if (pedidas.isEmpty || guardadas.isEmpty) return false;
+    return pedidas.intersection(guardadas).length * 2 <
+        min(pedidas.length, guardadas.length);
   }
 
   static bool _contiene(String texto, String termino) =>
@@ -789,10 +963,8 @@ class TrackMatcher {
       .replaceAll(RegExp(r'\b(en vivo|en directo)\b'), 'live')
       .replaceAll(RegExp(r'\b(acustico|acustica)\b'), 'acoustic');
 
-  /// Duración y tipo de resultado sólo desempatan coincidencias plausibles.
-  /// Una búsqueda por ISRC tampoco garantiza que cada fila sea esa grabación.
-  static int? scoreCandidate(Track track, InnertubeTrackCandidate candidate) {
-    if (track.isEpisode) return null;
+  /// Ni un directo por el original ni el original por un remix.
+  static bool _mismaVersion(Track track, InnertubeTrackCandidate candidate) {
     final original = _version(track.name);
     final variante = _version(candidate.title);
     final album = _version(track.album);
@@ -805,15 +977,22 @@ class TrackMatcher {
       if (pedida && !encontrada && !_contiene(otroAlbum, palabra)) {
         // YouTube suele omitir «Radio Edit»: con la misma duración es la misma.
         if (palabra != 'radio edit' || !_mismaDuracion(track, candidate)) {
-          return null;
+          return false;
         }
       }
       if (!pedida &&
           !_contiene(album, palabra) &&
           (encontrada || _contiene(otroAlbum, palabra))) {
-        return null;
+        return false;
       }
     }
+    return true;
+  }
+
+  /// Duración y tipo de resultado sólo desempatan coincidencias plausibles.
+  /// Una búsqueda por ISRC tampoco garantiza que cada fila sea esa grabación.
+  static int? scoreCandidate(Track track, InnertubeTrackCandidate candidate) {
+    if (track.isEpisode || !_mismaVersion(track, candidate)) return null;
     // El recinto y el año de un directo pueden aparecer sólo en una ficha.
     String titulo(String nombre) => _version(
       cleanTrackTitle(_sinAdornos(nombre)),
@@ -904,8 +1083,21 @@ class TrackMatcher {
       score += 15;
     }
 
+    // 5. YouTube Music tiene a menudo la canción original y otra censurada.
+    if (track.explicit && candidate.isSong && !candidate.explicit) {
+      score = max(score - 20, min(score, 45));
+    }
+
     return score;
   }
+
+  static bool _esExplicita(dynamic insignias) =>
+      insignias is List &&
+      insignias.whereType<Map>().any(
+        (i) =>
+            i['musicInlineBadgeRenderer']?['icon']?['iconType'] ==
+            'MUSIC_EXPLICIT_BADGE',
+      );
 
   static double _tokenOverlap(String a, String b) {
     final ta = a.split(' ').where((w) => w.isNotEmpty).toSet();
@@ -1034,6 +1226,7 @@ class TrackMatcher {
       durationMs: duracionMs,
       isSong: videoType == 'MUSIC_VIDEO_TYPE_ATV',
       isOfficialVideo: videoType == 'MUSIC_VIDEO_TYPE_OMV',
+      explicit: _esExplicita(card['subtitleBadges']),
       subtitle: subtitle,
     );
   }
@@ -1144,6 +1337,7 @@ class TrackMatcher {
       durationMs: duracionMs,
       isSong: isSong,
       isOfficialVideo: videoType == 'MUSIC_VIDEO_TYPE_OMV',
+      explicit: _esExplicita(m['badges']),
       subtitle: subtitle,
     );
   }

@@ -285,7 +285,7 @@ void main() {
   group('DiscordRpc: no reenviar por deriva de posición', () {
     test('la misma pista no reenvía aunque cambie el progreso; una pista nueva sí', () async {
       final transporte = _FakeTransport();
-      final rpc = DiscordRpc(transporte: transporte);
+      final rpc = DiscordRpc(transporte: transporte, agrupar: Duration.zero);
       Future<List<Track>> colaVacia() async => const [];
 
       rpc.start('123456');
@@ -300,7 +300,7 @@ void main() {
       expect(tras1a, greaterThan(0));
 
       rpc.actualizarActividad(
-          track: pista, sonando: true, progresoMs: 9000, obtenerCola: colaVacia);
+          track: pista, sonando: true, progresoMs: 1900, obtenerCola: colaVacia);
       await Future<void>.delayed(Duration.zero);
       expect(transporte.envios, tras1a);
 
@@ -314,11 +314,112 @@ void main() {
     });
   });
 
+  group('DiscordRpc: el perfil cambia en menos de un segundo', () {
+    Map<String, dynamic> actividad(_FakeTransport t, [int? i]) =>
+        (jsonDecode(i == null ? t.payloads.last : t.payloads[i])
+            as Map<String, dynamic>)['args']['activity'] as Map<String, dynamic>;
+
+    Future<(DiscordRpc, _FakeTransport, void Function(Track, bool, int))> montar(
+      WidgetTester tester,
+    ) async {
+      final transporte = _FakeTransport();
+      final rpc = DiscordRpc(
+        transporte: transporte,
+        reloj: () => tester.binding.clock.now(),
+      );
+      rpc.start('123456');
+      await tester.pump();
+      void poner(Track t, bool sonando, int ms) => rpc.actualizarActividad(
+            track: t,
+            sonando: sonando,
+            progresoMs: ms,
+            obtenerCola: () async => [_track(id: 'sig', name: 'Después')],
+          );
+      return (rpc, transporte, poner);
+    }
+
+    testWidgets('un cambio de canción es un solo envío, ya con la siguiente',
+        (tester) async {
+      final (rpc, transporte, poner) = await montar(tester);
+      poner(_track(), true, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(transporte.envios, 1);
+
+      // Así llega de verdad: parada mientras carga y luego sonando.
+      final otra = _track(id: 'otra', name: 'Otra');
+      poner(otra, false, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+      poner(otra, true, 0);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(transporte.envios, 2);
+      expect(actividad(transporte)['details'], 'Otra');
+      expect(actividad(transporte)['state'], contains('Siguiente: Después'));
+      expect(actividad(transporte)['timestamps'], isNotNull);
+      await rpc.stop();
+    });
+
+    testWidgets('si tarda en cargar se enseña igual, y en pausa si no arranca',
+        (tester) async {
+      final (rpc, transporte, poner) = await montar(tester);
+      poner(_track(), true, 0);
+      await tester.pump(const Duration(seconds: 1));
+      poner(_track(id: 'otra', name: 'Otra'), false, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(actividad(transporte)['details'], 'Otra');
+      expect(actividad(transporte)['timestamps'], isNotNull);
+      await tester.pump(const Duration(seconds: 2));
+      expect(actividad(transporte)['timestamps'], isNull);
+      await rpc.stop();
+    });
+
+    testWidgets('pasando canciones deprisa no agota los envíos de Discord',
+        (tester) async {
+      final (rpc, transporte, poner) = await montar(tester);
+      for (var i = 0; i < 12; i++) {
+        poner(_track(id: 'c$i', name: 'Canción $i'), true, 0);
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(actividad(transporte)['details'], 'Canción 11');
+      expect(transporte.envios, lessThanOrEqualTo(5));
+      await rpc.stop();
+    });
+
+    testWidgets('al adelantar la canción se corrige el tiempo', (tester) async {
+      final (rpc, transporte, poner) = await montar(tester);
+      poner(_track(), true, 0);
+      await tester.pump(const Duration(seconds: 1));
+      final antes = actividad(transporte)['timestamps']['start'] as int;
+      poner(_track(), true, 61000);
+      await tester.pump(const Duration(seconds: 1));
+      expect(transporte.envios, 2);
+      expect(antes - (actividad(transporte)['timestamps']['start'] as int), 60000);
+      await rpc.stop();
+    });
+
+    testWidgets('tras la pausa larga no reaparece sola', (tester) async {
+      final (rpc, transporte, poner) = await montar(tester);
+      poner(_track(), true, 0);
+      await tester.pump(const Duration(seconds: 1));
+      poner(_track(), false, 1000);
+      await tester.pump(const Duration(minutes: 6));
+      final envios = transporte.envios;
+      poner(_track(), false, 1000);
+      await tester.pump(const Duration(seconds: 2));
+      expect(transporte.envios, envios);
+      poner(_track(), true, 1000);
+      await tester.pump(const Duration(seconds: 1));
+      expect(actividad(transporte)['details'], _track().name);
+      await rpc.stop();
+    });
+  });
+
   group('DiscordRpc: timeout y comportamiento en pausa', () {
     test('al pausar, se limpia la presencia tras el timeout de pausa', () async {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
+        agrupar: Duration.zero,
         timeoutPausa: const Duration(milliseconds: 30),
       );
       Future<List<Track>> colaVacia() async => const [];
@@ -357,6 +458,7 @@ void main() {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
+        agrupar: Duration.zero,
         timeoutPausa: const Duration(milliseconds: 40),
       );
       Future<List<Track>> colaVacia() async => const [];
@@ -394,6 +496,7 @@ void main() {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
+        agrupar: Duration.zero,
         timeoutPausa: const Duration(milliseconds: 500),
       );
       Future<List<Track>> colaVacia() async => const [];
@@ -432,6 +535,7 @@ void main() {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
+        agrupar: Duration.zero,
         timeoutPausa: const Duration(milliseconds: 40),
       );
       Future<List<Track>> colaVacia() async => const [];
@@ -463,6 +567,7 @@ void main() {
       final transporte = _FakeTransport();
       final rpc = DiscordRpc(
         transporte: transporte,
+        agrupar: Duration.zero,
         timeoutPausa: const Duration(milliseconds: 40),
       );
       Future<List<Track>> colaVacia() async => const [];
@@ -506,6 +611,9 @@ class _FakeTransport implements DiscordTransport {
     payloads.add(jsonStr);
     return true;
   }
+
+  @override
+  void atender() {}
 
   @override
   Future<void> desconectar() async {

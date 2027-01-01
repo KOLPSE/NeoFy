@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 import 'app_config.dart';
 
 class ArtCache {
-  static const int _maxBytes = 50 * 1024 * 1024;
+  static const int _maxBytes = 150 * 1024 * 1024;
   static const int _maxEnDisco = 500;
 
   static Directory get _dir {
@@ -22,6 +22,32 @@ class ArtCache {
   static final http.Client _http = http.Client();
 
   static final Map<String, Future<File?>> _inFlight = {};
+
+  /// Al desplazarse por una lista se piden cientos a la vez. Sin este tope
+  /// competían todas por la red y muchas agotaban el tiempo de espera.
+  static const int _simultaneas = 8;
+  static int _bajando = 0;
+  static final Queue<Completer<void>> _enEspera = Queue();
+
+  static Future<T> _conTurno<T>(Future<T> Function() tarea) async {
+    if (_bajando >= _simultaneas) {
+      final turno = Completer<void>();
+      _enEspera.add(turno);
+      await turno.future;
+    } else {
+      _bajando++;
+    }
+    try {
+      return await tarea();
+    } finally {
+      if (_enEspera.isEmpty) {
+        _bajando--;
+      } else {
+        _enEspera.removeFirst().complete();
+      }
+    }
+  }
+
   static final LinkedHashSet<String> _enDisco = LinkedHashSet<String>();
 
   static void _recordarEnDisco(String url) {
@@ -30,6 +56,15 @@ class ArtCache {
     while (_enDisco.length > _maxEnDisco) {
       _enDisco.remove(_enDisco.first);
     }
+  }
+
+  /// La limpieza borra las que llevan más tiempo sin usarse: hay que anotar el
+  /// uso también cuando ya estaban en el disco. Basta con una vez por sesión.
+  static final Set<String> _usadas = {};
+
+  static void _anotarUso(String url, File f) {
+    if (!_usadas.add(url)) return;
+    unawaited(f.setLastModified(DateTime.now()).then((_) {}, onError: (_) {}));
   }
 
   static File _fileFor(String url) =>
@@ -49,12 +84,16 @@ class ArtCache {
     final f = _fileFor(url);
     try {
       if (_enDisco.contains(url)) {
-        if (f.existsSync()) return f;
+        if (f.existsSync()) {
+          _anotarUso(url, f);
+          return f;
+        }
         _enDisco.remove(url);
         return null;
       }
       if (f.existsSync() && f.lengthSync() > 0) {
         _recordarEnDisco(url);
+        _anotarUso(url, f);
         return f;
       }
     } catch (_) {}
@@ -80,15 +119,15 @@ class ArtCache {
       if (await f.exists()) {
         if ((await f.stat()).size > 0) {
           _recordarEnDisco(url);
-          unawaited(f.setLastModified(DateTime.now()).catchError((_) {}));
+          _anotarUso(url, f);
           return f;
         }
         await f.delete().catchError((_) => f);
       }
 
-      final res = await _http
-          .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 15));
+      final res = await _conTurno(
+        () => _http.get(Uri.parse(url)).timeout(const Duration(seconds: 15)),
+      );
       if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
 
       final tmp = File('${f.path}.${_tmpCounter++}.tmp');
@@ -102,9 +141,12 @@ class ArtCache {
     }
   }
 
-  static void evict(String url) {
+  static Future<void> evict(String url) async {
     _enDisco.remove(url);
-    unawaited(_fileFor(url).delete().catchError((_) => _fileFor(url)));
+    _usadas.remove(url);
+    try {
+      await _fileFor(url).delete();
+    } catch (_) {}
   }
 
   static Future<void> prune() async {
@@ -126,6 +168,8 @@ class ArtCache {
       files.sort((a, b) => stats[a]!.modified.compareTo(stats[b]!.modified));
       for (final f in files) {
         if (total <= _maxBytes) break;
+        // Puede haberse enseñado mientras se hacía la cuenta.
+        if ((await f.stat()).modified.isAfter(stats[f]!.modified)) continue;
         total -= stats[f]!.size;
         await f.delete().catchError((_) => f);
       }

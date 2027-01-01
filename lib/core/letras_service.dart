@@ -27,5 +27,13 @@ class LetrasService {
         forzar: forzar,
       );
 
+  /// Solo el texto, para comparar versiones. `null` si no hay letra.
+  Future<String?> texto(Track track) async {
+    final letra = await obtener(track);
+    if (letra == null || letra.instrumental) return null;
+    if (letra.textoPlano.trim().isNotEmpty) return letra.textoPlano;
+    return letra.lineas.map((l) => l.texto).join('\n');
+  }
+
   void dispose() => _lrclib.dispose();
 }

@@ -27,6 +27,7 @@ import 'core/discord_rpc.dart';
 import 'core/followed_playlists_store.dart';
 import 'core/home_store.dart';
 import 'core/idiomas_spotify.dart';
+import 'core/letras_service.dart';
 import 'core/librespot.dart';
 import 'core/liked_store.dart';
 import 'core/local_fallback_backend.dart';
@@ -122,7 +123,8 @@ Future<void> main(List<String> args) async {
 
   final temas = TemaStore(config);
   await temas.cargar();
-  unawaited(ArtCache.prune());
+  // Más tarde: al abrir, la pantalla está leyendo justo esas carátulas.
+  Timer(const Duration(seconds: 30), () => unawaited(ArtCache.prune()));
 
   runApp(SpotifyNativeApp(config: config, temas: temas, novedades: novedades));
 }
@@ -192,6 +194,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
   final TrackMatcher _trackMatcher = TrackMatcher(
     cache: MatchCache(cacheDirResolver: cacheDir, directorioPreferencias: appDataDir),
+    letraOriginal: LetrasService().texto,
   );
   final SesionYouTube _sesionYouTube = SesionYouTube();
   final RegistroDeArranque _registroFree = RegistroDeArranque();
@@ -204,6 +207,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     conSesion: _audioConSesion.resolver,
     ytDlpResolverFn: AudioConSesion.anonimoConYtDlp,
     visitanteDeSesion: _audioConSesion.visitanteDeSesion,
+    sesionValida: _audioConSesion.sesionValida,
     archivoCache: () => File(p.join(cacheDir().path, 'audio_direcciones.json')),
     anotar: _registroFree.anotar,
   );
@@ -218,7 +222,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   );
   late final DescargasFree _descargas = DescargasFree(
     buscar: (pista, {renovar = false}) async {
-      final match = await _trackMatcher.resolveTrack(pista);
+      final match = await _trackMatcher.resolveTrack(pista, verificar: true);
       if (match == null) return null;
       final stream =
           await _streamResolver.resolve(match.videoId, forceRefresh: renovar);
@@ -492,7 +496,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _discordRpc.actualizarActividad(
       track: _player.state.track,
       sonando: _player.state.isPlaying,
-      progresoMs: _player.progressMs.value,
+      progresoMs: _player.posicionActualMs,
       obtenerCola: _player.enModoFallback || !_player.isPremium
           ? () async => _player.colaFallback
           : _api.queue,

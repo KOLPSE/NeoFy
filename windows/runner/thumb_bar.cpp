@@ -11,6 +11,13 @@ constexpr int kBotonAnterior = 601;
 constexpr int kBotonPlayPause = 602;
 constexpr int kBotonSiguiente = 603;
 
+// Recién iniciada la sesión, o con Explorer ocupado, la barra de tareas rechaza
+// los botones aunque acabe de avisar de que el suyo ya existe.
+constexpr UINT_PTR kTemporizadorBotones = 0x4E46;
+constexpr UINT kEsperas[] = {300, 700, 1500, 3000, 6000, 12000, 30000};
+constexpr int kMaxIntentos =
+    static_cast<int>(sizeof(kEsperas) / sizeof(kEsperas[0]));
+
 struct Figura {
   const float* triangulo;
   const float* barra_a;
@@ -165,6 +172,9 @@ void ThumbBar::Start(HWND window, Callback al_pulsar) {
 }
 
 void ThumbBar::Stop() {
+  if (window_ != nullptr) {
+    ::KillTimer(window_, kTemporizadorBotones);
+  }
   if (taskbar_ != nullptr) {
     taskbar_->Release();
     taskbar_ = nullptr;
@@ -177,13 +187,34 @@ void ThumbBar::Stop() {
 
 void ThumbBar::Update(const EstadoMultimedia& estado) {
   estado_ = estado;
+  if (!colocados_ && intento_ >= kMaxIntentos) {
+    // Se agotaron los intentos: cada canción nueva es otra oportunidad.
+    ProgramarIntento(true);
+  }
   Refrescar();
 }
 
 bool ThumbBar::MessageHandler(UINT message, WPARAM wparam, LPARAM lparam) {
   if (mensaje_creada_ != 0 && message == mensaje_creada_) {
     Colocar();
+    // Se repasa también si los ha aceptado: a veces los pierde al terminar de
+    // crear el botón.
+    ProgramarIntento(true);
     return true;
+  }
+
+  if (message == WM_TIMER && wparam == kTemporizadorBotones) {
+    ::KillTimer(window_, kTemporizadorBotones);
+    if (!Colocar()) {
+      ProgramarIntento(false);
+    }
+    return true;
+  }
+
+  // Al volver de la bandeja no siempre llega el aviso de botón creado.
+  if (message == WM_SHOWWINDOW && wparam != FALSE) {
+    ProgramarIntento(true);
+    return false;
   }
 
   if (message == WM_COMMAND && HIWORD(wparam) == THBN_CLICKED) {
@@ -220,9 +251,21 @@ bool ThumbBar::MessageHandler(UINT message, WPARAM wparam, LPARAM lparam) {
   return false;
 }
 
-void ThumbBar::Colocar() {
+void ThumbBar::ProgramarIntento(bool desde_cero) {
   if (window_ == nullptr) {
     return;
+  }
+  if (desde_cero) {
+    intento_ = 0;
+  }
+  if (intento_ < kMaxIntentos) {
+    ::SetTimer(window_, kTemporizadorBotones, kEsperas[intento_++], nullptr);
+  }
+}
+
+bool ThumbBar::Colocar() {
+  if (window_ == nullptr) {
+    return false;
   }
   if (taskbar_ != nullptr) {
     taskbar_->Release();
@@ -234,12 +277,12 @@ void ThumbBar::Colocar() {
                                   CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar_));
   if (FAILED(hr) || taskbar_ == nullptr) {
     taskbar_ = nullptr;
-    return;
+    return false;
   }
   if (FAILED(taskbar_->HrInit())) {
     taskbar_->Release();
     taskbar_ = nullptr;
-    return;
+    return false;
   }
 
   RehacerIconos();
@@ -250,6 +293,7 @@ void ThumbBar::Colocar() {
       SUCCEEDED(taskbar_->ThumbBarUpdateButtons(window_, 3, botones))) {
     colocados_ = true;
   }
+  return colocados_;
 }
 
 void ThumbBar::Refrescar() {
@@ -258,7 +302,12 @@ void ThumbBar::Refrescar() {
   }
   THUMBBUTTON botones[3] = {};
   RellenarBotones(botones);
-  taskbar_->ThumbBarUpdateButtons(window_, 3, botones);
+  if (FAILED(taskbar_->ThumbBarUpdateButtons(window_, 3, botones))) {
+    // Explorer se ha reiniciado o ha olvidado los botones.
+    colocados_ = false;
+    ProgramarIntento(true);
+    return;
+  }
 
   if (estado_.hay_cancion) {
     std::wstring texto = estado_.titulo;
