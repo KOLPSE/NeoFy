@@ -1,3 +1,3 @@
 ## Fixes
 
-Sin cambios en Android: esta versión corrige la pantalla de actualización del PC.
+Sin cambios en Android: esta versión mejora la actualización en Windows.
