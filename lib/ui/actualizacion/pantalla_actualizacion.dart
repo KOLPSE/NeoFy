@@ -31,8 +31,12 @@ const _mensajes = [
   'Pasa tus cuentas al móvil con un código QR desde Ajustes.',
 ];
 
-/// Cuando no suena nada, y siempre durante la instalación.
+/// Cuando no suena nada, y siempre si NeoFy tiene que cerrarse para instalar.
 const _sinMusica = 'Al terminar, NeoFy se vuelve a abrir solo.';
+
+/// Cuando la ventana no se cierra en ningún momento.
+const _conMusicaAbierto = 'La música sigue sonando mientras se instala.';
+const _sinMusicaAbierto = 'NeoFy se actualiza sin cerrar la ventana.';
 
 /// Cuando NeoFy lleva menos de cinco minutos abierto.
 const _memoriaReciente = '¿Sabías que NeoFy usa {mb} MB de memoria?';
@@ -51,6 +55,14 @@ const _notas = {
   PasoActualizacion.sinInstalar: 'NeoFy {v} sigue funcionando como antes.',
 };
 
+/// En vez de la nota de siempre, si estaba sonando algo.
+const _vuelveLaMusica = 'La música vuelve enseguida.';
+
+/// La descarga llena la barra hasta aquí; la instalación, el resto.
+const double kPorcentajeDescarga = 60;
+
+double porcentajeInstalando(int leido) => kPorcentajeDescarga + leido * 0.39;
+
 /// Pide de antemano las traducciones que no están en el diccionario: durante la
 /// instalación ya salen de la caché.
 Future<void> traducirPantallaDeActualizacion(Traductor traductor) async {
@@ -59,6 +71,9 @@ Future<void> traducirPantallaDeActualizacion(Traductor traductor) async {
     for (final t in [
       ..._mensajes,
       _sinMusica,
+      _conMusicaAbierto,
+      _sinMusicaAbierto,
+      _vuelveLaMusica,
       _memoriaReciente,
       ..._titulos.values,
       ..._notas.values,
@@ -88,12 +103,23 @@ class CharlaActualizacion extends ChangeNotifier {
     required this.memoria,
     required this.sinPremium,
     required this.sonando,
+    this.sinCerrar = false,
     this._indice = 0,
   });
 
   final MemoriaPasada memoria;
   final bool sinPremium;
   final bool sonando;
+
+  /// NeoFy sigue abierto durante la instalación.
+  final bool sinCerrar;
+
+  String get _sobreLaMusica => switch ((sinCerrar, sonando)) {
+    (true, true) => _conMusicaAbierto,
+    (true, false) => _sinMusicaAbierto,
+    (false, true) => _mensajes[_conMusica],
+    (false, false) => _sinMusica,
+  };
 
   int _indice;
   int get indice => _indice;
@@ -150,6 +176,8 @@ class PantallaActualizacion extends StatelessWidget {
     this.entrando = false,
     this.verLogo = true,
     this.verTextos = true,
+    this.continua = false,
+    this.sonaba = false,
     this.alReintentar,
     this.alVolver,
   });
@@ -167,6 +195,10 @@ class PantallaActualizacion extends StatelessWidget {
   final bool entrando;
   final bool verLogo;
   final bool verTextos;
+
+  /// Sigue a la misma pantalla de otra ventana: nada vuelve a aparecer.
+  final bool continua;
+  final bool sonaba;
   final VoidCallback? alReintentar;
   final VoidCallback? alVolver;
 
@@ -191,7 +223,7 @@ class PantallaActualizacion extends StatelessWidget {
                   modo: paso.esFallo
                       ? ModoLogo.quieto
                       : paso == PasoActualizacion.abriendo
-                      ? ModoLogo.lista
+                      ? (continua ? ModoLogo.quieto : ModoLogo.lista)
                       : ModoLogo.cargando,
                 ),
               ),
@@ -241,7 +273,9 @@ class PantallaActualizacion extends StatelessWidget {
       context,
       _titulos[paso]!,
     ).replaceAll('{v}', version);
-    final nota = _notas[paso];
+    final nota = paso == PasoActualizacion.abriendo && sonaba
+        ? _vuelveLaMusica
+        : _notas[paso];
     final estiloNota = tema.textTheme.bodyLarge?.copyWith(
       fontSize: 16,
       height: 1.5,
@@ -260,6 +294,7 @@ class PantallaActualizacion extends StatelessWidget {
           child: _Titulo(
             titulo,
             entra: entra,
+            continua: continua,
             style: tema.textTheme.headlineMedium?.copyWith(
               fontSize: m.titulo,
               height: 1.2,
@@ -335,8 +370,8 @@ class PantallaActualizacion extends StatelessWidget {
             : Text(
                 _texto(
                   context,
-                  c.indice == _conMusica && !c.sonando
-                      ? _sinMusica
+                  c.indice == _conMusica
+                      ? c._sobreLaMusica
                       : _mensajes[c.indice],
                 ),
                 textAlign: TextAlign.center,
@@ -460,10 +495,16 @@ class _MemoriaState extends State<_Memoria> {
 /// El título sube palabra a palabra al aparecer. Al cambiar de paso solo se
 /// mueve la que cambia.
 class _Titulo extends StatelessWidget {
-  const _Titulo(this.texto, {required this.entra, required this.style});
+  const _Titulo(
+    this.texto, {
+    required this.entra,
+    required this.continua,
+    required this.style,
+  });
 
   final String texto;
   final bool entra;
+  final bool continua;
   final TextStyle? style;
 
   @override
@@ -478,7 +519,7 @@ class _Titulo extends StatelessWidget {
           ClipRect(
             child: Entrada(
               key: ValueKey('$i $palabra'),
-              activa: !quieto && (entra || i == 0),
+              activa: !quieto && !continua && (entra || i == 0),
               retraso: entra ? 380 + 90 * i.clamp(0, 2) : 0,
               dura: entra ? 750 : 600,
               curva: const Cubic(0.16, 1, 0.3, 1),

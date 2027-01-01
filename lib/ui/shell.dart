@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 import '../core/app_config.dart';
 import '../core/artistas_favoritos_store.dart';
 import '../core/auth.dart';
+import '../core/carga_visible.dart';
 import '../core/carpetas_store.dart';
 import '../core/followed_playlists_store.dart';
 import '../core/home_store.dart';
@@ -246,6 +247,7 @@ class _AppShellState extends State<AppShell> {
     final revision = _revisionBiblioteca;
     _cargandoAlbumes = true;
     _errorAlbumes = null;
+    CargaVisible.empieza(_albumesBiblioteca);
     if (mounted) setState(() {});
     try {
       final pagina = await widget.api.myAlbums(limit: 50);
@@ -260,6 +262,7 @@ class _AppShellState extends State<AppShell> {
       // Se guarda para ofrecer «Conectar sesión web» si fue un 403 (Free).
       if (revision == _revisionBiblioteca) _errorAlbumes = '$e';
     } finally {
+      CargaVisible.termina(_albumesBiblioteca);
       if (mounted && revision == _revisionBiblioteca) {
         setState(() => _cargandoAlbumes = false);
       }
@@ -480,6 +483,7 @@ class _AppShellState extends State<AppShell> {
   Future<void> _loadMore() async {
     if (_loading || !_hasMore) return;
     final revision = _revisionBiblioteca;
+    CargaVisible.empieza(_playlists);
     setState(() => _loading = true);
     try {
       final page = await widget.api.myPlaylists(limit: 50, offset: _offset);
@@ -495,6 +499,7 @@ class _AppShellState extends State<AppShell> {
     } catch (e) {
       if (mounted && revision == _revisionBiblioteca) setState(() => _error = '$e');
     } finally {
+      CargaVisible.termina(_playlists);
       if (mounted && revision == _revisionBiblioteca) setState(() => _loading = false);
     }
   }

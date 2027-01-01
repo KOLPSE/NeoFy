@@ -747,6 +747,107 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// Suena por este equipo y no por otro dispositivo de Spotify Connect.
+  bool get suenaAqui =>
+      state.isPlaying &&
+      (usaMotorYouTube ||
+          state.deviceId == null ||
+          state.deviceId == ourDeviceId);
+
+  /// De 0 a 1: multiplica el volumen del audio, no el que se enseña.
+  double _ganancia = 1;
+  int _turnoFundido = 0;
+
+  /// Lleva la música hasta [a] poco a poco. Manda el último que se pide.
+  Future<void> fundir({required double a, required Duration en}) async {
+    final turno = ++_turnoFundido;
+    // El oído no nota igual un cambio a volumen alto que a volumen bajo.
+    final desde = sqrt(_ganancia);
+    final hasta = sqrt(a);
+    final reloj = Stopwatch()..start();
+    while (!_disposed && turno == _turnoFundido) {
+      final t = min(1.0, reloj.elapsedMicroseconds / en.inMicroseconds);
+      final paso = desde + (hasta - desde) * t;
+      await _ponerGanancia(t >= 1 ? a : paso * paso);
+      if (t >= 1) break;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+  }
+
+  Future<void> _ponerGanancia(double valor) async {
+    _ganancia = valor;
+    if (_fallbackBackend case final MotorConFundido motor) {
+      motor.ganancia = valor;
+    }
+    if (isPremium && !usaMotorYouTube) {
+      await _volumenLocal.aplicar(_conGanancia(muteado ? 0 : volumeShown));
+    }
+  }
+
+  int _conGanancia(int percent) => (percent * _ganancia).round();
+
+  /// Tras actualizar: sigue con lo que sonaba, desde cero y subiendo.
+  Future<void> retomarConFundido(
+    UltimaReproduccion ultima, {
+    Duration en = const Duration(milliseconds: 2400),
+  }) async {
+    if (_disposed || state.isPlaying || state.track?.uri != ultima.track.uri) {
+      return;
+    }
+    await _ponerGanancia(0);
+    try {
+      if (enModoFallback) {
+        final uris = ultima.uris;
+        if ((ultima.contextUri ?? '').isEmpty &&
+            uris != null &&
+            uris.length > 1) {
+          await _fallbackBackend!.playLista(
+            uris,
+            posicionMs: ultima.posicionMs,
+          );
+        } else {
+          await _fallbackBackend!.seedAndResume(
+            track: ultima.track,
+            positionMs: ultima.posicionMs,
+            contextUri: ultima.contextUri,
+            autoPlay: true,
+            volume: config.initialVolume,
+          );
+        }
+      } else {
+        await togglePlay();
+      }
+      // Si subiese antes de que se oiga, empezaría ya a medio volumen.
+      final espera = Stopwatch()..start();
+      while (!_disposed &&
+          state.isPlaying &&
+          !_seOye(ultima.posicionMs) &&
+          espera.elapsed < const Duration(seconds: 5)) {
+        // Windows abre cada salida nueva con el volumen que recuerda.
+        await _ponerGanancia(0);
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    } finally {
+      await fundir(a: 1, en: en);
+      if (!_disposed && isPremium && !usaMotorYouTube) reaplicarVolumen();
+    }
+  }
+
+  bool _seOye(int desdeMs) => usaMotorYouTube
+      ? _lastSyncedProgress > desdeMs
+      : !_esperandoConfirmacionReloj;
+
+  bool _sitioCedido = false;
+
+  /// Otra ventana de NeoFy lleva ya la reproducción: esta deja de preguntar.
+  void cederSitio() {
+    _sitioCedido = true;
+    _pollTimer?.cancel();
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    _reintentoVolumen?.cancel();
+  }
+
   UltimaReproduccion? paraRecordar() {
     final t = state.track;
     if (t == null || t.uri.isEmpty) return _porRetomar;
@@ -857,7 +958,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _schedulePoll(Duration d) {
-    if (_disposed || !isPremium || _episodioEnYouTube) return;
+    if (_disposed || _sitioCedido || !isPremium || _episodioEnYouTube) return;
     _pollTimer?.cancel();
     _pollTimer = Timer(d, _poll);
   }
@@ -1533,7 +1634,7 @@ class PlayerController extends ChangeNotifier {
       _volumenAntesDeMutear ?? state.volumePercent ?? config.initialVolume;
 
   void _aplicarVolumenAlAudio(int percent, {int intentos = 0}) {
-    unawaited(_volumenLocal.aplicar(percent).then((ok) {
+    unawaited(_volumenLocal.aplicar(_conGanancia(percent)).then((ok) {
       if (ok || _disposed || intentos >= 8) return;
       _reintentoVolumen?.cancel();
       _reintentoVolumen = Timer(const Duration(milliseconds: 800), () {

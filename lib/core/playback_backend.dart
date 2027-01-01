@@ -42,6 +42,12 @@ abstract interface class MotorDePodcasts {
   abstract Future<bool> Function(Track siguiente, String? contexto)? relevo;
 }
 
+/// Motor que puede bajar y subir la música sin cambiar el volumen elegido.
+abstract interface class MotorConFundido {
+  /// De 0 a 1: multiplica el volumen.
+  set ganancia(double valor);
+}
+
 /// Contrato de reproducción desacoplado bajo [PlayerController].
 abstract interface class PlaybackBackend {
   PlaybackMode get modo;

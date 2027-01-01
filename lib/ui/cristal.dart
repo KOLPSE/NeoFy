@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../core/art_cache.dart';
+import '../core/carga_visible.dart';
 import '../core/settings.dart';
 import '../core/tema_store.dart';
 import '../core/temas.dart';
@@ -113,6 +114,15 @@ class _CaratulaDeFondoState extends State<_CaratulaDeFondo> {
     _urlCargada = url;
     _reintento?.cancel();
     _futuro = url == null ? null : _pedir(url, 0);
+    if (!CargaVisible.activa || url == null) return;
+    CargaVisible.empieza(this);
+    unawaited(
+      _futuro!.whenComplete(() async {
+        // Lo que tarda en aparecer.
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        CargaVisible.termina(this);
+      }),
+    );
   }
 
   /// Si falla la red, vuelve a intentarlo sin esperar a la siguiente canción.

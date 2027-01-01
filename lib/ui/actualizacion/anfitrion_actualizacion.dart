@@ -8,6 +8,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
+import '../../core/carga_visible.dart';
+import '../../core/media_keys.dart';
 import '../../core/registro_memoria.dart';
 import '../../core/relevo_actualizacion.dart';
 import '../../core/traductor.dart';
@@ -75,8 +77,13 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
   final ValueNotifier<double> _reloj = ValueNotifier(0);
   late final Ticker _ticker;
 
-  /// Lo pone quien tiene el reproductor: cambia los mensajes.
-  ({bool sonando, bool sinPremium}) Function()? reproduccion;
+  /// Lo pone quien tiene el reproductor: cambia los mensajes. [suenaAqui] es
+  /// `false` si la música sale por otro dispositivo.
+  ({bool sonando, bool suenaAqui, bool sinPremium}) Function()? reproduccion;
+
+  /// Lo pone también él: baja la música, lo guarda todo y suelta lo que usará la
+  /// versión nueva. La ventana sigue abierta.
+  Future<void> Function()? ceder;
 
   /// La pantalla tapa NeoFy.
   final ValueNotifier<bool> ocupado = ValueNotifier(false);
@@ -88,6 +95,15 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
   bool _relevando = false;
   bool _sinInstalar = false;
   bool _yendo = false;
+
+  /// NeoFy sigue abierto mientras se instala.
+  bool _sinCerrar = false;
+
+  /// Lo instalado hasta ahora, de 0 a 100, con NeoFy abierto.
+  int? _instalado;
+  bool _cediendo = false;
+  bool _sonaba = false;
+  List<double>? _ventana;
 
   PeticionActualizacion? _peticion;
   CharlaActualizacion? _charla;
@@ -103,7 +119,8 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
   Timer? _finEntrando;
   final Completer<void> _lista = Completer();
 
-  bool get _abriendo => widget.relevo != null && _peticion == null;
+  bool get _abriendo =>
+      _cediendo || (widget.relevo != null && _peticion == null);
 
   @override
   void initState() {
@@ -164,11 +181,23 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     _traductor = peticion.traductor;
     _charla?.dispose();
     final suena = reproduccion?.call();
+    // Cualquier versión posterior a esta trae un instalador que sabe trabajar
+    // con NeoFy abierto. Al volver a una estable más antigua, no.
+    _sinCerrar =
+        Platform.isWindows &&
+        ceder != null &&
+        Updater.esMasNueva(
+          peticion.updater.versionDisponible ?? '',
+          peticion.updater.versionActual,
+        );
     _charla = CharlaActualizacion(
       memoria: peticion.memoria,
       sinPremium: suena?.sinPremium ?? false,
       sonando: suena?.sonando ?? false,
+      sinCerrar: _sinCerrar,
     );
+    _instalado = null;
+    _cediendo = false;
     _entrada = Completer();
     _relevando = false;
     _sinInstalar = false;
@@ -182,16 +211,7 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     // La descarga no espera a la animación.
     peticion.updater.addListener(_alCambiarUpdater);
     unawaited(peticion.updater.descargar());
-    _copia = _copia.then((_) async {
-      try {
-        await _relevo.preparar(
-          Directory(p.dirname(Platform.resolvedExecutable)),
-        );
-        return true;
-      } catch (_) {
-        return false;
-      }
-    });
+    if (!_sinCerrar) _prepararCopia();
 
     if (!_seMueve) return _sinAnimacion();
     final caja = _interfaz.currentContext?.findRenderObject();
@@ -215,6 +235,19 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     );
     await SchedulerBinding.instance.endOfFrame;
     _taparInterfaz();
+  }
+
+  void _prepararCopia() {
+    _copia = _copia.then((_) async {
+      try {
+        await _relevo.preparar(
+          Directory(p.dirname(Platform.resolvedExecutable)),
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
   }
 
   void _sinAnimacion() {
@@ -284,8 +317,8 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     }
   }
 
-  /// Deja la pantalla en manos de una copia de NeoFy y se cierra, para que el
-  /// instalador pueda sustituir el programa.
+  /// Instala la versión nueva y le deja el sitio. Si el instalador no puede
+  /// trabajar con NeoFy abierto, la pantalla pasa a una copia mientras tanto.
   Future<void> _relevar() async {
     if (_relevando) return;
     _relevando = true;
@@ -294,33 +327,142 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     // Que dé tiempo a que terminen de entrar los textos.
     await Future<void>.delayed(const Duration(milliseconds: 1800));
     if (!mounted || _peticion != peticion) return;
-    var abierta = false;
     final instalador = peticion.updater.instalador;
+    if (_sinCerrar && instalador != null) {
+      if (await _instalarAbierto(instalador)) return _cederSitio(peticion);
+      if (!mounted) return;
+      // El instalador ha dejado todo como estaba: se hace cerrando NeoFy.
+      _sinCerrar = false;
+      _prepararCopia();
+    }
+    var abierta = false;
     if (instalador != null && await _copia) {
       try {
         abierta = await _relevo.abrirPantalla(
-          DatosDeRelevo(
-            version: peticion.updater.versionDisponible ?? '',
-            versionActual: peticion.updater.versionActual,
-            instalador: instalador.path,
-            programa: Platform.resolvedExecutable,
-            ventana: await leerVentana(),
-            maximizada: await windowManager.isMaximized(),
-            memoria: peticion.memoria,
-            mensaje: _charla?.indice ?? 0,
-            sinPremium: _charla?.sinPremium ?? false,
-            logoDesde: _logoDesde,
-          ),
+          await _datosDeRelevo(peticion, instalador),
         );
       } catch (e) {
         debugPrint('No se pudo abrir la pantalla de instalación: $e');
       }
     }
     if (!abierta && !await peticion.updater.instalar()) {
-      if (mounted) setState(() => _sinInstalar = true);
+      if (mounted) {
+        setState(() {
+          _instalado = null;
+          _sinInstalar = true;
+        });
+      }
       return;
     }
+    await ceder?.call();
     await peticion.salir();
+  }
+
+  Future<DatosDeRelevo> _datosDeRelevo(
+    PeticionActualizacion peticion,
+    File instalador,
+  ) async {
+    final minimizada = await windowManager.isMinimized();
+    // Minimizada, Windows la sitúa fuera de la pantalla.
+    if (!minimizada) _ventana = await leerVentana();
+    return DatosDeRelevo(
+      version: peticion.updater.versionDisponible ?? '',
+      versionActual: peticion.updater.versionActual,
+      instalador: instalador.path,
+      programa: Platform.resolvedExecutable,
+      ventana: _ventana ?? await leerVentana(),
+      maximizada: await windowManager.isMaximized(),
+      minimizada: minimizada,
+      enfocada: await windowManager.isFocused(),
+      memoria: peticion.memoria,
+      mensaje: _charla?.indice ?? 0,
+      sinPremium: _charla?.sinPremium ?? false,
+      logoDesde: _logoDesde,
+      sonaba: reproduccion?.call().suenaAqui ?? false,
+      sigueAbierto: _sinCerrar,
+    );
+  }
+
+  Future<bool> _instalarAbierto(File instalador) async {
+    setState(() => _instalado = 0);
+    // Cerrar la ventana a medias dejaría la instalación sin nadie que abra la
+    // versión nueva.
+    await windowManager.setClosable(false);
+    if (!await windowManager.isMinimized()) _ventana = await leerVentana();
+    final bien = await _relevo.instalar(
+      instalador.path,
+      sinCerrar: true,
+      alAvanzar: (leido) {
+        if (mounted && leido > (_instalado ?? 0)) {
+          setState(() => _instalado = leido);
+        }
+      },
+    );
+    if (!bien) await windowManager.setClosable(true);
+    return bien;
+  }
+
+  /// La versión nueva arranca sin verse, esta le cede la música y la sesión, y
+  /// no se cierra hasta que la otra ventana está pintada justo encima.
+  Future<void> _cederSitio(PeticionActualizacion peticion) async {
+    final instalador = peticion.updater.instalador!;
+    final datos = await _datosDeRelevo(peticion, instalador);
+    _charla?.parar();
+    if (mounted) {
+      setState(() {
+        _sonaba = datos.sonaba;
+        _cediendo = true;
+      });
+    }
+    await _soltarTeclas();
+    final nuevo = await _relevo.abrirNuevo(datos);
+    await ceder?.call();
+    var visto = false;
+    if (nuevo != null) {
+      // La ventana puede haberse movido mientras tanto.
+      await _relevo.guardar(
+        (await _datosDeRelevo(peticion, instalador)).conVentana(
+          _ventana ?? datos.ventana,
+          maximizada: await windowManager.isMaximized(),
+          sonaba: datos.sonaba,
+        ),
+      );
+      dejarPasoAOtraVentana();
+      await _relevo.avisar(_relevo.cedido);
+      visto = await Relevo.esperarA(
+        _relevo.neofyAbierto,
+        const Duration(seconds: 25),
+      );
+      if (!visto) nuevo.kill();
+    }
+    if (!visto) await _abrirSinRelevo();
+    // Ya está tapada: si se cerrase con su efecto, se notaría la sombra.
+    quitarAnimacionesDeVentana(true);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    await peticion.salir();
+  }
+
+  /// Dos NeoFy no pueden tener a la vez las teclas multimedia.
+  Future<void> _soltarTeclas() async {
+    try {
+      await MediaKeys.soltar();
+    } catch (e) {
+      debugPrint('No se pudieron soltar las teclas multimedia: $e');
+    }
+  }
+
+  /// Algo ha fallado al pasar el sitio, pero la versión nueva está instalada.
+  Future<void> _abrirSinRelevo() async {
+    try {
+      await Process.start(
+        Platform.resolvedExecutable,
+        const [],
+        workingDirectory: p.dirname(Platform.resolvedExecutable),
+        mode: ProcessStartMode.detached,
+      );
+    } on ProcessException catch (e) {
+      debugPrint('No se pudo abrir NeoFy: $e');
+    }
   }
 
   void _reintentar() {
@@ -330,6 +472,7 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     setState(() {
       _entrando = false;
       _sinInstalar = false;
+      _instalado = null;
     });
     unawaited(updater.descargar());
   }
@@ -362,13 +505,13 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
         }),
       );
     }
-    final minimo = Future<void>.delayed(const Duration(milliseconds: 1900));
+    final minimo = Future<void>.delayed(const Duration(milliseconds: 1200));
     await Future.any([
       _lista.future,
       Future<void>.delayed(const Duration(seconds: 8)),
     ]);
-    // Un momento más para que Inicio tenga sus carátulas.
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    // NeoFy carga debajo: se enseña con sus listas y carátulas ya puestas.
+    await CargaVisible.esperar();
     await minimo;
     if (!mounted) return;
     setState(() => _yendo = true);
@@ -410,9 +553,17 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
   PasoActualizacion get _paso {
     if (_abriendo) return PasoActualizacion.abriendo;
     if (_sinInstalar) return PasoActualizacion.sinInstalar;
+    if (_instalado != null) return PasoActualizacion.instalando;
     return _peticion?.updater.estado == EstadoActualizacion.fallo
         ? PasoActualizacion.sinDescarga
         : PasoActualizacion.descargando;
+  }
+
+  double get _porcentaje {
+    if (_abriendo) return 100;
+    final instalado = _instalado;
+    if (instalado != null) return porcentajeInstalando(instalado);
+    return (_peticion?.updater.progreso ?? 0) * kPorcentajeDescarga;
   }
 
   @override
@@ -474,12 +625,14 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
               version: updater?.versionDisponible ?? relevo?.version ?? '',
               versionActual:
                   updater?.versionActual ?? relevo?.versionActual ?? '',
-              porcentaje: _abriendo ? 100 : (updater?.progreso ?? 0) * 60,
+              porcentaje: _porcentaje,
               logoDesde: _logoDesde,
               charla: _charla,
               entrando: _entrando,
               verLogo: _fase == _Fase.pantalla,
               verTextos: !_yendo,
+              continua: relevo != null && _peticion == null,
+              sonaba: _peticion == null ? relevo?.sonaba ?? false : _sonaba,
               alReintentar: _reintentar,
               alVolver: _volverANeoFy,
             ),

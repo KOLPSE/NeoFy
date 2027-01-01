@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'app_config.dart';
 import 'auth.dart';
+import 'carga_visible.dart';
 import 'models.dart';
 import 'spotify_api.dart';
 
@@ -51,7 +52,9 @@ class HomeStore extends ChangeNotifier {
       return;
     }
     final rev = ++_revision;
+    CargaVisible.empieza(this);
     final resultado = await _intentarSeccion(() => api.recentlyPlayed(limit: 20));
+    CargaVisible.termina(this);
     if (_disposed || rev != _revision || resultado.valor == null) return;
     recientes = resultado.valor!;
     notifyListeners();
@@ -63,6 +66,7 @@ class HomeStore extends ChangeNotifier {
     final rev = ++_revision;
     _cargando = true;
     error = null;
+    CargaVisible.empieza(this);
     notifyListeners();
     try {
       // Spotify a veces contesta [] en short_term y sí rellena medium/long.
@@ -102,6 +106,7 @@ class HomeStore extends ChangeNotifier {
       if (_disposed || rev != _revision) return;
       error = '$e';
     } finally {
+      CargaVisible.termina(this);
       if (!_disposed && rev == _revision) {
         _cargando = false;
         notifyListeners();

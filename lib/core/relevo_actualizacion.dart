@@ -9,11 +9,12 @@ import 'registro_memoria.dart';
 /// Con este argumento NeoFy solo enseña la pantalla mientras se instala.
 const String kArgInstalacion = '--pantalla-instalacion';
 
-/// Con este lo abre el instalador al terminar.
+/// Con este se abre la versión nueva al terminar de instalarse.
 const String kArgTrasActualizar = '--tras-actualizar';
 
-/// Lo que se pasan el NeoFy que se cierra, la pantalla que se queda mientras
-/// se instala y el NeoFy nuevo, para que parezcan la misma ventana.
+/// Lo que el NeoFy que se actualiza le pasa al nuevo para que parezcan la misma
+/// ventana. Si hace falta cerrarse para instalar, pasa antes por la pantalla
+/// que se queda mientras tanto.
 class DatosDeRelevo {
   const DatosDeRelevo({
     required this.version,
@@ -26,6 +27,10 @@ class DatosDeRelevo {
     required this.mensaje,
     required this.sinPremium,
     required this.logoDesde,
+    this.sonaba = false,
+    this.sigueAbierto = false,
+    this.minimizada = false,
+    this.enfocada = true,
   });
 
   DatosDeRelevo.deJson(Map<String, dynamic> j)
@@ -38,7 +43,12 @@ class DatosDeRelevo {
       memoria = MemoriaPasada.deJson(j['memoria'] as Map<String, dynamic>),
       mensaje = j['mensaje'] as int,
       sinPremium = j['sinPremium'] as bool,
-      logoDesde = DateTime.fromMillisecondsSinceEpoch(j['logoDesde'] as int);
+      logoDesde = DateTime.fromMillisecondsSinceEpoch(j['logoDesde'] as int),
+      // Las versiones anteriores a la 1.8.3.102 no los escriben.
+      sonaba = j['sonaba'] as bool? ?? false,
+      sigueAbierto = j['sigueAbierto'] as bool? ?? false,
+      minimizada = j['minimizada'] as bool? ?? false,
+      enfocada = j['enfocada'] as bool? ?? true;
 
   final String version;
   final String versionActual;
@@ -58,12 +68,31 @@ class DatosDeRelevo {
   /// Cuándo empezó la animación del logo, para seguirla sin saltos.
   final DateTime logoDesde;
 
-  DatosDeRelevo conVentana(List<double> ventana, {required bool maximizada}) =>
-      DatosDeRelevo.deJson({
-        ...aJson(),
-        'ventana': ventana,
-        'maximizada': maximizada,
-      });
+  /// Sonaba música en este equipo: la versión nueva la retoma.
+  final bool sonaba;
+
+  /// El NeoFy anterior sigue abierto y cede el sitio cuando se lo piden.
+  final bool sigueAbierto;
+
+  final bool minimizada;
+
+  /// Si el usuario estaba en otra ventana, la nueva no se pone delante.
+  final bool enfocada;
+
+  DatosDeRelevo conVentana(
+    List<double> ventana, {
+    required bool maximizada,
+    bool? minimizada,
+    bool? enfocada,
+    bool? sonaba,
+  }) => DatosDeRelevo.deJson({
+    ...aJson(),
+    'ventana': ventana,
+    'maximizada': maximizada,
+    'minimizada': ?minimizada,
+    'enfocada': ?enfocada,
+    'sonaba': ?sonaba,
+  });
 
   Map<String, dynamic> aJson() => {
     'version': version,
@@ -76,6 +105,10 @@ class DatosDeRelevo {
     'mensaje': mensaje,
     'sinPremium': sinPremium,
     'logoDesde': logoDesde.millisecondsSinceEpoch,
+    'sonaba': sonaba,
+    'sigueAbierto': sigueAbierto,
+    'minimizada': minimizada,
+    'enfocada': enfocada,
   };
 }
 
@@ -97,8 +130,88 @@ class Relevo {
   /// Lo escribe el instalador, de 0 a 100.
   File get progreso => File(p.join(carpeta.path, 'progreso'));
 
-  /// El NeoFy nuevo ya se ve: la pantalla puede cerrarse.
+  /// El NeoFy nuevo está cargado y espera a que el anterior le ceda el sitio.
+  File get nuevoEsperando => File(p.join(carpeta.path, 'esperando'));
+
+  /// El anterior ya ha guardado y soltado todo lo que comparten.
+  File get cedido => File(p.join(carpeta.path, 'cedido'));
+
+  /// El NeoFy nuevo ya se ve: la ventana anterior puede cerrarse.
   File get neofyAbierto => File(p.join(carpeta.path, 'abierto'));
+
+  Future<void> _quitarSenales() async {
+    for (final f in [
+      pantallaLista,
+      progreso,
+      nuevoEsperando,
+      cedido,
+      neofyAbierto,
+    ]) {
+      if (await f.exists()) await f.delete();
+    }
+  }
+
+  /// Ejecuta el instalador sin ventana y devuelve si ha terminado bien. Con
+  /// [sinCerrar] aparta los archivos en uso en vez de cerrar NeoFy, y no abre la
+  /// versión nueva: de eso se encarga quien llama.
+  Future<bool> instalar(
+    String instalador, {
+    required bool sinCerrar,
+    required void Function(int porcentaje) alAvanzar,
+  }) async {
+    await carpeta.create(recursive: true);
+    await _quitarSenales();
+    final mirando = Timer.periodic(const Duration(milliseconds: 120), (_) async {
+      final leido = await leerProgreso();
+      if (leido != null) alAvanzar(leido);
+    });
+    try {
+      final proceso = await Process.start(instalador, [
+        '/VERYSILENT',
+        '/SUPPRESSMSGBOXES',
+        '/NOCANCEL',
+        '/NORESTART',
+        if (sinCerrar) ...['/SINCERRAR=1', '/NOCLOSEAPPLICATIONS'],
+        '/PROGRESO=${progreso.path}',
+      ]);
+      unawaited(proceso.stdout.drain<void>());
+      unawaited(proceso.stderr.drain<void>());
+      final fin = proceso.exitCode.then((codigo) => codigo == 0);
+      if (sinCerrar) return await fin;
+      // El instalador abre NeoFy justo antes de terminar.
+      return await Future.any([
+        fin,
+        esperarA(neofyAbierto, const Duration(minutes: 10)),
+      ]);
+    } on ProcessException {
+      return false;
+    } finally {
+      mirando.cancel();
+    }
+  }
+
+  /// Abre la versión recién instalada, que se queda esperando sin verse.
+  /// `null` si no arranca.
+  Future<Process?> abrirNuevo(
+    DatosDeRelevo datos, {
+    Duration espera = const Duration(seconds: 12),
+  }) async {
+    await guardar(datos);
+    final Process proceso;
+    try {
+      proceso = await Process.start(
+        datos.programa,
+        const [kArgTrasActualizar],
+        workingDirectory: p.dirname(datos.programa),
+        mode: ProcessStartMode.detached,
+      );
+    } on ProcessException {
+      return null;
+    }
+    if (await esperarA(nuevoEsperando, espera)) return proceso;
+    proceso.kill();
+    return null;
+  }
 
   /// Copia lo justo para poder pintar la pantalla desde otra carpeta: el
   /// instalador necesita sustituir los archivos de la original.
@@ -143,9 +256,7 @@ class Relevo {
     DatosDeRelevo datos, {
     Duration espera = const Duration(seconds: 12),
   }) async {
-    for (final f in [pantallaLista, progreso, neofyAbierto]) {
-      if (await f.exists()) await f.delete();
-    }
+    await _quitarSenales();
     await guardar(datos);
     final proceso = await Process.start(
       p.join(carpeta.path, _ejecutable),
@@ -206,8 +317,15 @@ final _reInstalador = RegExp(
   r'^NeoFy-\d+\.\d+\.\d+(\.\d+)?-setup\.exe(\.part)?$',
 );
 
-/// Borra los instaladores que ya se usaron y la copia de la pantalla.
-Future<void> limpiarActualizaciones({Directory? temporal}) async {
+/// Aquí aparta el instalador los archivos que estaban en uso.
+final _reAnterior = RegExp(r'^anterior-\d+$');
+
+/// Borra los instaladores que ya se usaron, la copia de la pantalla y los
+/// archivos de la versión anterior que quedaron en [programa].
+Future<void> limpiarActualizaciones({
+  Directory? temporal,
+  Directory? programa,
+}) async {
   final dir = temporal ?? Directory.systemTemp;
   try {
     await for (final e in dir.list(followLinks: false)) {
@@ -225,5 +343,18 @@ Future<void> limpiarActualizaciones({Directory? temporal}) async {
     await Relevo(Directory(p.join(dir.path, 'NeoFy-actualizacion'))).borrar();
   } on FileSystemException {
     // La pantalla de instalación tarda un momento en cerrarse.
+  }
+  if (programa == null) return;
+  try {
+    await for (final e in programa.list(followLinks: false)) {
+      if (e is! Directory || !_reAnterior.hasMatch(p.basename(e.path))) continue;
+      try {
+        await e.delete(recursive: true);
+      } on FileSystemException {
+        // Algo sigue abierto: se borrará la próxima vez.
+      }
+    }
+  } on FileSystemException {
+    // Sin permisos: los borra el instalador en la siguiente actualización.
   }
 }

@@ -60,6 +60,12 @@ class SpotifyAuth {
   /// Sesión web para el móvil del usuario, que la pide con el código QR.
   Future<String?> cookieParaMovil() => _spDcDisponible();
 
+  /// Deja de hablar con Spotify sin cerrar la sesión guardada. Si dos NeoFy
+  /// renovasen la misma a la vez, Spotify anularía una.
+  void cortar() {
+    if (_httpPropio) _http.close();
+  }
+
   void close() {
     if (_httpPropio) _http.close();
     webCatalogRequired.dispose();

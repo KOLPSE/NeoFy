@@ -32,4 +32,8 @@ class MediaKeys {
   }
 
   void stop() => _channel.setMethodCallHandler(null);
+
+  /// Windows da cada tecla a una sola ventana: al actualizar, NeoFy las suelta
+  /// antes de abrir la versión nueva.
+  static Future<void> soltar() => _channel.invokeMethod<void>('soltar');
 }

@@ -165,14 +165,34 @@ misma en bucle. **Subir de versión es tocar esa línea y nada más.**
 
 El actualizador consulta `releases/latest` de la API de GitHub, compara **por tramos
 numéricos** (`0.10.0` es posterior a `0.9.0`, cosa que una comparación de cadenas diría al
-revés — hay tests), descarga el `.exe` de la release y lo lanza con `/SILENT`. Dos detalles
+revés — hay tests), descarga el `.exe` de la release y lo ejecuta sin ventana. Dos detalles
 que importan:
 
 - **Se comprueba el host de la descarga antes de ejecutar nada.** Esto acaba lanzando un
   ejecutable: que la URL venga en una respuesta JSON no la hace fiable por sí sola.
-- **La app se cierra en cuanto arranca el instalador**, porque no se puede sobrescribir un
-  ejecutable en uso. De eso se encarga `onSalirParaActualizar`, que es el mismo cierre
-  ordenado del menú de la bandeja: mata los sidecars antes de irse.
+- **NeoFy sigue abierto, y con la música sonando, mientras se instala.** Windows no deja
+  sobrescribir un ejecutable en uso, pero sí moverlo dentro del mismo disco: con
+  `/SINCERRAR=1` el instalador aparta cada archivo en `{app}\anterior-<fecha>` justo antes de
+  poner el nuevo. Si algo falla, `DeinitializeSetup()` los devuelve a su sitio. La carpeta la
+  borra la versión nueva a los 15 segundos de abrirse.
+
+**El relevo entre las dos versiones** (`relevo_actualizacion.dart`) son archivos en
+`%TEMP%\NeoFy-actualizacion`:
+
+1. La versión nueva arranca con la ventana velada (`DWMWA_CLOAK`) y avisa con `esperando`.
+   No abre ni la sesión ni los ajustes: la otra aún puede escribirlos.
+2. La anterior baja la música, guarda el segundo exacto, suelta el audio, la bandeja, las
+   teclas multimedia y el puerto de instancia única, y avisa con `cedido`. Desde ahí no vuelve
+   a hablar con Spotify: dos procesos renovando el mismo token dejarían la cuenta fuera.
+3. La nueva pinta la misma pantalla en el mismo sitio, se quita el velo y avisa con `abierto`.
+   La anterior se cierra debajo, sin la animación de Windows.
+4. La nueva retoma la música subiendo desde cero y enseña Inicio cuando `CargaVisible` no
+   tiene listas ni carátulas pendientes, con un tope de 7 segundos.
+
+Al volver de Preview a una Estable más antigua, su instalador no conoce `/SINCERRAR` y mata
+`neofy.exe`. En ese caso, o si la instalación en caliente falla, la pantalla pasa a una copia
+de NeoFy en la carpeta temporal (`app_instalacion.dart`) y NeoFy se cierra como antes. Lo que
+sigue se aplica a ese camino y a instalar a mano.
 
 ⚠️ **`taskkill` no espera a que el proceso muera, y eso salía por pantalla en cada
 actualización.** El `InitializeSetup()` del `.iss` mata los tres procesos, pero
@@ -189,7 +209,7 @@ para que NeoFy termine de cerrarse **por las buenas** en vez de morir a mitad.
 lleva `postinstall skipifsilent`, que es lo correcto para una instalación normal (es la casilla
 del final del asistente) pero se saltaba entera con el `/SILENT` del actualizador: la app se
 cerraba para dejarse actualizar y **no volvía nunca**, mientras Ajustes había prometido
-"NeoFy se reiniciará". Hay una segunda línea con `Check: WizardSilent` que cubre ese caso, y
+"NeoFy se reiniciará". Hay una segunda línea con `Check: AbrirAlTerminar` que cubre ese caso, y
 va con `runasoriginaluser` para que NeoFy no acabe corriendo como administrador si alguien
 elevó el instalador a mano.
 

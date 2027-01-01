@@ -93,6 +93,17 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), kMediaKeysChannel,
           &flutter::StandardMethodCodec::GetInstance());
+  media_keys_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "soltar") {
+          result->NotImplemented();
+          return;
+        }
+        UnregisterMediaKeys();
+        result->Success();
+      });
   RegisterMediaKeys();
 
   audio_device_channel_ =

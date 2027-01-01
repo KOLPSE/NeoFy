@@ -21,6 +21,7 @@ import 'core/audio_stream_resolver.dart';
 import 'core/artistas_favoritos_store.dart';
 import 'core/auth.dart';
 import 'core/barra_de_tareas.dart';
+import 'core/carga_visible.dart';
 import 'core/carpetas_store.dart';
 import 'core/certificados_tls.dart';
 import 'core/descargas_free.dart';
@@ -66,9 +67,13 @@ import 'ui/version_audio.dart';
 
 final _lockPort = kDebugMode && Platform.environment['NEOFY_DEBUG_INSTANCE'] == '1' ? 53331 : 53330;
 
+/// Mientras está abierto, no puede arrancar otro NeoFy.
+ServerSocket? _instancia;
+
 Future<bool> _acquireSingleInstance({VoidCallback? alMostrar}) async {
   try {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, _lockPort);
+    _instancia = server;
     server.listen((socket) {
       socket.drain<void>().catchError((_) {});
       windowManager.show();
@@ -98,6 +103,10 @@ Future<void> main(List<String> args) async {
     return abrirPantallaDeInstalacion(puertoNeoFy: _lockPort);
   }
 
+  final relevo = args.contains(kArgTrasActualizar)
+      ? await _tomarElRelevo()
+      : null;
+
   if (!await _acquireSingleInstance(alMostrar: () => _onMostrarOtraInstancia?.call())) {
     exit(0);
   }
@@ -119,9 +128,6 @@ Future<void> main(List<String> args) async {
   modoPreview.value = esPreviewInicial;
 
   await windowManager.ensureInitialized();
-  final relevo = args.contains(kArgTrasActualizar)
-      ? await Relevo().leer()
-      : null;
   final titulo = nombreVentanaNeoFy(preview: esPreviewInicial, debug: enDebug);
   if (relevo == null) {
     final options = WindowOptions(
@@ -135,11 +141,13 @@ Future<void> main(List<String> args) async {
       await windowManager.focus();
     });
   } else {
-    // Justo encima de la pantalla de instalación, que sigue a la vista hasta
-    // que esta tenga algo pintado.
+    // Justo encima de la ventana anterior, que sigue a la vista hasta que esta
+    // tenga algo pintado.
     await windowManager.setTitle(titulo);
     await windowManager.setMinimumSize(const Size(820, 560));
     await colocarVentana(relevo.ventana);
+    // Pase lo que pase, la ventana no se queda sin verse.
+    Timer(const Duration(seconds: 6), () => velarVentana(false));
   }
   await windowManager.setPreventClose(true);
 
@@ -148,10 +156,14 @@ Future<void> main(List<String> args) async {
   // Más tarde: al abrir, la pantalla está leyendo justo esas carátulas.
   Timer(const Duration(seconds: 30), () => unawaited(ArtCache.prune()));
   if (Platform.isWindows) {
-    // Recién actualizado, la pantalla de instalación aún se está cerrando.
+    // Recién actualizado, la ventana anterior aún se está cerrando.
     Timer(
       Duration(seconds: relevo == null ? 0 : 15),
-      () => unawaited(limpiarActualizaciones()),
+      () => unawaited(
+        limpiarActualizaciones(
+          programa: Directory(p.dirname(Platform.resolvedExecutable)),
+        ),
+      ),
     );
   }
 
@@ -163,6 +175,22 @@ Future<void> main(List<String> args) async {
       relevo: relevo,
     ),
   );
+}
+
+/// Prepara la ventana sin enseñarla y, si el NeoFy anterior sigue abierto,
+/// espera a que termine de guardar. Hasta entonces no se puede leer la sesión ni
+/// los ajustes.
+Future<DatosDeRelevo?> _tomarElRelevo() async {
+  final relevo = Relevo();
+  final datos = await relevo.leer();
+  if (datos == null) return null;
+  quitarAnimacionesDeVentana(true);
+  velarVentana(true);
+  CargaVisible.encender();
+  if (!datos.sigueAbierto) return datos;
+  await relevo.avisar(relevo.nuevoEsperando);
+  await Relevo.esperarA(relevo.cedido, const Duration(seconds: 20));
+  return await relevo.leer() ?? datos;
 }
 
 class SpotifyNativeApp extends StatelessWidget {
@@ -199,22 +227,57 @@ class SpotifyNativeApp extends StatelessWidget {
           alVerse: () => unawaited(_mostrarTrasActualizar()),
           child: FondoDelTema(child: hijo ?? const SizedBox.shrink()),
         ),
-        home: RootScreen(config: config, temas: temas, novedades: novedades),
+        home: RootScreen(
+          config: config,
+          temas: temas,
+          novedades: novedades,
+          retomar: relevo?.sonaba ?? false,
+        ),
       ),
     );
   }
 
   Future<void> _mostrarTrasActualizar() async {
-    await windowManager.show();
-    if (relevo?.maximizada ?? false) await windowManager.maximize();
-    await windowManager.focus();
-    final r = Relevo();
-    await r.avisar(r.neofyAbierto);
+    final minimizada = relevo?.minimizada ?? false;
+    try {
+      if (minimizada) {
+        await windowManager.minimize();
+      } else {
+        await windowManager.show();
+        if (relevo?.maximizada ?? false) await windowManager.maximize();
+        // Hasta que no está pintada a su tamaño, se ve la ventana anterior.
+        for (var i = 0; i < 3; i++) {
+          await WidgetsBinding.instance.endOfFrame.timeout(
+            const Duration(milliseconds: 300),
+            onTimeout: () {},
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    } finally {
+      velarVentana(false);
+      final r = Relevo();
+      await r.avisar(r.neofyAbierto);
+    }
+    if (!minimizada && (relevo?.enfocada ?? true)) await windowManager.focus();
+    Timer(
+      const Duration(seconds: 2),
+      () => quitarAnimacionesDeVentana(false),
+    );
   }
 }
 
 class RootScreen extends StatefulWidget {
-  const RootScreen({super.key, required this.config, required this.temas, this.novedades});
+  const RootScreen({
+    super.key,
+    required this.config,
+    required this.temas,
+    this.novedades,
+    this.retomar = false,
+  });
+
+  /// Sonaba música al actualizar: se sigue con ella.
+  final bool retomar;
 
   final Novedades? novedades;
 
@@ -457,10 +520,13 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _onMostrarOtraInstancia = () {
       if (mounted) _alVerse();
     };
-    AnfitrionActualizacion.de(context)?.reproduccion = () => (
-      sonando: _player.state.isPlaying,
-      sinPremium: _player.enModoFallback,
-    );
+    AnfitrionActualizacion.de(context)
+      ?..reproduccion = (() => (
+        sonando: _player.state.isPlaying,
+        suenaAqui: _player.suenaAqui,
+        sinPremium: _player.enModoFallback,
+      ))
+      ..ceder = _cederAlNuevo;
     windowManager.addListener(this);
     trayManager.addListener(this);
     _mediaKeys.start();
@@ -561,6 +627,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   String? _uriRecordada;
 
   Future<void> _recordarReproduccion({bool forzar = false}) async {
+    if (_soltando != null) return;
     final ultima = _player.paraRecordar();
     if (ultima == null) return;
     final ahora = DateTime.now();
@@ -615,7 +682,22 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       if (!mounted || generacion != _generacionSesion) return;
     }
     unawaited(_favoritos.cargar());
-    unawaited(_iniciarReproduccionSpotify(generacion, interactivo));
+    CargaVisible.empieza(_memoria);
+    unawaited(
+      _iniciarReproduccionSpotify(
+        generacion,
+        interactivo,
+      ).whenComplete(() => CargaVisible.termina(_memoria)),
+    );
+  }
+
+  late bool _retomar = widget.retomar;
+
+  /// Recién actualizado, la música vuelve sola y poco a poco.
+  void _retomarTrasActualizar(UltimaReproduccion? ultima) {
+    if (!_retomar) return;
+    _retomar = false;
+    if (ultima != null) unawaited(_player.retomarConFundido(ultima));
   }
 
   void _alEntrarModoFallback() {
@@ -640,6 +722,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_librespot.stop());
     await _player.activarModoFallback(autoPlay: false);
     if (ultima != null) _player.restaurar(ultima);
+    _retomarTrasActualizar(ultima);
   }
 
   Future<void> _iniciarReproduccionSpotify(int generacion, bool interactivo) async {
@@ -664,6 +747,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
     if (sesionFree) {
       if (ultima != null) _player.restaurar(ultima);
+      _retomarTrasActualizar(ultima);
       return;
     }
     if (_player.iniciarEnModoFree) {
@@ -688,6 +772,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     }
 
     if (ultima != null) _player.restaurar(ultima);
+    // El reproductor tarda más, pero la barra ya tiene su canción.
+    CargaVisible.termina(_memoria);
 
     if (!_auth.isLoggedIn) return;
     await _librespot.start(interactivo: interactivo);
@@ -698,6 +784,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     }
     _player.start();
     await _waitForDevice(generacion);
+    if (!mounted || generacion != _generacionSesion) return;
+    _retomarTrasActualizar(ultima);
   }
 
   bool _esperandoSonido = false;
@@ -1004,7 +1092,45 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   }
 
   Future<void> _quit() async {
-    await _recordarReproduccion(forzar: true);
+    await _soltarTodo();
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
+  }
+
+  /// Cede el sitio a la versión recién instalada, con la ventana aún abierta.
+  Future<void> _cederAlNuevo() async {
+    var ultima = _player.paraRecordar();
+    if (_player.suenaAqui) {
+      ultima = ultima?.conPosicion(_player.posicionActualMs);
+      await _player.fundir(a: 0, en: const Duration(milliseconds: 1600));
+      // Se retoma donde empezó a bajar, salvo que haya cambiado la canción.
+      final ahora = _player.paraRecordar();
+      if (ahora?.track.uri != ultima?.track.uri) ultima = ahora;
+    }
+    ++_generacionSesion;
+    _sessionStarted = false;
+    _player.removeListener(_avisarAlSistema);
+    _player.cederSitio();
+    await _soltarTodo(ultima);
+    await _discordRpc.stop().timeout(
+      const Duration(seconds: 1), onTimeout: () {},
+    );
+    _api.close();
+    _auth.cortar();
+    await _instancia?.close();
+    // Lo que queda debajo no se ve, pero seguiría pidiendo cosas a Spotify.
+    if (mounted) setState(() => _booting = true);
+  }
+
+  Future<void>? _soltando;
+
+  /// Guarda lo que estaba sonando y suelta lo que solo puede tener un NeoFy: el
+  /// audio, la bandeja y los mandos del sistema.
+  Future<void> _soltarTodo([UltimaReproduccion? ultima]) =>
+      _soltando ??= _soltarTodoAhora(ultima ?? _player.paraRecordar());
+
+  Future<void> _soltarTodoAhora(UltimaReproduccion? ultima) async {
+    if (ultima != null) await _memoria.guardar(ultima);
     _player.anotarProgreso();
     await _progreso.guardar();
     await _sidecar.stop();
@@ -1018,8 +1144,6 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     try {
       await trayManager.destroy();
     } catch (_) {}
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
   }
 
   @override

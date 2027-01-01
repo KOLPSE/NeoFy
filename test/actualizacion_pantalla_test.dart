@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:neofy/core/app_config.dart';
+import 'package:neofy/core/carga_visible.dart';
 import 'package:neofy/core/registro_memoria.dart';
 import 'package:neofy/core/relevo_actualizacion.dart';
 import 'package:neofy/core/traductor.dart';
@@ -113,6 +114,29 @@ void main() {
       expect(leidos.maximizada, isTrue);
       expect(leidos.memoria.megas, [66, 61]);
       expect(leidos.mensaje, 3);
+      expect(leidos.sonaba, isFalse);
+
+      // Lo que escribe una versión que aún no sabía seguir abierta.
+      final viejo = leidos.aJson()
+        ..removeWhere(
+          (k, _) => const {
+            'sonaba',
+            'sigueAbierto',
+            'minimizada',
+            'enfocada',
+          }.contains(k),
+        );
+      final deAntes = DatosDeRelevo.deJson(viejo);
+      expect(deAntes.sigueAbierto, isFalse);
+      expect(deAntes.enfocada, isTrue);
+      final cedidos = leidos.conVentana(
+        const [1, 2, 900, 600],
+        maximizada: false,
+        sonaba: true,
+        minimizada: true,
+      );
+      expect(DatosDeRelevo.deJson(cedidos.aJson()).sonaba, isTrue);
+      expect(DatosDeRelevo.deJson(cedidos.aJson()).minimizada, isTrue);
 
       expect(await relevo.leerProgreso(), isNull);
       relevo.progreso.writeAsStringSync('42');
@@ -135,6 +159,65 @@ void main() {
         tmp.listSync().map((e) => p.basename(e.path)).toSet(),
         {'NeoTube-1.0.0-setup.exe', 'NeoFy-notas.txt'},
       );
+    });
+
+    test('borra lo que apartó el instalador y no toca el programa', () async {
+      final programa = Directory(p.join(tmp.path, 'NeoFy'));
+      for (final f in [
+        p.join('anterior-20270101183000', 'data', 'app.so'),
+        p.join('anterior-mio', 'a.txt'),
+        'neofy.exe',
+      ]) {
+        File(p.join(programa.path, f))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('x');
+      }
+      await limpiarActualizaciones(temporal: tmp, programa: programa);
+      expect(
+        programa.listSync().map((e) => p.basename(e.path)).toSet(),
+        {'anterior-mio', 'neofy.exe'},
+      );
+    });
+
+    test('sin el instalador avisa de que no ha podido', () async {
+      final relevo = Relevo(Directory(p.join(tmp.path, 'copia')));
+      expect(
+        await relevo.instalar(
+          p.join(tmp.path, 'no-existe.exe'),
+          sinCerrar: true,
+          alAvanzar: (_) {},
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('carga visible', () {
+    test('espera a las listas y a las carátulas que traen', () async {
+      final lista = Object();
+      final caratula = Object();
+      CargaVisible.encender();
+      CargaVisible.empieza(lista);
+      var listo = false;
+      final espera = CargaVisible.esperar(
+        calma: const Duration(milliseconds: 120),
+      ).then((_) => listo = true);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(listo, isFalse);
+      CargaVisible.empieza(caratula);
+      CargaVisible.termina(lista);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(listo, isFalse);
+      CargaVisible.termina(caratula);
+      await espera;
+      expect(CargaVisible.activa, isFalse);
+    });
+
+    test('con la red parada no se queda esperando', () async {
+      CargaVisible.encender();
+      CargaVisible.empieza(Object());
+      await CargaVisible.esperar(limite: const Duration(milliseconds: 200));
+      expect(CargaVisible.activa, isFalse);
     });
   });
 
@@ -212,6 +295,61 @@ void main() {
       expect(LogoNeoFy.aparte.value, isFalse);
       expect(updater.estado, EstadoActualizacion.disponible);
       unawaited(trozos.close());
+    });
+
+    testWidgets('la versión nueva no se enseña hasta tener sus carátulas', (
+      t,
+    ) async {
+      await t.runAsync(cargarVinilo);
+      final caratula = Object();
+      CargaVisible.encender();
+      CargaVisible.empieza(caratula);
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (context, hijo) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: AnfitrionActualizacion(
+              relevo: DatosDeRelevo(
+                version: '1.8.4',
+                versionActual: '1.8.3',
+                instalador: 'a.exe',
+                programa: 'neofy.exe',
+                ventana: const [0, 0, 1000, 680],
+                maximizada: false,
+                memoria: MemoriaPasada(
+                  desde: DateTime(2027),
+                  megas: const [66],
+                  completa: true,
+                ),
+                mensaje: 0,
+                sinPremium: false,
+                logoDesde: DateTime(2027),
+                sonaba: true,
+              ),
+              localeEfectivo: () => 'es_ES',
+              child: hijo!,
+            ),
+          ),
+          home: const Scaffold(body: Text('Inicio')),
+        ),
+      );
+      final anfitrion = t.state<AnfitrionActualizacionState>(
+        find.byType(AnfitrionActualizacion),
+      )..interfazLista();
+      for (var i = 0; i < 30; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(anfitrion.ocupado.value, isTrue);
+      expect(find.text('La música vuelve enseguida.'), findsOneWidget);
+
+      CargaVisible.termina(caratula);
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(anfitrion.ocupado.value, isFalse);
+      expect(find.text('La música vuelve enseguida.'), findsNothing);
+      // El tope por si NeoFy no llegase a cargar.
+      await t.pump(const Duration(seconds: 8));
     });
 
     testWidgets('se puede cerrar NeoFy sin haber actualizado', (t) async {

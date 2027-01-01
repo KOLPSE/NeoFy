@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../core/art_cache.dart';
+import '../core/carga_visible.dart';
 import '../core/settings.dart';
 import '../core/temas.dart';
 
@@ -93,6 +94,7 @@ class _ArtImageState extends State<ArtImage> {
   }
 
   void _olvidar() {
+    CargaVisible.termina(this);
     _reintento?.cancel();
     _reintento = null;
     _intentos = 0;
@@ -113,6 +115,7 @@ class _ArtImageState extends State<ArtImage> {
     _elegida = url;
     _olvidar();
     if (url == null) return;
+    CargaVisible.empieza(this);
     // Si el jpeg ya está en disco se pinta en el primer frame. Al plegar el
     // rail, esperar un microtask parecía volver a bajar las carátulas.
     _fichero = ArtCache.ficheroSiEstaEnDisco(url);
@@ -135,6 +138,7 @@ class _ArtImageState extends State<ArtImage> {
   }
 
   void _reintentar() {
+    CargaVisible.termina(this);
     if (_intentos >= _esperas.length) return;
     _reintento?.cancel();
     _reintento = Timer(Duration(seconds: _esperas[_intentos++]), () {
@@ -173,6 +177,7 @@ class _ArtImageState extends State<ArtImage> {
 
   @override
   void dispose() {
+    CargaVisible.termina(this);
     _reintento?.cancel();
     modoRendimiento.removeListener(_alCambiarElModo);
     super.dispose();
@@ -228,7 +233,14 @@ class _ArtImageState extends State<ArtImage> {
       cacheWidth: cacheW,
       cacheHeight: cacheH,
       gaplessPlayback: true,
+      frameBuilder: !CargaVisible.activa
+          ? null
+          : (context, hijo, fotograma, yaEstaba) {
+              if (yaEstaba || fotograma != null) CargaVisible.termina(this);
+              return hijo;
+            },
       errorBuilder: (context, error, stack) {
+        CargaVisible.termina(this);
         _alFallar(
           fichero,
           ResizeImage.resizeIfNeeded(cacheW, cacheH, FileImage(fichero)),

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ffi' show DynamicLibrary, DynamicLibraryExtension, Int32, Uint32;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,7 +15,8 @@ import 'pantalla_actualizacion.dart';
 import 'ventana.dart';
 
 /// NeoFy reducido a la pantalla de actualización. Corre desde una copia en la
-/// carpeta temporal, porque el instalador sustituye el programa de verdad.
+/// carpeta temporal y solo cuando el instalador no sabe trabajar con NeoFy
+/// abierto: los anteriores a la 1.8.3.102 o si algo ha impedido hacerlo.
 Future<void> abrirPantallaDeInstalacion({required int puertoNeoFy}) async {
   await windowManager.ensureInitialized();
   final relevo = Relevo();
@@ -105,7 +105,6 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
   );
   PasoActualizacion _paso = PasoActualizacion.instalando;
   double _porcentaje = 60;
-  Timer? _mirando;
 
   @override
   void initState() {
@@ -119,7 +118,6 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
-    _mirando?.cancel();
     _charla.dispose();
     super.dispose();
   }
@@ -160,38 +158,17 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
       _porcentaje = 60;
     });
     _charla.empezar();
-    _mirando?.cancel();
-    _mirando = Timer.periodic(const Duration(milliseconds: 120), (_) async {
-      final leido = await relevo.leerProgreso();
-      if (!mounted || _paso != PasoActualizacion.instalando) return;
-      final nuevo = 60 + (leido ?? 0) * 0.39;
-      if (nuevo > _porcentaje) setState(() => _porcentaje = nuevo);
-    });
-    var codigo = -1;
-    try {
-      final instalador = await Process.start(_datos.instalador, [
-        '/VERYSILENT',
-        '/SUPPRESSMSGBOXES',
-        '/NOCANCEL',
-        '/NORESTART',
-        '/PROGRESO=${relevo.progreso.path}',
-      ]);
-      unawaited(instalador.stdout.drain<void>());
-      unawaited(instalador.stderr.drain<void>());
-      // El instalador abre NeoFy justo antes de terminar.
-      codigo = await Future.any([
-        instalador.exitCode,
-        Relevo.esperarA(
-          relevo.neofyAbierto,
-          const Duration(minutes: 10),
-        ).then((visto) => visto ? 0 : -1),
-      ]);
-    } on ProcessException catch (e) {
-      debugPrint('No se pudo abrir el instalador: $e');
-    }
-    _mirando?.cancel();
+    final instalado = await relevo.instalar(
+      _datos.instalador,
+      sinCerrar: false,
+      alAvanzar: (leido) {
+        if (!mounted || _paso != PasoActualizacion.instalando) return;
+        final nuevo = porcentajeInstalando(leido);
+        if (nuevo > _porcentaje) setState(() => _porcentaje = nuevo);
+      },
+    );
     if (!mounted) return;
-    if (codigo != 0) {
+    if (!instalado) {
       await windowManager.setClosable(true);
       setState(() => _paso = PasoActualizacion.sinInstalar);
       _charla.parar();
@@ -202,7 +179,7 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
       _porcentaje = 100;
     });
     _charla.parar();
-    _dejarPasoANeoFy();
+    dejarPasoAOtraVentana();
     // Un instalador antiguo, al volver de Preview a Estable, no avisa.
     final avisa = await relevo.progreso.exists();
     await Relevo.esperarA(
@@ -210,17 +187,6 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
       Duration(seconds: avisa ? 30 : 4),
     );
     exit(0);
-  }
-
-  /// Permite que la ventana nueva se ponga delante de esta.
-  void _dejarPasoANeoFy() {
-    if (!Platform.isWindows) return;
-    const cualquiera = 0xFFFFFFFF;
-    DynamicLibrary.open('user32.dll')
-        .lookupFunction<Int32 Function(Uint32), int Function(int)>(
-          'AllowSetForegroundWindow',
-        )
-        .call(cualquiera);
   }
 
   Future<void> _abrirAnterior() async {
@@ -279,6 +245,7 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
       versionActual: _datos.versionActual,
       porcentaje: _porcentaje,
       logoDesde: _datos.logoDesde,
+      sonaba: _datos.sonaba,
       charla: _charla,
       alReintentar: () => unawaited(_reintentar()),
       alVolver: File(_datos.programa).existsSync()

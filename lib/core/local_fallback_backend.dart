@@ -21,7 +21,8 @@ import 'track_matcher.dart';
 /// en caliente: empareja cada pista con YouTube Music y reproduce su audio
 /// mediante `audio-fallback-sidecar` manteniendo cola, shuffle, repeat, volumen
 /// y crossfade sin depender de `librespot`.
-class LocalFallbackBackend implements PlaybackBackend, MotorDePodcasts {
+class LocalFallbackBackend
+    implements PlaybackBackend, MotorDePodcasts, MotorConFundido {
   LocalFallbackBackend({
     required this._api,
     required this._config,
@@ -746,10 +747,19 @@ class LocalFallbackBackend implements PlaybackBackend, MotorDePodcasts {
     unawaited(_sidecar.stop());
   }
 
+  double _ganancia = 1;
+
+  @override
+  set ganancia(double valor) {
+    if (valor == _ganancia) return;
+    _ganancia = valor;
+    unawaited(_sincronizarVolumenSidecar());
+  }
+
   Future<void> _sincronizarVolumenSidecar() async {
     final muteado = _volumenAntesDeMutear != null || _config.initialVolume <= 0;
     await _sidecar.setVolume(
-      volume: muteado ? 0 : _config.initialVolume,
+      volume: muteado ? 0 : (_config.initialVolume * _ganancia).round(),
       muted: muteado,
     );
   }

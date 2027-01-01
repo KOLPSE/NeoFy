@@ -211,8 +211,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startup"; Description: "{cm:TareaInicio}"; GroupDescription: "{cm:GrupoInicio}"; Flags: unchecked
 
 [Files]
-Source: "..\tool\librespot\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-librespot"; Flags: ignoreversion
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "librespot.exe,metadata-sidecar.exe,audio-fallback-sidecar.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\tool\librespot\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-librespot"; Flags: ignoreversion; BeforeInstall: ApartarAnterior
+Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "librespot.exe,metadata-sidecar.exe,audio-fallback-sidecar.exe,libmpv-2.dll,media_kit_libs_windows_audio_plugin.dll"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: ApartarAnterior
 
 [InstallDelete]
 ; Hasta la 1.7.3.123 eran programas aparte; ahora son DLL de neofy.exe.
@@ -221,6 +221,8 @@ Type: files; Name: "{app}\metadata-sidecar.exe"
 Type: files; Name: "{app}\audio-fallback-sidecar.exe"
 Type: files; Name: "{app}\libmpv-2.dll"
 Type: files; Name: "{app}\media_kit_libs_windows_audio_plugin.dll"
+; Lo que apartó una actualización anterior y no se pudo borrar entonces.
+Type: filesandordirs; Name: "{app}\anterior-*"
 
 [Icons]
 Name: "{group}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"
@@ -230,7 +232,7 @@ Name: "{userstartup}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"; Tasks: startup
 
 [Run]
 Filename: "{app}\{#Ejecutable}"; Description: "{cm:LaunchProgram,{#Nombre}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#Ejecutable}"; Parameters: "{code:TrasActualizar}"; Flags: nowait runasoriginaluser; Check: WizardSilent
+Filename: "{app}\{#Ejecutable}"; Parameters: "{code:TrasActualizar}"; Flags: nowait runasoriginaluser; Check: AbrirAlTerminar
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM neofy.exe"; Flags: runhidden; RunOnceId: "MatarApp"
@@ -239,6 +241,7 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM metadata-sidecar.exe"; Flags
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM audio-fallback-sidecar.exe"; Flags: runhidden; RunOnceId: "MatarFallbackAudio"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\anterior-*"
 Type: filesandordirs; Name: "{userappdata}\neofy\art"
 Type: filesandordirs; Name: "{userappdata}\neofy\librespot\audio"
 
@@ -249,6 +252,59 @@ var
   EditClientId: TNewEdit;
   EstadoClientId: TNewStaticText;
   UltimoProgreso: Integer;
+  CarpetaPrograma: String;
+  CarpetaAnterior: String;
+  Apartados: TStringList;
+  Instalado: Boolean;
+
+{ NeoFy pasa /SINCERRAR=1 cuando sigue abierto durante la instalación. }
+function SinCerrar(): Boolean;
+begin
+  Result := ExpandConstant('{param:sincerrar|0}') = '1';
+end;
+
+{ Con /SINCERRAR la versión nueva la abre el propio NeoFy, que le cede el sitio. }
+function AbrirAlTerminar(): Boolean;
+begin
+  Result := WizardSilent and not SinCerrar;
+end;
+
+{ Windows no deja sobrescribir un programa abierto, pero sí moverlo dentro del
+  mismo disco: el NeoFy que está en marcha sigue con sus archivos de siempre y
+  los nuevos ocupan su sitio. }
+procedure ApartarAnterior();
+var
+  Destino, Relativo: String;
+begin
+  if not SinCerrar then Exit;
+  Destino := ExpandConstant(CurrentFileName);
+  if not FileExists(Destino) then Exit;
+  if Apartados = nil then
+  begin
+    Apartados := TStringList.Create;
+    CarpetaPrograma := ExpandConstant('{app}');
+    CarpetaAnterior := CarpetaPrograma + '\anterior-' +
+                       GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  end;
+  Relativo := Copy(Destino, Length(CarpetaPrograma) + 1, Length(Destino));
+  if ForceDirectories(ExtractFileDir(CarpetaAnterior + Relativo)) and
+     RenameFile(Destino, CarpetaAnterior + Relativo) then
+    Apartados.Add(Relativo);
+end;
+
+{ Si la instalación no termina, los archivos apartados vuelven a su sitio. }
+procedure DeinitializeSetup();
+var
+  i: Integer;
+begin
+  if Instalado or (Apartados = nil) then Exit;
+  for i := Apartados.Count - 1 downto 0 do
+  begin
+    DeleteFile(CarpetaPrograma + Apartados[i]);
+    RenameFile(CarpetaAnterior + Apartados[i], CarpetaPrograma + Apartados[i]);
+  end;
+  DelTree(CarpetaAnterior, True, True, True);
+end;
 
 { NeoFy pinta su propia pantalla al actualizar: pasa /PROGRESO=archivo y el
   instalador, invisible, va escribiendo ahí de 0 a 100. }
@@ -317,6 +373,11 @@ var
 begin
   UltimoProgreso := -1;
   EscribirProgreso(0);
+  if SinCerrar then
+  begin
+    Result := True;
+    Exit;
+  end;
   EsperarAQueMuera('neofy.exe', 16);
 
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM neofy.exe', '',
@@ -635,6 +696,7 @@ var
   Valor: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  Instalado := True;
   Valor := Trim(EditClientId.Text);
   if Valor <> '' then
     GuardarClientId(Valor);
