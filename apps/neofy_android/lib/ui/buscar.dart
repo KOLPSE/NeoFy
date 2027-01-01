@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/canal.dart';
 import '../core/idioma.dart';
 import '../core/web_api.dart';
 import 'app.dart';
@@ -35,7 +36,7 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
   bool _buscando = false;
   String? _error;
 
-  static const _secciones = ['Canciones', 'Artistas', 'Álbumes', 'Playlists', 'Pódcasts', 'Episodios'];
+  static final _secciones = ['Canciones', 'Artistas', 'Álbumes', 'Playlists', if (conPodcasts) ...['Pódcasts', 'Episodios']];
 
   @override
   void dispose() {

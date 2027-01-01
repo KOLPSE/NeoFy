@@ -164,6 +164,20 @@ Future<V?> mostrarPanelNeoFy<V>({
   );
 }
 
+/// Caja del panel abierto encima de NeoFy que contiene a [context], o `null`
+/// si está en una página normal.
+RenderBox? cajaDelPanel(BuildContext context) {
+  if (ModalRoute.of(context)?.isFirst ?? true) return null;
+  RenderBox? caja;
+  context.visitAncestorElements((e) {
+    if (e.widget is! SuperficiePanelNeoFy) return true;
+    final r = e.renderObject;
+    if (r is RenderBox) caja = r;
+    return false;
+  });
+  return caja;
+}
+
 class _PanelCentrado extends StatelessWidget {
   const _PanelCentrado({
     super.key,

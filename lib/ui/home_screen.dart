@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../core/app_config.dart' show conPodcasts;
 import '../core/home_store.dart';
 import '../core/liked_store.dart';
 import '../core/models.dart';
@@ -407,7 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return _estadoError(context, theme, home, fondo: fondoBase);
     }
 
-    final soloMusica = _filtro == 'musica';
+    final soloMusica = _filtro == 'musica' || !conPodcasts;
     final accesosExp = _construirAccesosRapidos(home, soloMusica: soloMusica);
     final urisEnAccesos = {
       for (final a in accesosExp)
@@ -1390,13 +1391,15 @@ class _CabeceraChipsInicioDelegate extends SliverPersistentHeaderDelegate {
                             estiloWeb: true,
                             onTap: () => onCambiarFiltro('musica'),
                           ),
-                          const SizedBox(width: 8),
-                          _ChipInicio(
-                            etiqueta: 'Pódcasts',
-                            seleccionado: filtro == 'podcasts',
-                            estiloWeb: true,
-                            onTap: () => onCambiarFiltro('podcasts'),
-                          ),
+                          if (conPodcasts) ...[
+                            const SizedBox(width: 8),
+                            _ChipInicio(
+                              etiqueta: 'Pódcasts',
+                              seleccionado: filtro == 'podcasts',
+                              estiloWeb: true,
+                              onTap: () => onCambiarFiltro('podcasts'),
+                            ),
+                          ],
                         ],
                       ),
                     ),

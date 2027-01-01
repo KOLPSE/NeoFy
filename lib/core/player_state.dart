@@ -125,6 +125,18 @@ class PlayerController extends ChangeNotifier {
 
   bool get puedeReproducir => isPremium || _fallbackBackend != null;
 
+  /// Sin Premium, el propio motor sabe cuándo acaba la canción.
+  bool get pararAlAcabar => enModoFallback && _fallbackBackend!.pararAlAcabar;
+  set pararAlAcabar(bool valor) => _fallbackBackend?.pararAlAcabar = valor;
+
+  /// Cuánto antes del final hay que pausar Spotify para que no llegue a sonar
+  /// la siguiente: la mezcla empieza antes y la orden tarda en llegar.
+  int get margenFinalMs =>
+      600 +
+      (config.modoTransicion == ModoTransicion.crossfade
+          ? config.crossfadeSegundos * 1000
+          : 0);
+
   bool get puedeElegirModoFree =>
       !_disposed && isPremium && !premiumChecked && _fallbackBackend != null;
 

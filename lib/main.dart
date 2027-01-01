@@ -20,6 +20,7 @@ import 'core/audio_fallback_sidecar.dart';
 import 'core/audio_stream_resolver.dart';
 import 'core/artistas_favoritos_store.dart';
 import 'core/auth.dart';
+import 'core/barra_de_tareas.dart';
 import 'core/carpetas_store.dart';
 import 'core/certificados_tls.dart';
 import 'core/descargas_free.dart';
@@ -36,6 +37,7 @@ import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
 import 'core/precarga_pistas.dart';
+import 'core/relevo_actualizacion.dart';
 import 'core/resource_monitor.dart';
 import 'core/servidor_sonido.dart';
 import 'core/sesion_youtube.dart';
@@ -49,6 +51,9 @@ import 'core/traductor.dart';
 import 'core/ultima_reproduccion.dart';
 import 'core/updater.dart';
 import 'core/volumen_local.dart';
+import 'ui/actualizacion/anfitrion_actualizacion.dart';
+import 'ui/actualizacion/app_instalacion.dart';
+import 'ui/actualizacion/ventana.dart';
 import 'ui/atajos.dart';
 import 'ui/conectar_movil.dart';
 import 'ui/cristal.dart';
@@ -87,6 +92,9 @@ VoidCallback? _onMostrarOtraInstancia;
 Future<void> main(List<String> args) async {
   if (runWebViewTitleBarWidget(args)) return;
   WidgetsFlutterBinding.ensureInitialized();
+  if (args.contains(kArgInstalacion)) {
+    return abrirPantallaDeInstalacion(puertoNeoFy: _lockPort);
+  }
 
   if (!await _acquireSingleInstance(alMostrar: () => _onMostrarOtraInstancia?.call())) {
     exit(0);
@@ -109,30 +117,65 @@ Future<void> main(List<String> args) async {
   modoPreview.value = esPreviewInicial;
 
   await windowManager.ensureInitialized();
-  final options = WindowOptions(
-    size: Size(1000, 680),
-    minimumSize: Size(820, 560),
-    center: true,
-    title: nombreVentanaNeoFy(preview: esPreviewInicial, debug: enDebug),
-  );
-  await windowManager.waitUntilReadyToShow(options, () async {
-    await windowManager.show();
-    await windowManager.focus();
-  });
+  final relevo = args.contains(kArgTrasActualizar)
+      ? await Relevo().leer()
+      : null;
+  final titulo = nombreVentanaNeoFy(preview: esPreviewInicial, debug: enDebug);
+  if (relevo == null) {
+    final options = WindowOptions(
+      size: Size(1000, 680),
+      minimumSize: Size(820, 560),
+      center: true,
+      title: titulo,
+    );
+    await windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  } else {
+    // Justo encima de la pantalla de instalación, que sigue a la vista hasta
+    // que esta tenga algo pintado.
+    await windowManager.setTitle(titulo);
+    await windowManager.setMinimumSize(const Size(820, 560));
+    await colocarVentana(relevo.ventana);
+  }
   await windowManager.setPreventClose(true);
 
   final temas = TemaStore(config);
   await temas.cargar();
   // Más tarde: al abrir, la pantalla está leyendo justo esas carátulas.
   Timer(const Duration(seconds: 30), () => unawaited(ArtCache.prune()));
+  if (Platform.isWindows) {
+    // Recién actualizado, la pantalla de instalación aún se está cerrando.
+    Timer(
+      Duration(seconds: relevo == null ? 0 : 15),
+      () => unawaited(limpiarActualizaciones()),
+    );
+  }
 
-  runApp(SpotifyNativeApp(config: config, temas: temas, novedades: novedades));
+  runApp(
+    SpotifyNativeApp(
+      config: config,
+      temas: temas,
+      novedades: novedades,
+      relevo: relevo,
+    ),
+  );
 }
 
 class SpotifyNativeApp extends StatelessWidget {
-  const SpotifyNativeApp({super.key, required this.config, required this.temas, this.novedades});
+  const SpotifyNativeApp({
+    super.key,
+    required this.config,
+    required this.temas,
+    this.novedades,
+    this.relevo,
+  });
 
   final Novedades? novedades;
+
+  /// Solo al abrirse justo después de actualizar.
+  final DatosDeRelevo? relevo;
 
   final AppConfig config;
   final TemaStore temas;
@@ -148,11 +191,23 @@ class SpotifyNativeApp extends StatelessWidget {
         darkTheme: temas.themeDataOscuro,
         themeMode: temas.modo,
         themeAnimationDuration: Duration.zero,
-        builder: (context, hijo) =>
-            FondoDelTema(child: hijo ?? const SizedBox.shrink()),
+        builder: (context, hijo) => AnfitrionActualizacion(
+          relevo: relevo,
+          localeEfectivo: () => localeSpotifyEfectivo(config.idiomaPreferido),
+          alVerse: () => unawaited(_mostrarTrasActualizar()),
+          child: FondoDelTema(child: hijo ?? const SizedBox.shrink()),
+        ),
         home: RootScreen(config: config, temas: temas, novedades: novedades),
       ),
     );
+  }
+
+  Future<void> _mostrarTrasActualizar() async {
+    await windowManager.show();
+    if (relevo?.maximizada ?? false) await windowManager.maximize();
+    await windowManager.focus();
+    final r = Relevo();
+    await r.avisar(r.neofyAbierto);
   }
 }
 
@@ -302,6 +357,16 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     onPause: () => _mandoDeFuera('pause', _pausar),
   );
 
+  late final BarraDeTareas _barra = BarraDeTareas(
+    alCrearse: () async {
+      // Sin quitarlo antes, el icono se daría por puesto y no volvería a salir.
+      try {
+        await trayManager.destroy();
+      } catch (_) {}
+      await _setupTray();
+    },
+  );
+
   Future<void> _alternar() => _player.togglePlay();
 
   Future<void> _siguiente() => _player.next();
@@ -383,9 +448,14 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     _onMostrarOtraInstancia = () {
       if (mounted) _alVerse();
     };
+    AnfitrionActualizacion.de(context)?.reproduccion = () => (
+      sonando: _player.state.isPlaying,
+      sinPremium: _player.enModoFallback,
+    );
     windowManager.addListener(this);
     trayManager.addListener(this);
     _mediaKeys.start();
+    _barra.start();
     unawaited(_mpris.start());
     _smtc.start();
     if (_settings.discordRpcEnabled && _settings.discordClientId.isNotEmpty) {
@@ -443,6 +513,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     windowManager.removeListener(this);
     trayManager.removeListener(this);
     _mediaKeys.stop();
+    _barra.stop();
     _player.removeListener(_avisarAlSistema);
     _player.onSalto = null;
     unawaited(_mpris.stop());
@@ -508,7 +579,9 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (_auth.isLoggedIn) {
       await _startSession();
     }
-    if (mounted) setState(() => _booting = false);
+    if (!mounted) return;
+    setState(() => _booting = false);
+    AnfitrionActualizacion.de(context)?.interfazLista();
   }
 
   Future<void> _startSession({bool interactivo = false}) async {
@@ -1035,12 +1108,28 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       notifier: _traductor,
       child: TickerMode(
         enabled: _ventanaVisible,
-        child: _novedades == null
-            ? _buildContenido()
-            : NovedadesScreen(
-                resumen: _novedades!,
-                continuar: () => setState(() => _novedades = null),
-              ),
+        child: ValueListenableBuilder<bool>(
+          valueListenable:
+              AnfitrionActualizacion.de(context)?.ocupado ??
+              const AlwaysStoppedAnimation(false),
+          builder: (context, tapado, _) {
+            final novedades = tapado ? null : _novedades;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                ExcludeFocus(
+                  excluding: novedades != null,
+                  child: _buildContenido(),
+                ),
+                if (novedades != null)
+                  NovedadesScreen(
+                    resumen: novedades,
+                    continuar: () => setState(() => _novedades = null),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

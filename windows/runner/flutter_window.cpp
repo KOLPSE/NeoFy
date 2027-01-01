@@ -19,6 +19,7 @@ constexpr const char kMediaKeysChannel[] = "neofy/media_keys";
 constexpr const char kAudioDeviceChannel[] = "neofy/audio_device";
 constexpr const char kSystemMediaChannel[] = "neofy/system_media";
 constexpr const char kVolumenSesionChannel[] = "neofy/volumen_sesion";
+constexpr const char kBandejaChannel[] = "neofy/bandeja";
 
 constexpr UINT kAudioDeviceChangedMessage = WM_APP + 1;
 
@@ -58,8 +59,9 @@ int64_t LeerEntero(const flutter::EncodableMap& mapa, const char* clave) {
 
 }
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool solo_pantalla)
+    : project_(project), solo_pantalla_(solo_pantalla) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -77,6 +79,15 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    this->Show();
+  });
+
+  if (solo_pantalla_) {
+    flutter_controller_->ForceRedraw();
+    return true;
+  }
 
   media_keys_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -109,9 +120,11 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) { OnVolumenSesionCall(call, std::move(result)); });
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
+  bandeja_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), kBandejaChannel,
+          &flutter::StandardMethodCodec::GetInstance());
+  mensaje_barra_creada_ = ::RegisterWindowMessageW(L"TaskbarCreated");
 
   flutter_controller_->ForceRedraw();
 
@@ -259,6 +272,8 @@ void FlutterWindow::OnDestroy() {
   system_media_channel_ = nullptr;
   UnregisterMediaKeys();
   media_keys_channel_ = nullptr;
+  volumen_sesion_channel_ = nullptr;
+  bandeja_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -307,6 +322,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
+  if (message == mensaje_barra_creada_ && bandeja_channel_) {
+    bandeja_channel_->InvokeMethod(
+        "barraCreada", std::make_unique<flutter::EncodableValue>());
+  }
+
   if (thumb_bar_.MessageHandler(message, wparam, lparam)) {
     return 0;
   }
@@ -322,7 +342,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

@@ -27,6 +27,7 @@ import '../core/temas.dart';
 import '../core/temporizador_apagado.dart';
 import '../core/updater.dart';
 import '../core/spotify_api.dart';
+import 'actualizacion/logo_vivo.dart';
 import 'album_screen.dart';
 import 'art_image.dart';
 import 'atajos.dart';
@@ -1596,14 +1597,7 @@ class _AppShellState extends State<AppShell> {
           children: [
             SizedBox(width: lado, child: Row(children: [
             if (lado >= 206) ...[
-            Image.asset(
-              'assets/neofy.png',
-              width: 24,
-              height: 24,
-              cacheWidth: (24 * MediaQuery.devicePixelRatioOf(context)).round(),
-              cacheHeight: (24 * MediaQuery.devicePixelRatioOf(context)).round(),
-              excludeFromSemantics: true,
-            ),
+            const LogoNeoFy(),
             const SizedBox(width: 8),
             ],
             Expanded(child: ValueListenableBuilder<bool>(
@@ -1734,7 +1728,11 @@ class _AppShellState extends State<AppShell> {
                         decoration: InputDecoration(
                           hintText: textoFijoVisible(
                             context,
-                            caja.maxWidth < 1040 ? 'Buscar' : 'Buscar música y pódcasts',
+                            caja.maxWidth < 1040
+                                ? 'Buscar'
+                                : conPodcasts
+                                ? 'Buscar música y pódcasts'
+                                : 'Buscar música',
                           ),
                           isDense: !exp,
                           contentPadding: exp
@@ -2119,7 +2117,9 @@ class _AppShellState extends State<AppShell> {
           onAbrirAlbumDePista: _abrirAlbumDePista,
           onAbrirPlaylist: (pl) => _navegar(_View.playlist, playlist: pl),
           onAbrirLiked: () => _navegar(_View.liked),
-          onAbrirPodcasts: () => _navegar(_View.podcasts),
+          onAbrirPodcasts: conPodcasts
+              ? () => _navegar(_View.podcasts)
+              : null,
         );
       case _View.search:
       case _View.podcasts:
@@ -2137,8 +2137,9 @@ class _AppShellState extends State<AppShell> {
           autofocus: !nocturno,
           busquedaGlobal: nocturno ? _busqueda : null,
           filtroInicial: _view == _View.podcasts ? SearchFilter.podcasts : null,
-          onAbrirPodcast: (podcast) =>
-              _navegar(_View.podcast, podcast: podcast),
+          onAbrirPodcast: conPodcasts
+              ? (podcast) => _navegar(_View.podcast, podcast: podcast)
+              : null,
           onAbrirPlaylist: (pl) => _navegar(_View.playlist, playlist: pl),
           onAbrirArtista: _abrirArtista,
           onAbrirAlbum: _abrirAlbum,
@@ -3097,18 +3098,7 @@ class _Sidebar extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Row(
                       children: [
-                        Image.asset(
-                          'assets/neofy.png',
-                          width: 24,
-                          height: 24,
-                          cacheWidth:
-                              (24 * MediaQuery.devicePixelRatioOf(context))
-                                  .round(),
-                          cacheHeight:
-                              (24 * MediaQuery.devicePixelRatioOf(context))
-                                  .round(),
-                          excludeFromSemantics: true,
-                        ),
+                        const LogoNeoFy(),
                         const SizedBox(width: 8),
                         Expanded(
                           child: ValueListenableBuilder<bool>(
@@ -3155,7 +3145,7 @@ class _Sidebar extends StatelessWidget {
             selected: view == _View.liked,
             onTap: () => onSelectView(_View.liked),
           ),
-          if (nocturno)
+          if (nocturno && conPodcasts)
             _NavTile(
               icon: Icons.podcasts_outlined,
               label: 'Pódcasts',
@@ -3281,8 +3271,9 @@ class _Sidebar extends StatelessWidget {
                           onCambiarFiltroBiblioteca('playlists:spotify'),
                     ),
                   ],
-                  if (filtroBiblioteca == 'todos' ||
-                      filtroBiblioteca == 'podcasts') ...[
+                  if (conPodcasts &&
+                      (filtroBiblioteca == 'todos' ||
+                          filtroBiblioteca == 'podcasts')) ...[
                     _ChipFiltroBiblioteca(
                       etiqueta: 'Pódcasts',
                       activo: filtroBiblioteca == 'podcasts',
@@ -4373,18 +4364,7 @@ class _Sidebar extends StatelessWidget {
                     width: anchoRail,
                     height: 44,
                     child: Center(
-                      child: Image.asset(
-                        'assets/neofy.png',
-                        width: 24,
-                        height: 24,
-                        cacheWidth:
-                            (24 * MediaQuery.devicePixelRatioOf(context))
-                                .round(),
-                        cacheHeight:
-                            (24 * MediaQuery.devicePixelRatioOf(context))
-                                .round(),
-                        excludeFromSemantics: true,
-                      ),
+                      child: const LogoNeoFy(),
                     ),
                   ),
                 ),
@@ -4422,7 +4402,7 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onSelectView(_View.liked),
           ),
         ),
-        if (nocturno)
+        if (nocturno && conPodcasts)
           _IconoRail(
             icon: Icons.podcasts_outlined,
             label: 'Pódcasts',

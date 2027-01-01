@@ -531,6 +531,8 @@ void main() {
   });
 
   testWidgets('pódcasts: biblioteca, episodios y mandos', (t) async {
+    podcastsDePrueba = true;
+    addTearDown(() => podcastsDePrueba = null);
     final s = await _montar(t);
     await t.tap(find.text('Biblioteca'));
     await _asentar(t);

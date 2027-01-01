@@ -66,6 +66,9 @@ class Updater extends ChangeNotifier {
 
   String? _urlDescarga;
   File? _instalador;
+  bool _cancelada = false;
+
+  File? get instalador => _instalador;
 
   CanalActualizacion get canal => _canal;
   bool get instalaSolo => _instalaSolo;
@@ -197,10 +200,12 @@ class Updater extends ChangeNotifier {
     final url = _urlDescarga;
     if (url == null) return;
     progreso = 0;
+    _cancelada = false;
     _cambiar(EstadoActualizacion.descargando);
     try {
       final req = http.Request('GET', Uri.parse(url));
       final res = await _http.send(req).timeout(const Duration(seconds: 30));
+      if (_cancelada) throw 'Cancelada';
       if (res.statusCode != 200) throw 'La descarga falló (${res.statusCode})';
       final tipo = (res.headers['content-type'] ?? '').toLowerCase();
       if (tipo.startsWith('text/html')) {
@@ -215,7 +220,11 @@ class Updater extends ChangeNotifier {
       var recibidos = 0;
       var ultimoNotificado = -1.0;
       try {
-        await for (final trozo in res.stream) {
+        // Sin límite, una red que se corta a medias dejaba la barra parada.
+        await for (final trozo in res.stream.timeout(
+          const Duration(seconds: 30),
+        )) {
+          if (_cancelada) throw 'Cancelada';
           sink.add(trozo);
           recibidos += trozo.length;
           if (total > 0) {
@@ -243,11 +252,30 @@ class Updater extends ChangeNotifier {
       _instalador = destino;
       _cambiar(EstadoActualizacion.listaParaInstalar);
     } catch (e) {
+      if (_cancelada) {
+        progreso = 0;
+        _cambiar(EstadoActualizacion.disponible);
+        return;
+      }
       error = '$e';
       _cambiar(EstadoActualizacion.fallo);
     }
   }
 
+  void cancelarDescarga() {
+    if (estado == EstadoActualizacion.descargando) _cancelada = true;
+  }
+
+  /// Vuelve a ofrecer la versión tras un fallo o si no se llegó a instalar.
+  void volverAOfrecer() {
+    if (_urlDescarga == null || estado == EstadoActualizacion.descargando) {
+      return;
+    }
+    _cambiar(EstadoActualizacion.disponible);
+  }
+
+  /// Instalación con la ventana del propio instalador. Solo se usa si no se
+  /// puede abrir la pantalla de NeoFy.
   Future<bool> instalar() async {
     final exe = _instalador;
     if (exe == null || !exe.existsSync()) return false;

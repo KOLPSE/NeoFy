@@ -33,6 +33,13 @@ CanalActualizacion canalDeVersion(String version) =>
     ? CanalActualizacion.preview
     : CanalActualizacion.estable;
 
+/// Los pódcasts se prueban en Preview antes de llegar a la estable.
+bool get conPodcasts =>
+    podcastsDePrueba ?? canalDeVersion(kVersion) == CanalActualizacion.preview;
+
+/// Solo para las pruebas: fuerza que haya pódcasts o que no los haya.
+bool? podcastsDePrueba;
+
 bool esMasNueva(String candidata, String actual) {
   List<int> tramos(String v) =>
       v.split(RegExp(r'[.+-]')).map((t) => int.tryParse(t) ?? 0).toList();
