@@ -1,3 +1,3 @@
 ## Fixes
 
-Sin cambios en Android: abrir versiones antiguas solo está en Windows.
+Sin cambios en Android: esta versión corrige un fallo de Windows.
