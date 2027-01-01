@@ -1,3 +1,3 @@
 ## Fixes
 
-Sin cambios en Android: volver a una versión anterior solo está en Windows.
+Sin cambios en Android: abrir versiones antiguas solo está en Windows.

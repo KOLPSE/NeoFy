@@ -1,8 +1,9 @@
 ## Features
 
-- En Ajustes, dentro de Actualizaciones, «Instalar otra versión» te deja volver a la versión que quieras. Salen las de la rama que tengas elegida: Estable o Preview.
-- Si eliges una tan antigua que ya no encuentra actualizaciones, NeoFy te avisa antes de instalarla.
+- En Ajustes, dentro de Actualizaciones, «Otras versiones» enseña todas las publicadas, estables y Preview, hasta la 0.1.0.
+- Las estables se pueden abrir sin instalarlas, para ver cómo era NeoFy antes. Tus ajustes y tu sesión de ahora no cambian.
+- «Saltarse el login» hace que la versión antigua entre con la sesión que ya tienes y enseñe tu biblioteca.
 
 ## Fixes
 
-Sin correcciones.
+- Al instalar una versión anterior a la 0.1.8, NeoFy vuelve a abrirse al terminar.
