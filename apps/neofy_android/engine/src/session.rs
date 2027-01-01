@@ -401,6 +401,7 @@ async fn ejecutar(
 
 fn anotar(r: &mut Reproduccion, e: &PlayerEvent) {
     match e {
+        PlayerEvent::Loading { track_id, .. } => r.abriendo = track_id.to_uri().ok(),
         PlayerEvent::Playing { position_ms, .. } => r.estado(true, *position_ms),
         PlayerEvent::Paused { position_ms, .. } => r.estado(false, *position_ms),
         PlayerEvent::Stopped { .. } => r.detenida(),
@@ -463,6 +464,14 @@ fn evento(e: PlayerEvent, r: &Reproduccion) -> Option<Value> {
         PlayerEvent::SessionDisconnected { .. } => json!({"t":"aqui","v":false}),
         PlayerEvent::Loading { .. } => json!({"t":"estado","s":"loading","pos":0}),
         PlayerEvent::EndOfTrack { .. } => json!({"t":"estado","s":"loading","pos":0}),
+        // Spotify no deja oir aqui este episodio: la interfaz lo busca en YouTube.
+        PlayerEvent::Unavailable { ref track_id, .. }
+            if track_id.to_uri().ok().is_some_and(|u| {
+                u.starts_with("spotify:episode:") && r.abriendo.as_ref() == Some(&u)
+            }) =>
+        {
+            json!({"t":"bloqueado","uri":r.abriendo})
+        }
         PlayerEvent::Unavailable { .. } => json!({"t":"error","etapa":"catalogo","m":"pista no disponible"}),
         PlayerEvent::VolumeChanged { volume } => json!({"t":"volumen","v":volume}),
         PlayerEvent::ShuffleChanged { shuffle } => json!({"t":"aleatorio","v":shuffle}),

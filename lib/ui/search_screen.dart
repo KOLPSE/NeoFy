@@ -15,9 +15,11 @@ import '../core/spotify_api.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'artist_favorite_button.dart';
+import 'fila_biblioteca_spotify.dart' show textoFijoVisible;
 import 'home_screen.dart';
 import 'menu_contextual.dart';
 import 'playlist_follow_button.dart';
+import 'podcasts_inicio.dart';
 import 'controles_neofy.dart';
 import 'texto_traducido.dart';
 import 'track_tile.dart';
@@ -125,7 +127,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (widget.busquedaGlobal?.text.isNotEmpty ?? false) {
         _alCambiarBusquedaGlobal();
       }
-      unawaited(_asegurarTop50());
+      if (!_soloPodcasts) unawaited(_asegurarTop50());
     });
   }
 
@@ -157,10 +159,14 @@ class _SearchScreenState extends State<SearchScreen> {
     super.dispose();
   }
 
+  /// La sección Pódcasts usa esta misma pantalla, sin los demás filtros.
+  bool get _soloPodcasts => widget.filtroInicial == SearchFilter.podcasts;
+  final _claveCampo = GlobalKey();
+
   void _alCambiarSidecar() {
     // El sidecar se arranca en paralelo al login; cuando queda listo ya
     // se pueden pedir los éxitos.
-    if (!widget.sidecar.ready || !mounted) return;
+    if (!widget.sidecar.ready || !mounted || _soloPodcasts) return;
     // Un Top 50 vacío vino del respaldo de la API: con el sidecar se reintenta.
     if (_top50 != null && _top50!.isEmpty) _top50 = null;
     if (_top50 == null) _asegurarTop50();
@@ -1193,18 +1199,22 @@ class _SearchScreenState extends State<SearchScreen> {
     final sinAnimar =
         modoRendimiento.value || MediaQuery.disableAnimationsOf(context);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (widget.busquedaGlobal == null)
-          Padding(
+    final campo = widget.busquedaGlobal != null
+        ? const SizedBox(height: 12)
+        : Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: TextField(
+              key: _claveCampo,
               controller: _controller,
-              autofocus: widget.autofocus,
+              autofocus: widget.autofocus && !_soloPodcasts,
               onChanged: _onChanged,
               decoration: InputDecoration(
-                hintText: 'Buscar artistas, canciones, playlists…',
+                hintText: textoFijoVisible(
+                  context,
+                  _soloPodcasts
+                      ? 'Buscar pódcasts'
+                      : 'Buscar artistas, canciones, playlists…',
+                ),
                 prefixIcon: const Icon(Icons.search),
                 border: const OutlineInputBorder(),
                 isDense: true,
@@ -1219,9 +1229,25 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
               ),
             ),
-          )
-        else
-          const SizedBox(height: 12),
+          );
+    if (_soloPodcasts && _query.isEmpty && widget.onAbrirPodcast != null) {
+      return ListView(
+        children: [
+          PodcastsInicio(
+            api: widget.api,
+            player: widget.player,
+            onAbrir: widget.onAbrirPodcast!,
+          ),
+          campo,
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        campo,
+        if (!_soloPodcasts)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),

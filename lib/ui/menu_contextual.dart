@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'desplegable_en_sitio.dart';
+import 'episodio.dart' show abrirEpisodioEnSpotify;
 import 'now_playing_bar.dart' show formatMs;
 import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
@@ -207,7 +208,7 @@ class RegionContextual extends StatelessWidget {
 List<OpcionEnSitio> opcionesAudio(BuildContext context, Track pista) {
   final versiones = VersionesAudio.de(context, pista);
   if (versiones == null) return const [];
-  final ruta = versiones.player.descargas?.rutaDe(pista.id);
+  final ruta = versiones.player.descargasGuardadas?.rutaDe(pista.id);
   return [
     OpcionEnSitio(
       icono: Icons.video_library_outlined,
@@ -295,7 +296,9 @@ List<OpcionEnSitio> accionesContextualesDePista(
               subopciones: [
                 OpcionEnSitio(
                   icono: Icons.link_rounded,
-                  texto: 'Copiar enlace de la canción',
+                  texto: pista.isEpisode
+                      ? 'Copiar enlace del episodio'
+                      : 'Copiar enlace de la canción',
                   onTap: () =>
                       unawaited(copiarEnlaceSpotify(context, pista.uri)),
                 ),
@@ -307,6 +310,12 @@ List<OpcionEnSitio> accionesContextualesDePista(
               onTap: () => unawaited(copiarEnlaceSpotify(context, pista.uri)),
               separadorAntes: true,
             ),
+    if (pista.isEpisode)
+      OpcionEnSitio(
+        icono: Icons.open_in_new,
+        texto: 'Abrir en Spotify',
+        onTap: () => unawaited(abrirEpisodioEnSpotify(context, pista.uri)),
+      ),
     if (actions.onRemove != null)
       OpcionEnSitio(
         icono: Icons.remove_circle_outline,

@@ -4,6 +4,7 @@ import 'dart:io' show Directory, SocketException;
 
 import 'package:http/http.dart' as http;
 import 'package:neofy_core/models.dart';
+import 'package:neofy_core/podcasts.dart';
 import 'package:neofy_core/spotify_pathfinder.dart';
 
 import 'clave.dart';
@@ -88,12 +89,14 @@ class Item {
 
   Item conImagen(String? otra) => _con(imagen ?? otra, albumId);
 
-  Item _con(String? imagen, String? albumId) => Item(
+  Item conSubtitulo(String s) => _con(imagen, albumId, s);
+
+  Item _con(String? imagen, String? albumId, [String? subtitulo]) => Item(
     uri: uri,
     id: id,
     tipo: tipo,
     nombre: nombre,
-    subtitulo: subtitulo,
+    subtitulo: subtitulo ?? this.subtitulo,
     imagen: imagen,
     albumId: albumId,
     artistaId: artistaId,
@@ -322,6 +325,8 @@ class WebApi {
       pedir = (d) => pistasDePlaylist(id, d);
     } else if (partes.length == 3 && partes[1] == 'album') {
       pedir = (d) => pistasDeAlbum(id, d);
+    } else if (partes.length == 3 && partes[1] == 'show') {
+      pedir = (d) => episodiosDe(id, d);
     } else if (partes.length == 3 && partes[1] == 'artist') {
       yield await popularesDe(id);
       return;
@@ -338,6 +343,55 @@ class WebApi {
       if (!p.siguiente || p.crudos == 0) return;
     }
   }
+
+  /// Programa y fecha de los episodios vistos, para reconocerlos en YouTube.
+  late final FichasDeEpisodios fichas = FichasDeEpisodios(buscar: _pedirFichaDeEpisodio);
+
+  Future<FichaEpisodio?> _pedirFichaDeEpisodio(String uri) => _pedirA(
+    'fichaDeEpisodio',
+    (v) => v.fichaDeEpisodio(uri.split(':').last),
+    () async {
+      final j = await _get('/episodes/${uri.split(':').last}');
+      final programa = j['show'];
+      final pista = Track.fromJson(j);
+      if (programa is! Map<String, dynamic> || pista == null) return null;
+      return FichaEpisodio(
+        track: pista,
+        programa: Podcast.fromJson(programa),
+        fecha: DateTime.tryParse(j['release_date'] as String? ?? ''),
+      );
+    },
+    publico: true,
+  );
+
+  /// Con el editor y la descripción del programa, que es lo que permite saber
+  /// si un canal de YouTube es el suyo.
+  Future<FichaEpisodio?> fichaDeEpisodio(Track episodio) async {
+    final ficha = await fichas.de(episodio.uri);
+    if (ficha == null || ficha.programa.publisher.isNotEmpty && ficha.programa.description.isNotEmpty) return ficha;
+    Item? p;
+    try {
+      p = await elemento('spotify:show:${ficha.programa.id}');
+    } catch (_) {
+      // Con el nombre del programa basta para intentarlo.
+    }
+    if (p == null) return ficha;
+    fichas.anotar(FichaEpisodio(track: ficha.track, programa: programaDe(p), fecha: ficha.fecha));
+    return fichas.conocida(episodio.uri);
+  }
+
+  Future<String?> programaDeEpisodio(String uri) async {
+    final id = (await fichas.de(uri))?.programa.id ?? '';
+    return id.isEmpty ? null : 'spotify:show:$id';
+  }
+
+  static Podcast programaDe(Item show) => Podcast(
+    id: show.id,
+    name: show.nombre,
+    publisher: show.subtitulo,
+    description: show.descripcion,
+    art: show.imagen,
+  );
 
   /// Datos de una canción para reproducirla sin Premium.
   Future<Item?> fichaDe(String uri) async {
@@ -683,7 +737,50 @@ class WebApi {
     () async => _pagina(await _get('/me/shows', {'limit': '50', 'offset': '$desde'}), tipo: 'show'),
   );
 
-  Future<Pagina> episodiosDe(String id, int desde) => _pedirA(
+  /// Con [programa] cada episodio lleva su nombre, que Spotify no repite aquí.
+  Future<Pagina> episodiosDe(String id, int desde, {Item? programa}) async {
+    if (programa != null && programa.nombre.isNotEmpty) _programas[id] = programa;
+    final pedida = _episodiosDe(id, desde);
+    programa ??= _programas[id];
+    if (programa == null) {
+      try {
+        programa = await elemento('spotify:show:$id');
+        if (programa != null) _programas[id] = programa;
+      } catch (_) {
+        // Sin su nombre los episodios se oyen igual.
+      }
+    }
+    final p = await pedida;
+    final nombre = programa?.nombre ?? '';
+    final items = [
+      for (final e in p.items)
+        e.subtitulo.isNotEmpty || nombre.isEmpty ? e : Fichas.recordar(e.conSubtitulo(nombre)),
+    ];
+    for (final e in items) {
+      fichas.anotar(FichaEpisodio(
+        track: Track(
+          id: e.id,
+          uri: e.uri,
+          name: e.nombre,
+          artists: e.subtitulo,
+          album: e.subtitulo,
+          artSmall: null,
+          artMedium: e.imagen,
+          durationMs: e.duracionMs,
+          isLocal: false,
+        ),
+        programa: programa == null
+            ? Podcast(id: id, name: e.subtitulo, publisher: '', description: '', art: null)
+            : programaDe(programa),
+        fecha: DateTime.tryParse(e.fecha),
+      ));
+    }
+    return Pagina(items, p.total, p.siguiente, crudos: p.crudos);
+  }
+
+  final _programas = <String, Item>{};
+
+  Future<Pagina> _episodiosDe(String id, int desde) => _pedirA(
     'episodiosDe',
     (v) async => _deApi(await v.podcastEpisodes(id, offset: desde, limit: 50), desde),
     () async => _pagina(await _get('/shows/$id/episodes', {'limit': '50', 'offset': '$desde'}), tipo: 'episode'),

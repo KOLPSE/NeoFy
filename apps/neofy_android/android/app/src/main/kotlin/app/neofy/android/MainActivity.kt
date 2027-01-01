@@ -171,6 +171,7 @@ class MainActivity : FlutterActivity() {
                         app, arg("id") ?: "", arg("url") ?: "", arg("agente") ?: "",
                         llamada.argument<Number>("ms")?.toLong() ?: 0L,
                         llamada.argument<Boolean>("sonar") != false,
+                        llamada.argument<Number>("vel")?.toFloat() ?: 1f,
                     )
                     r.success(null)
                 }
@@ -187,6 +188,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "yt.volumen" -> {
                     ReproductorYouTube.volumen(llamada.argument<Number>("v")?.toFloat() ?: 1f)
+                    r.success(null)
+                }
+                "yt.velocidad" -> {
+                    ReproductorYouTube.velocidad(llamada.argument<Number>("v")?.toFloat() ?: 1f)
                     r.success(null)
                 }
                 "cifrar", "descifrar" -> thread {

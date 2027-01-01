@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
+import 'podcasts.dart';
 
 /// Excepcion lanzada cuando una llamada Pathfinder requiere sesion Web de
 /// usuario (`sp_dc` / token de `open.spotify.com`) para acceder a su biblioteca
@@ -2038,6 +2039,50 @@ class SpotifyPathfinderClient {
         ? ((podcast['data'] as Map?)?['uri'] ?? podcast['uri'])?.toString()
         : null;
     return uri != null && uri.startsWith('spotify:show:') ? uri : null;
+  }
+
+  /// Programa, fecha y duración de un episodio suelto. Como
+  /// [programaDeEpisodio], depende de que se conozca el hash de la operación.
+  Future<FichaEpisodio?> fichaDeEpisodio(String episodeId) async {
+    if (metadata.hashFor('getEpisodeOrChapter').isEmpty) return null;
+    final uri = 'spotify:episode:$episodeId';
+    final data = await query('getEpisodeOrChapter', {
+      'uri': uri,
+    }, allowAnonymousFallback: true);
+    final node = data['episodeUnionV2'];
+    if (node is! Map) return null;
+    final podcast = node['podcastV2'];
+    final show = podcast is Map ? podcast['data'] as Map? ?? podcast : null;
+    final showUri = show?['uri']?.toString() ?? '';
+    if (show == null || !showUri.startsWith('spotify:show:')) return null;
+    final nombre = show['name']?.toString() ?? '';
+    final fuentes = (node['coverArt'] as Map?)?['sources'] as List<dynamic>?;
+    return FichaEpisodio(
+      track: Track(
+        id: episodeId,
+        uri: uri,
+        name: node['name']?.toString() ?? '',
+        artists: nombre,
+        album: nombre,
+        artSmall: _pickSource(fuentes, small: true),
+        artMedium: _pickSource(fuentes, small: false),
+        durationMs:
+            ((node['duration'] as Map?)?['totalMilliseconds'] as num?)
+                ?.toInt() ??
+            0,
+        isLocal: false,
+      ),
+      programa: Podcast(
+        id: idDeSpotify(showUri),
+        name: nombre,
+        publisher: (show['publisher'] as Map?)?['name']?.toString() ?? '',
+        description: '',
+        art: null,
+      ),
+      fecha: DateTime.tryParse(
+        (node['releaseDate'] as Map?)?['isoString']?.toString() ?? '',
+      ),
+    );
   }
 
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(

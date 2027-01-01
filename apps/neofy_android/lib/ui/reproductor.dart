@@ -11,6 +11,7 @@ import '../core/web_api.dart';
 import 'app.dart';
 import 'cola.dart';
 import 'dispositivos.dart';
+import 'episodio.dart';
 import 'letra.dart';
 import 'menu.dart';
 import 'tema.dart';
@@ -337,6 +338,7 @@ class _ReproductorState extends State<Reproductor> {
     final vivo = Paleta.actual(Brightness.dark).primario;
     final suena = motor.estado == EstadoReproduccion.sonando;
     final episodio = p.uri.contains(':episode:');
+    final ajustes = ServiciosScope.de(context).ajustes;
     final fuera = ServiciosScope.de(context).otroDispositivo.value != null;
     final apagado = motor.apagadoA != null || motor.apagadoAlFinal;
     final estrecho = MediaQuery.sizeOf(context).width < 350;
@@ -372,16 +374,16 @@ class _ReproductorState extends State<Reproductor> {
         ProgresoBuilder(motor: motor, builder: (_, ms) => _progreso(context, motor, p, ms)),
         const SizedBox(height: 8),
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          mainAxisAlignment: episodio ? MainAxisAlignment.spaceEvenly : MainAxisAlignment.spaceBetween,
           children: [
             if (episodio)
               IconButton(
-                tooltip: tr('Retroceder 10 segundos'),
+                tooltip: tr('Atrasar 15 segundos'),
                 color: Colors.white,
-                icon: const Icon(Icons.replay_10_rounded),
-                onPressed: () => motor.buscarPosicion(math.max(0, motor.posicionMs - 10000)),
+                icon: IconoSalto(kSaltoAtras, tam: estrecho ? 36 : 42),
+                onPressed: () => motor.moverse(kSaltoAtras),
               )
-            else
+            else ...[
               BotonConmutador(
                 icono: motor.inteligente ? Icons.auto_awesome_rounded : Icons.shuffle_rounded,
                 etiqueta: tr(motor.inteligente ? 'Aleatorio inteligente' : 'Aleatorio'),
@@ -389,29 +391,30 @@ class _ReproductorState extends State<Reproductor> {
                 sobreOscuro: true,
                 onPressed: () => _aleatorio(context, motor),
               ),
-            IconButton(
-              tooltip: tr('Anterior'),
-              iconSize: estrecho ? 36 : 42,
-              color: Colors.white,
-              icon: const Icon(Icons.skip_previous_rounded),
-              onPressed: motor.anterior,
-            ),
+              IconButton(
+                tooltip: tr('Anterior'),
+                iconSize: estrecho ? 36 : 42,
+                color: Colors.white,
+                icon: const Icon(Icons.skip_previous_rounded),
+                onPressed: motor.anterior,
+              ),
+            ],
             BotonPlay(sonando: suena, claro: true, tam: estrecho ? 60 : 68, onPressed: motor.alternar),
-            IconButton(
-              tooltip: tr('Siguiente'),
-              iconSize: estrecho ? 36 : 42,
-              color: Colors.white,
-              icon: const Icon(Icons.skip_next_rounded),
-              onPressed: motor.siguiente,
-            ),
             if (episodio)
               IconButton(
-                tooltip: tr('Avanzar 30 segundos'),
+                tooltip: tr('Adelantar 30 segundos'),
                 color: Colors.white,
-                icon: const Icon(Icons.forward_30_rounded),
-                onPressed: () => motor.buscarPosicion(math.min(p.duracionMs, motor.posicionMs + 30000)),
+                icon: IconoSalto(kSaltoAdelante, tam: estrecho ? 36 : 42),
+                onPressed: () => motor.moverse(kSaltoAdelante),
               )
-            else
+            else ...[
+              IconButton(
+                tooltip: tr('Siguiente'),
+                iconSize: estrecho ? 36 : 42,
+                color: Colors.white,
+                icon: const Icon(Icons.skip_next_rounded),
+                onPressed: motor.siguiente,
+              ),
               BotonConmutador(
                 icono: motor.repetirPista ? Icons.repeat_one_rounded : Icons.repeat_rounded,
                 etiqueta: tr(motor.repetirPista ? 'Repetir una canción' : 'Repetir'),
@@ -419,6 +422,7 @@ class _ReproductorState extends State<Reproductor> {
                 sobreOscuro: true,
                 onPressed: motor.ciclarRepetir,
               ),
+            ],
           ],
         ),
         const SizedBox(height: 8),
@@ -437,6 +441,23 @@ class _ReproductorState extends State<Reproductor> {
               icon: Icon(apagado ? Icons.timer_rounded : Icons.timer_outlined),
               onPressed: () => mostrarTemporizador(context),
             ),
+            // Spotify no deja cambiar la suya: solo cuando suena desde YouTube.
+            if (episodio && motor.usaLibre)
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: ajustes.velocidad == 1 ? Colors.white70 : vivo,
+                  minimumSize: const Size(48, 48),
+                  padding: EdgeInsets.zero,
+                ),
+                onPressed: () => elegirVelocidad(context),
+                child: Semantics(
+                  label: tr('Velocidad'),
+                  child: Text(
+                    etiquetaVelocidad(ajustes.velocidad),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
             if (!episodio)
               IconButton(
                 tooltip: tr('Letra'),

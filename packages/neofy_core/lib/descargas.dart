@@ -73,7 +73,10 @@ class _Guardada {
     final pista = Track.desdeLocal(j['pista'] as Map<String, dynamic>?);
     return _Guardada(
       match: match,
-      pista: pista?.id == id && pista?.uri == 'spotify:track:$id'
+      pista:
+          pista?.id == id &&
+              (pista?.uri == 'spotify:track:$id' ||
+                  pista?.uri == 'spotify:episode:$id')
           ? pista
           : null,
       archivo: nombre,
@@ -96,9 +99,16 @@ class DescargaEnCurso {
   int _rechazos = 0;
   bool _parar = false;
   String? _motivo;
+  int _bajados = 0;
+  int _porBajar = 0;
 
-  /// `null` mientras aún no se sabe cuántas canciones son.
-  double? get progreso => total == 0 ? null : (hechas + fallidas) / total;
+  /// `null` mientras aún no se sabe cuántas canciones son. De un episodio, que
+  /// son cientos de megas en un solo archivo, cuenta lo que lleva bajado.
+  double? get progreso => total == 1 && hechas + fallidas == 0
+      ? (_porBajar == 0 ? null : _bajados / _porBajar)
+      : total == 0
+      ? null
+      : (hechas + fallidas) / total;
 }
 
 /// Canciones guardadas en el equipo para el modo sin Premium: empiezan al
@@ -138,7 +148,13 @@ abstract class Descargas {
   File _archivo(_Guardada g) => File(p.join(_dir.path, g.archivo));
 
   int get bytes => _pistas.values.fold(0, (suma, g) => suma + g.bytes);
-  int get canciones => _pistas.length;
+  int get canciones => _pistas.length - episodios;
+  int get episodios => _pistas.values.where(_esEpisodio).length;
+  static bool _esEpisodio(_Guardada g) => g.pista?.isEpisode ?? false;
+
+  /// Lo que ocupará un episodio: el audio de YouTube son unos 58 MB por hora.
+  static int bytesEstimados(int duracionMs) =>
+      (duracionMs / Duration.millisecondsPerHour * 58 * 1024 * 1024).round();
 
   /// Las que se guardaron con el audio de otra canción.
   int get ajenas => _ajenas;
@@ -173,6 +189,7 @@ abstract class Descargas {
 
   Future<void> _leer() async {
     try {
+      unawaited(_limpiarAMedias());
       if (!await _indice.exists()) return;
       final json = jsonDecode(await _indice.readAsString()) as Map;
       for (final e in json.entries) {
@@ -203,6 +220,23 @@ abstract class Descargas {
     if (!_cerrado) alCambiar();
   }
 
+  /// Un episodio a medias se guarda para seguir otro día, pero no para siempre.
+  Future<void> _limpiarAMedias() async {
+    try {
+      if (!await _dir.exists()) return;
+      final tope = DateTime.now().subtract(const Duration(days: 7));
+      await for (final f in _dir.list()) {
+        if (f is File &&
+            f.path.endsWith('.parte') &&
+            (await f.lastModified()).isBefore(tope)) {
+          await f.delete();
+        }
+      }
+    } catch (_) {
+      // Ocupan sitio, pero no impiden nada.
+    }
+  }
+
   Future<void> _guardarIndice() => _escritura = _escritura.then((_) async {
     try {
       await _dir.create(recursive: true);
@@ -214,8 +248,12 @@ abstract class Descargas {
     } catch (_) {}
   });
 
-  bool sePuede(Track t) =>
-      t.id.isNotEmpty && t.name.isNotEmpty && !t.isLocal && !t.isEpisode;
+  bool sePuede(Track t) => t.id.isNotEmpty && t.name.isNotEmpty && !t.isLocal;
+
+  /// Los episodios se piden de uno en uno, avisando de lo que ocupan: los que
+  /// vayan dentro de una playlist no se descargan con ella.
+  bool _vale(String lista, Track t) =>
+      sePuede(t) && (!t.isEpisode || lista == t.uri);
 
   /// Hay alguna canción guardada por [lista].
   bool tiene(String lista) =>
@@ -251,7 +289,7 @@ abstract class Descargas {
   }).length;
 
   bool completa(String lista, Iterable<Track> pistas) {
-    final validas = pistas.where(sePuede);
+    final validas = pistas.where((t) => _vale(lista, t));
     return validas.isNotEmpty && guardadasDe(lista, validas) == validas.length;
   }
 
@@ -278,7 +316,7 @@ abstract class Descargas {
       final vistas = <String>{};
       final pistas = [
         for (final t in await pedirPistas())
-          if (sePuede(t) && vistas.add(t.id)) t,
+          if (_vale(lista, t) && vistas.add(t.id)) t,
       ];
       estado.total = pistas.length;
       _avisar();
@@ -306,6 +344,9 @@ abstract class Descargas {
     }
     if (estado._motivo != null) return estado._motivo;
     if (estado._parar || estado.fallidas == 0) return null;
+    if (lista.startsWith('spotify:episode:')) {
+      return 'No se ha podido descargar el episodio. Pulsa otra vez para seguir donde se quedó.';
+    }
     return estado.fallidas == 1
         ? 'No se ha podido descargar 1 canción. Pulsa otra vez para reintentarlo.'
         : 'No se han podido descargar ${estado.fallidas} canciones. Pulsa otra vez para reintentarlo.';
@@ -362,7 +403,11 @@ abstract class Descargas {
     String lista,
     DescargaEnCurso estado,
   ) async {
-    for (var intento = 0; intento < 2; intento++) {
+    // En un episodio de horas el enlace puede caducar más de una vez: mientras
+    // avance se sigue por donde iba.
+    var intentos = 2;
+    for (var intento = 0; intento < intentos; intento++) {
+      final llevaba = estado._bajados;
       final audio = await _buscar(t, renovar: intento > 0);
       if (audio == null ||
           estado._parar ||
@@ -376,7 +421,12 @@ abstract class Descargas {
           '${audio.stream.mimeType.contains('webm') ? '.webm' : '.m4a'}';
       final destino = File(p.join(_dir.path, nombre));
       try {
-        final bytes = await _bajar(audio.stream, destino, estado);
+        final bytes = await _bajar(
+          audio.stream,
+          destino,
+          estado,
+          seguir: t.isEpisode,
+        );
         if (bytes == null) return false;
         if (estado._parar || _cerrado || _obsoletas.contains(t.id)) {
           await destino.delete();
@@ -401,22 +451,44 @@ abstract class Descargas {
         rethrow;
       } catch (_) {
         // Dirección caducada o corte de red: una segunda oportunidad.
+        if (t.isEpisode && estado._bajados > llevaba && intentos < 30) {
+          intentos = intento + 3;
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
       }
     }
     return false;
   }
 
   /// Por trozos: YouTube frena las descargas de una sola petición. `null` si se
-  /// ha parado a medias.
+  /// ha parado a medias. Con [seguir] un corte no tira lo que ya se ha bajado.
   Future<int?> _bajar(
     ResolvedAudioStream audio,
     File destino,
-    DescargaEnCurso estado,
-  ) async {
+    DescargaEnCurso estado, {
+    bool seguir = false,
+  }) async {
     await destino.parent.create(recursive: true);
-    final parcial = File('${destino.path}.parte');
-    final salida = await parcial.open(mode: FileMode.write);
-    var pos = 0;
+    // Solo se puede seguir el mismo archivo: otro vídeo u otro formato no
+    // encajan con lo que ya hay.
+    final parcial = File(
+      seguir
+          ? '${destino.path}.${audio.videoId}-${audio.contentLength ?? 0}.parte'
+          : '${destino.path}.parte',
+    );
+    final tamano = audio.contentLength ?? 0;
+    var pos = seguir && tamano > 0 && await parcial.exists()
+        ? await parcial.length()
+        : 0;
+    if (pos >= tamano) pos = 0;
+    final salida = await parcial.open(
+      mode: pos > 0 ? FileMode.append : FileMode.write,
+    );
+    var conservar = false;
+    estado
+      .._bajados = pos
+      .._porBajar = tamano;
+    var aviso = DateTime.now();
     try {
       int? total;
       do {
@@ -455,6 +527,13 @@ abstract class Descargas {
           if (estado._parar || _cerrado) return null;
           await salida.writeFrom(datos);
           pos += datos.length;
+          estado._bajados = pos;
+          if (seguir &&
+              DateTime.now().difference(aviso) >
+                  const Duration(milliseconds: 500)) {
+            aviso = DateTime.now();
+            _avisar();
+          }
         }
         if (pos == antes || (fin != null && pos != fin + 1)) {
           throw const HttpException('Fragmento de audio incompleto');
@@ -468,9 +547,14 @@ abstract class Descargas {
       await salida.close();
       await parcial.rename(destino.path);
       return pos;
+    } on FileSystemException {
+      rethrow;
+    } catch (_) {
+      conservar = seguir && pos > 0 && (tamano == 0 || pos < tamano);
+      rethrow;
     } finally {
       await salida.close().catchError((_) {});
-      if (await parcial.exists()) {
+      if (!conservar && !(seguir && _cerrado) && await parcial.exists()) {
         await parcial.delete().then((_) {}, onError: (_) {});
       }
     }

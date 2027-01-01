@@ -10,12 +10,122 @@ import '../core/player_state.dart';
 import 'botones_transporte.dart';
 import 'icono_de_volumen.dart';
 import 'onda_de_progreso.dart';
+import 'paneles_neofy.dart';
 
 String formatMs(int ms) {
   final total = (ms / 1000).round();
-  final m = total ~/ 60;
-  final s = total % 60;
-  return '$m:${s.toString().padLeft(2, '0')}';
+  final h = total ~/ 3600;
+  final m = total ~/ 60 % 60;
+  final s = (total % 60).toString().padLeft(2, '0');
+  return h == 0 ? '$m:$s' : '$h:${m.toString().padLeft(2, '0')}:$s';
+}
+
+/// Flecha circular con los segundos que salta. Material no trae la de 15.
+class IconoDeSalto extends StatelessWidget {
+  const IconoDeSalto({super.key, required this.segundos, this.tamano = 24});
+
+  /// Negativo hacia atrás.
+  final int segundos;
+  final double tamano;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = IconTheme.of(context).color;
+    return SizedBox.square(
+      dimension: tamano,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Transform.flip(
+            flipX: segundos > 0,
+            child: Icon(Icons.replay, size: tamano, color: color),
+          ),
+          Padding(
+            padding: EdgeInsets.only(top: tamano * 0.16),
+            child: Text(
+              '${segundos.abs()}',
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                fontSize: tamano * 0.34,
+                height: 1,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const int kSaltoAtras = 15;
+const int kSaltoAdelante = 30;
+const List<double> kVelocidadesDePodcast = [0.8, 1, 1.2, 1.5, 1.7, 2];
+
+String etiquetaDeVelocidad(double v) =>
+    '${v == v.roundToDouble() ? v.round() : '$v'.replaceAll('.', ',')}×';
+
+/// Velocidad de los episodios. Ocupa el sitio del aleatorio, que en un
+/// pódcast no pinta nada.
+class BotonDeVelocidad extends StatelessWidget {
+  const BotonDeVelocidad({
+    super.key,
+    required this.player,
+    this.ancho = 40,
+    this.color,
+  });
+
+  final PlayerController player;
+  final double ancho;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final esquema = Theme.of(context).colorScheme;
+    final actual = player.velocidad;
+    final cambiada = actual != 1;
+    return Builder(
+      builder: (boton) => Tooltip(
+        message: 'Velocidad',
+        child: SizedBox(
+          width: ancho,
+          height: ancho,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: Size.zero,
+              foregroundColor: cambiada
+                  ? esquema.primary
+                  : color ?? esquema.onSurfaceVariant,
+              textStyle: TextStyle(
+                fontSize: ancho < 40 ? 12 : 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            onPressed: () async {
+              final v = await mostrarMenuNeoFy<double>(
+                context,
+                ancla: rectGlobalDe(boton),
+                ancho: 130,
+                entradas: [
+                  for (final v in kVelocidadesDePodcast)
+                    EntradaMenuNeoFy(
+                      valor: v,
+                      texto: etiquetaDeVelocidad(v),
+                      marcada: v == actual,
+                      traducir: false,
+                    ),
+                ],
+              );
+              if (v != null) await player.cambiarVelocidad(v);
+            },
+            child: Text(etiquetaDeVelocidad(actual), maxLines: 1),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Artist artistaConFotoDeLista(ArtistaDePista a, HomeStore? home) {
@@ -121,6 +231,9 @@ class ControlesDeTransporte extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
+        if (player.puedeCambiarVelocidad)
+          BotonDeVelocidad(player: player, color: colorInactivo)
+        else
         IndicadorDePuntoActivo(
           activo: modoAleatorio != ModoAleatorio.apagado,
           mostrarPunto: mostrarPunto,
@@ -134,12 +247,7 @@ class ControlesDeTransporte extends StatelessWidget {
           ),
         ),
         if (separacion > 0) SizedBox(width: separacion),
-        BotonSaltoExpresivo(
-          tooltip: 'Anterior',
-          icono: Icons.skip_previous,
-          direccion: -1,
-          onPressed: () => unawaited(player.previous()),
-        ),
+        _salto(-1),
         if (separacion > 0) SizedBox(width: separacion * 2),
         BotonPlayExpresivo(
           tooltip: state.isPlaying ? 'Pausar' : 'Reproducir',
@@ -147,12 +255,7 @@ class ControlesDeTransporte extends StatelessWidget {
           onPressed: () => unawaited(player.togglePlay()),
         ),
         if (separacion > 0) SizedBox(width: separacion * 2),
-        BotonSaltoExpresivo(
-          tooltip: 'Siguiente',
-          icono: Icons.skip_next,
-          direccion: 1,
-          onPressed: () => unawaited(player.next()),
-        ),
+        _salto(1),
         if (separacion > 0) SizedBox(width: separacion),
         IndicadorDePuntoActivo(
           activo: state.repeat != 'off',
@@ -175,6 +278,33 @@ class ControlesDeTransporte extends StatelessWidget {
 }
 
 extension on ControlesDeTransporte {
+  /// Anterior y siguiente; en un episodio, 15 segundos atrás y 30 adelante.
+  Widget _salto(int direccion) {
+    final atras = direccion < 0;
+    if (!(player.state.track?.isEpisode ?? false)) {
+      return BotonSaltoExpresivo(
+        tooltip: atras ? 'Anterior' : 'Siguiente',
+        icono: atras ? Icons.skip_previous : Icons.skip_next,
+        direccion: direccion.toDouble(),
+        estiloSpotify: estiloSpotify,
+        onPressed: () =>
+            unawaited(atras ? player.previous() : player.next()),
+      );
+    }
+    final segundos = atras ? -kSaltoAtras : kSaltoAdelante;
+    return BotonSaltoExpresivo(
+      tooltip: atras ? 'Atrasar 15 segundos' : 'Adelantar 30 segundos',
+      icono: atras ? Icons.replay : Icons.forward,
+      dibujo: IconoDeSalto(
+        segundos: segundos,
+        tamano: estiloSpotify ? 22 : 26,
+      ),
+      direccion: direccion.toDouble(),
+      estiloSpotify: estiloSpotify,
+      onPressed: () => unawaited(player.saltar(Duration(seconds: segundos))),
+    );
+  }
+
   Widget _construirSpotify(BuildContext context) {
     final state = player.state;
     final esquema = Theme.of(context).colorScheme;
@@ -194,6 +324,9 @@ extension on ControlesDeTransporte {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
+        if (player.puedeCambiarVelocidad)
+          BotonDeVelocidad(player: player, ancho: 32)
+        else
         IndicadorDePuntoActivo(
           activo: aleatorioActivo,
           mostrarPunto: true,
@@ -219,13 +352,7 @@ extension on ControlesDeTransporte {
           ),
         ),
         hueco,
-        BotonSaltoExpresivo(
-          tooltip: 'Anterior',
-          icono: Icons.skip_previous,
-          direccion: -1,
-          estiloSpotify: true,
-          onPressed: () => unawaited(player.previous()),
-        ),
+        _salto(-1),
         hueco,
         BotonPlayExpresivo(
           tooltip: state.isPlaying ? 'Pausar' : 'Reproducir',
@@ -234,13 +361,7 @@ extension on ControlesDeTransporte {
           onPressed: () => unawaited(player.togglePlay()),
         ),
         hueco,
-        BotonSaltoExpresivo(
-          tooltip: 'Siguiente',
-          icono: Icons.skip_next,
-          direccion: 1,
-          estiloSpotify: true,
-          onPressed: () => unawaited(player.next()),
-        ),
+        _salto(1),
         hueco,
         IndicadorDePuntoActivo(
           activo: repetirActivo,
@@ -304,6 +425,8 @@ class _BarraProgresoPistaState extends State<BarraProgresoPista> {
           color: tema.colorScheme.onSurfaceVariant,
         );
     final durationMs = widget.durationMs;
+    // «1:23:45» no cabe donde cabe «3:45».
+    final conHoras = durationMs >= 3600000 ? 18.0 : 0.0;
 
     return ValueListenableBuilder<int>(
       valueListenable: widget.player.progressMs,
@@ -320,7 +443,7 @@ class _BarraProgresoPistaState extends State<BarraProgresoPista> {
               : formatMs(durationMs);
 
           Widget duracionWidget = SizedBox(
-            width: widget.anchoDerecho,
+            width: widget.anchoDerecho + conHoras,
             child: Text(textoDerecho, style: tiempo),
           );
           if (widget.permitirTiempoRestante) {
@@ -342,7 +465,7 @@ class _BarraProgresoPistaState extends State<BarraProgresoPista> {
           return Row(
             children: [
               SizedBox(
-                width: widget.anchoIzquierdo,
+                width: widget.anchoIzquierdo + conHoras,
                 child: Text(
                   formatMs(shown.round()),
                   style: tiempo,

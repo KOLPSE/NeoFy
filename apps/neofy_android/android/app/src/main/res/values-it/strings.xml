@@ -6,4 +6,6 @@
     <string name="reproducir">Riproduci</string>
     <string name="siguiente">Successivo</string>
     <string name="disponible">Disponibile sugli altri dispositivi</string>
+    <string name="atras15">Indietro di 15 secondi</string>
+    <string name="adelante30">Avanti di 30 secondi</string>
 </resources>

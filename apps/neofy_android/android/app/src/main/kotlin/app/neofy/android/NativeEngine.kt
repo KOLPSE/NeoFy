@@ -37,7 +37,8 @@ object NativeEngine {
         val json = ultimos[tipo] ?: return@mapNotNull null
         if (tipo != "estado" || !reproduciendo) return@mapNotNull json
         val e = JSONObject(json)
-        e.put("pos", e.optLong("pos") + SystemClock.elapsedRealtime() - instanteEstado).toString()
+        val pasado = (SystemClock.elapsedRealtime() - instanteEstado) * e.optDouble("vel", 1.0)
+        e.put("pos", e.optLong("pos") + pasado.toLong()).toString()
     }
 
     /** Hay una interfaz en pantalla. */
@@ -101,7 +102,7 @@ object NativeEngine {
     fun hay(tipo: String) = ultimos.containsKey(tipo)
 
     /** Evento del lado Kotlin, por el mismo camino que los del motor. */
-    fun publicar(json: String) = onEvent(json)
+    fun publicar(json: String) = repartir(json)
 
     /** Al volver la red se reintenta en el momento, sin sondear mientras no la hay. */
     fun vigilarRed(c: Context) {
@@ -119,10 +120,20 @@ object NativeEngine {
         })
     }
 
-    /** Lo llama el motor Rust desde sus hilos. */
+    private fun tipoDe(json: String) = Regex("\"t\":\"([a-z]+)\"").find(json)?.groupValues?.get(1)
+
+    /**
+     * Lo llama el motor Rust desde sus hilos. Con Premium puede estar sonando un
+     * episodio de YouTube: lo que Spotify diga de su propia cola no cuenta.
+     */
     @Suppress("unused")
     fun onEvent(json: String) {
-        val tipo = Regex("\"t\":\"([a-z]+)\"").find(json)?.groupValues?.get(1)
+        if (externo && tipoDe(json) in DE_LA_COLA) return
+        repartir(json)
+    }
+
+    private fun repartir(json: String) {
+        val tipo = tipoDe(json)
         if (tipo != null) {
             when (tipo) {
                 "desconectado" -> { ultimos.clear(); viva = false; reproduciendo = false }
@@ -165,6 +176,7 @@ object NativeEngine {
     /** Devuelve al sistema la memoria nativa ya liberada. */
     external fun nativeTrim()
 
+    private val DE_LA_COLA = setOf("pista", "estado", "posicion", "aleatorio", "repetir")
     private val ORDEN =
         listOf("conectado", "reconectando", "contexto", "pista", "aleatorio", "repetir", "volumen", "estado",
             "aqui", "cuenta", "temporizador")

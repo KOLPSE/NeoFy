@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:neofy_core/podcasts.dart';
 
 import '../core/idioma.dart';
 import '../core/web_api.dart';
+import '../core/youtube.dart' show itemDe;
 import 'ajustes.dart';
 import 'app.dart';
 import 'coleccion.dart';
+import 'episodio.dart';
 import 'menu.dart';
 import 'tema.dart';
 import 'widgets.dart';
@@ -297,9 +300,15 @@ class _Acceso extends StatelessWidget {
 
 /// Fila horizontal de tarjetas con titulo de seccion.
 class Estanteria extends StatelessWidget {
-  const Estanteria({super.key, required this.titulo, required this.items});
+  const Estanteria({super.key, required this.titulo, required this.items, this.detalleDe, this.progresoDe});
   final String titulo;
   final List<Item> items;
+
+  /// Segunda línea en lugar de la del elemento.
+  final String? Function(Item)? detalleDe;
+
+  /// Lo escuchado de un episodio, de 0 a 1: se ve sobre su carátula.
+  final double? Function(Item)? progresoDe;
 
   static const _lado = 148.0;
 
@@ -326,6 +335,8 @@ class Estanteria extends StatelessWidget {
               itemBuilder: (context, n) {
                 final i = items[n];
                 final artista = i.tipo == 'artist';
+                final detalle = detalleDe?.call(i) ?? i.subtitulo;
+                final progreso = progresoDe?.call(i);
                 return Semantics(
                   button: true,
                   child: Pulsable(
@@ -340,13 +351,19 @@ class Estanteria extends StatelessWidget {
                             ? CrossAxisAlignment.center
                             : CrossAxisAlignment.start,
                         children: [
-                          Portada(
-                            i.imagen,
-                            tam: _lado,
-                            radio: 6,
-                            circular: artista,
-                            semilla: i.uri,
-                            icono: iconoDe(i.tipo),
+                          Stack(
+                            children: [
+                              Portada(
+                                i.imagen,
+                                tam: _lado,
+                                radio: 6,
+                                circular: artista,
+                                semilla: i.uri,
+                                icono: iconoDe(i.tipo),
+                              ),
+                              if (progreso != null)
+                                Positioned(left: 8, right: 8, bottom: 8, child: BarraEpisodio(progreso)),
+                            ],
                           ),
                           const SizedBox(height: 10),
                           Text(
@@ -355,10 +372,10 @@ class Estanteria extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 15, height: 1.3, fontWeight: FontWeight.w500),
                           ),
-                          if (i.subtitulo.isNotEmpty) ...[
+                          if (detalle.isNotEmpty) ...[
                             const SizedBox(height: 2),
                             Text(
-                              i.subtitulo,
+                              detalle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 13, height: 1.3, color: c.onSurfaceVariant),
@@ -374,6 +391,31 @@ class Estanteria extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Episodios a medias, el último primero.
+class SeguirEscuchando extends StatelessWidget {
+  const SeguirEscuchando({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ServiciosScope.de(context);
+    return ValueListenableBuilder(
+      valueListenable: s.cambiosDeProgreso,
+      builder: (context, _, _) {
+        final items = [
+          for (final e in s.progreso?.aMedias.take(20) ?? const <ProgresoEpisodio>[]) itemDe(e.track),
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return Estanteria(
+          titulo: tr('Seguir escuchando'),
+          items: items,
+          detalleDe: (i) => estadoDelEpisodio(s.progreso!.de(i.uri)),
+          progresoDe: (i) => s.progreso!.de(i.uri)?.fraccion,
+        );
+      },
     );
   }
 }

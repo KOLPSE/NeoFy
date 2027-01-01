@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,9 +6,11 @@ import 'package:flutter/material.dart';
 import '../core/idioma.dart';
 import '../core/motor.dart';
 import '../core/web_api.dart';
+import '../core/youtube.dart' show pistaDe;
 import 'app.dart';
 import 'carpetas.dart';
 import 'coleccion.dart';
+import 'descargas.dart';
 import 'hoja.dart';
 import 'tema.dart';
 import 'version_youtube.dart';
@@ -201,6 +204,9 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
         },
       );
       final esPista = item.tipo == 'track';
+      final esEpisodio = item.tipo == 'episode';
+      final d = s.descargas;
+      final escuchado = s.progreso?.escuchado(item.uri) ?? false;
       final meGustan = item.uri == kMeGustan.uri;
       final propia = esPropia(s, item);
       // La que suena llega sin disco ni artista: se piden al pulsar.
@@ -225,7 +231,7 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
               if (s.motor.pista?.uri != item.uri)
                 accion(Icons.play_arrow_rounded, 'Reproducir', () {
                   if (item.suena) {
-                    s.motor.reproducirPistas([item.uri], primera: item.comoPista);
+                    abrirItem(pagina, item);
                   } else {
                     reproducirColeccion(s, item);
                   }
@@ -253,7 +259,26 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
                     );
                   },
                 ),
-              if (esPista && s.motor.usaLibre && s.youtube != null)
+              if (esEpisodio && s.progreso != null)
+                accion(
+                  escuchado ? Icons.remove_done_rounded : Icons.done_all_rounded,
+                  escuchado ? 'Marcar como no escuchado' : 'Marcar como escuchado',
+                  () => unawaited(
+                    s.progreso!.marcar(pistaDe(item), escuchado: !escuchado, ficha: s.api.fichas.conocida(item.uri)),
+                  ),
+                ),
+              if (esEpisodio && d != null)
+                if (d.enCurso(item.uri) != null)
+                  accion(Icons.stop_circle_outlined, 'Detener la descarga', () => d.parar(item.uri))
+                else if (d.tiene(item.uri))
+                  accion(Icons.download_done_rounded, 'Quitar la descarga', () => unawaited(quitarDescarga(pagina, item)))
+                else
+                  accion(
+                    Icons.download_for_offline_outlined,
+                    'Descargar',
+                    () => unawaited(descargarItem(pagina, item)),
+                  ),
+              if ((esEpisodio || esPista && s.motor.sinPremium) && s.youtube != null)
                 accion(
                   Icons.video_library_outlined,
                   'Elegir en YouTube',
@@ -263,6 +288,18 @@ Future<void> mostrarMenu(BuildContext context, Item item, {String? quitar, VoidC
                 accion(Icons.album_outlined, 'Ir al álbum', () => _abrir(pagina, album)),
                 accion(Icons.person_outline_rounded, 'Ir al artista', () => _abrir(pagina, artista)),
                 accion(Icons.info_outline_rounded, 'Créditos', () => _creditos(pagina, item)),
+              ],
+              if (esEpisodio) ...[
+                accion(
+                  Icons.podcasts_rounded,
+                  'Ir al pódcast',
+                  () => _abrir(pagina, () async {
+                    final uri = await s.api.programaDeEpisodio(item.uri);
+                    return uri == null ? null : s.api.elemento(uri);
+                  }),
+                ),
+                if (item.enlace case final enlace?)
+                  accion(Icons.open_in_new_rounded, 'Abrir en Spotify', () => s.motor.abrirUrl(enlace)),
               ],
               if (item.tipo == 'album' && item.artistaId != null)
                 accion(Icons.person_outline_rounded, 'Ir al artista', () => _abrir(pagina, artista)),

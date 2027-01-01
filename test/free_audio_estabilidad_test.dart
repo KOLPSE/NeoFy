@@ -78,6 +78,9 @@ class _SidecarSpy implements AudioSidecarClient {
   Future<void> seek(int positionMs) async {}
 
   @override
+  Future<void> setSpeed(double speed) async {}
+
+  @override
   Future<void> setVolume({required int volume, required bool muted}) async {}
 
   @override

@@ -96,6 +96,10 @@ enum Command {
     Seek {
         position_ms: u64,
     },
+    /// Velocidad de la pista que suena y de las siguientes, sin cambiar el tono.
+    SetSpeed {
+        speed: f32,
+    },
     SetVolume {
         volume: u8,
         #[serde(default)]
@@ -474,9 +478,18 @@ fn fetch_range_into_shared(
         let mut reader = response.into_reader();
         let mut buf = [0u8; STREAM_READ_SLICE];
         let mut cur_idx = start_idx;
+        let expected = if status == 206 && header_total.is_some() {
+            range_end.min(header_total.unwrap_or(0).saturating_sub(1)) + 1 - range_start
+        } else {
+            0
+        };
+        let mut received = 0u64;
 
         let read_failed: Option<String> = loop {
             match reader.read(&mut buf) {
+                Ok(0) if received < expected => {
+                    break Some("Conexión cortada a mitad de un tramo".to_string());
+                }
                 Ok(0) => {
                     if let Ok(mut state) = lock.lock() {
                         if !state.streaming_data.is_empty() || cur_idx == start_idx {
@@ -493,6 +506,7 @@ fn fetch_range_into_shared(
                     return;
                 }
                 Ok(n) => {
+                    received += n as u64;
                     let slice = if skip_bytes > 0 {
                         if (n as u64) <= skip_bytes {
                             skip_bytes -= n as u64;
@@ -790,6 +804,326 @@ impl MediaSource for HttpRangeSource {
     }
 }
 
+/// Un trozo (`moof` + `mdat`) de un MP4 con índice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fragment {
+    offset: u64,
+    start_ms: u64,
+}
+
+/// Índice (`sidx`) de un MP4 troceado, que es como YouTube sirve el audio.
+///
+/// Con una fuente en la que se puede saltar, symphonia recorre todos los trozos
+/// al abrir y otra vez al buscar un minuto. En un episodio de cinco horas eso
+/// es bajárselo entero. Con el índice se abre directamente el trozo que toca.
+#[derive(Debug, Clone)]
+struct FragmentIndex {
+    /// `ftyp` + `moov`: lo que hay que leer antes de cualquier trozo.
+    init: Arc<Vec<u8>>,
+    fragments: Arc<Vec<Fragment>>,
+    duration_ms: u64,
+}
+
+type SharedSource = Arc<Mutex<Box<dyn MediaSource>>>;
+
+const MAX_INIT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn be_u32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]))
+}
+
+fn be_u64(b: &[u8], at: usize) -> Option<u64> {
+    Some((u64::from(be_u32(b, at)?) << 32) | u64::from(be_u32(b, at + 4)?))
+}
+
+impl FragmentIndex {
+    /// Lee el principio del archivo. `None` si no es un MP4 con índice; en ese
+    /// caso hay que dejar que symphonia lo abra como siempre.
+    fn read(source: &mut dyn MediaSource) -> io::Result<Option<Self>> {
+        let mut init = Vec::new();
+        let mut pos = 0u64;
+        let mut has_moov = false;
+        for _ in 0..16 {
+            source.seek(SeekFrom::Start(pos))?;
+            let mut head = [0u8; 16];
+            if source.read_exact(&mut head).is_err() {
+                return Ok(None);
+            }
+            let kind = [head[4], head[5], head[6], head[7]];
+            if pos == 0 && &kind != b"ftyp" {
+                return Ok(None);
+            }
+            let size = match be_u32(&head, 0).unwrap_or(0) {
+                1 => be_u64(&head, 8).unwrap_or(0),
+                n => u64::from(n),
+            };
+            if size < 8 || &kind == b"mdat" || &kind == b"moof" {
+                return Ok(None);
+            }
+            if matches!(&kind, b"ftyp" | b"moov" | b"sidx") {
+                if size > MAX_INIT_BYTES {
+                    return Ok(None);
+                }
+                let mut body = vec![0u8; size as usize];
+                source.seek(SeekFrom::Start(pos))?;
+                source.read_exact(&mut body)?;
+                if &kind == b"sidx" {
+                    if !has_moov {
+                        return Ok(None);
+                    }
+                    return Self::from_sidx(source, init, &body, pos + size);
+                }
+                has_moov |= &kind == b"moov";
+                init.extend_from_slice(&body);
+            }
+            pos += size;
+        }
+        Ok(None)
+    }
+
+    fn from_sidx(
+        source: &mut dyn MediaSource,
+        init: Vec<u8>,
+        sidx: &[u8],
+        anchor: u64,
+    ) -> io::Result<Option<Self>> {
+        let parsed = (|| {
+            let timescale = u64::from(be_u32(sidx, 16)?).max(1);
+            let (first_offset, mut at) = if *sidx.get(8)? == 0 {
+                (u64::from(be_u32(sidx, 24)?), 28)
+            } else {
+                (be_u64(sidx, 28)?, 36)
+            };
+            let count = (be_u32(sidx, at)? & 0xffff) as usize;
+            at += 4;
+            let mut fragments = Vec::with_capacity(count);
+            let (mut offset, mut ticks) = (anchor + first_offset, 0u64);
+            for _ in 0..count {
+                let size = be_u32(sidx, at)?;
+                // Un índice que apunta a otros índices no lo usa YouTube.
+                if size & 0x8000_0000 != 0 {
+                    return None;
+                }
+                fragments.push(Fragment {
+                    offset,
+                    start_ms: ticks * 1000 / timescale,
+                });
+                offset += u64::from(size);
+                ticks += u64::from(be_u32(sidx, at + 4)?);
+                at += 12;
+            }
+            Some((fragments, ticks * 1000 / timescale))
+        })();
+        let Some((fragments, duration_ms)) = parsed else {
+            return Ok(None);
+        };
+        let Some(first) = fragments.first().copied() else {
+            return Ok(None);
+        };
+        // Si los trozos guardan posiciones absolutas no se pueden cambiar de sitio.
+        let mut moof = [0u8; 512];
+        source.seek(SeekFrom::Start(first.offset))?;
+        let mut read = 0;
+        while read < moof.len() {
+            match source.read(&mut moof[read..])? {
+                0 => break,
+                n => read += n,
+            }
+        }
+        let relative = moof[..read]
+            .windows(4)
+            .position(|w| w == b"tfhd")
+            .and_then(|i| be_u32(&moof[..read], i + 4))
+            .is_some_and(|flags| flags & 1 == 0);
+        if &moof[4..8] != b"moof" || !relative {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            init: Arc::new(init),
+            fragments: Arc::new(fragments),
+            duration_ms,
+        }))
+    }
+
+    fn fragment_at(&self, position_ms: u64) -> Fragment {
+        let next = self
+            .fragments
+            .partition_point(|f| f.start_ms <= position_ms);
+        self.fragments[next.saturating_sub(1)]
+    }
+
+    fn source_from(&self, base: &SharedSource, fragment: Fragment) -> FragmentedSource {
+        FragmentedSource {
+            init: Arc::clone(&self.init),
+            init_pos: 0,
+            base: Arc::clone(base),
+            pos: fragment.offset,
+        }
+    }
+}
+
+/// El archivo visto desde uno de sus trozos: la cabecera y, a continuación, ese
+/// trozo y los siguientes.
+struct FragmentedSource {
+    init: Arc<Vec<u8>>,
+    init_pos: usize,
+    base: SharedSource,
+    pos: u64,
+}
+
+impl Read for FragmentedSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.init_pos < self.init.len() {
+            let n = buf.len().min(self.init.len() - self.init_pos);
+            buf[..n].copy_from_slice(&self.init[self.init_pos..self.init_pos + n]);
+            self.init_pos += n;
+            return Ok(n);
+        }
+        let mut base = self
+            .base
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "Fuente bloqueada"))?;
+        base.seek(SeekFrom::Start(self.pos))?;
+        let n = base.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for FragmentedSource {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Se salta por el índice",
+        ))
+    }
+}
+
+impl MediaSource for FragmentedSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+const MIN_SPEED: f32 = 0.5;
+const MAX_SPEED: f32 = 3.0;
+
+/// Cambia la velocidad sin cambiar el tono de la voz (WSOLA).
+///
+/// Corta el audio en tramos cortos, se queda con más o menos tramos según la
+/// velocidad y los une donde las dos ondas más se parecen.
+struct TimeStretcher {
+    speed: f32,
+    sequence: usize,
+    seek_window: usize,
+    overlap: usize,
+    input: VecDeque<f32>,
+    output: VecDeque<f32>,
+    /// Final del tramo anterior, pendiente de fundirse con el siguiente.
+    tail: Vec<f32>,
+    skip_fraction: f64,
+}
+
+impl TimeStretcher {
+    fn new(sample_rate: u32, speed: f32) -> Self {
+        let frames = |ms: usize| sample_rate as usize * ms / 1000;
+        Self {
+            speed,
+            sequence: frames(50),
+            seek_window: frames(15),
+            overlap: frames(10),
+            input: VecDeque::new(),
+            output: VecDeque::new(),
+            tail: Vec::new(),
+            skip_fraction: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.input.clear();
+        self.output.clear();
+        self.tail.clear();
+        self.skip_fraction = 0.0;
+    }
+
+    fn step(&self) -> f64 {
+        f64::from(self.speed) * (self.sequence - self.overlap) as f64
+    }
+
+    /// Cuadros de entrada que hacen falta para sacar el siguiente tramo.
+    fn needed(&self) -> usize {
+        (self.step().ceil() as usize + 1).max(self.sequence) + self.seek_window
+    }
+
+    fn best_offset(&self, input: &[f32]) -> usize {
+        if self.tail.is_empty() {
+            return 0;
+        }
+        let score = |offset: usize, stride: usize| {
+            let (mut corr, mut energy) = (0.0f32, 1e-6f32);
+            for i in (0..self.overlap).step_by(stride) {
+                let a = self.tail[i * 2] + self.tail[i * 2 + 1];
+                let b = input[(offset + i) * 2] + input[(offset + i) * 2 + 1];
+                corr += a * b;
+                energy += b * b;
+            }
+            corr / energy.sqrt()
+        };
+        let best = |range: &mut dyn Iterator<Item = usize>, stride: usize| {
+            range
+                .map(|o| (o, score(o, stride)))
+                .fold((0usize, f32::MIN), |m, x| if x.1 > m.1 { x } else { m })
+                .0
+        };
+        // Primero a grandes pasos y luego fino alrededor del mejor.
+        let coarse = best(&mut (0..self.seek_window).step_by(8), 4);
+        best(
+            &mut (coarse.saturating_sub(7)..(coarse + 8).min(self.seek_window)),
+            2,
+        )
+    }
+
+    /// Saca los tramos que se puedan con lo que hay en `input`.
+    fn process(&mut self) {
+        while self.input.len() / OUTPUT_CHANNELS >= self.needed() {
+            let skip = self.step() + self.skip_fraction;
+            let whole = skip as usize;
+            self.skip_fraction = skip - whole as f64;
+            self.input.make_contiguous();
+            let (input, _) = self.input.as_slices();
+            let start = self.best_offset(input);
+            let tramo = &input[start * 2..(start + self.sequence) * 2];
+            let fade = if self.tail.is_empty() { 0 } else { self.overlap };
+            for i in 0..fade {
+                let t = (i as f32 + 0.5) / self.overlap as f32;
+                for c in 0..OUTPUT_CHANNELS {
+                    let k = i * 2 + c;
+                    self.output
+                        .push_back(self.tail[k] * (1.0 - t) + tramo[k] * t);
+                }
+            }
+            let end = (self.sequence - self.overlap) * 2;
+            self.output.extend(&tramo[fade * 2..end]);
+            self.tail.clear();
+            self.tail.extend_from_slice(&tramo[end..]);
+            self.input.drain(..whole * OUTPUT_CHANNELS);
+        }
+    }
+
+    /// Al terminar la pista queda menos de un tramo: suena tal cual.
+    fn flush(&mut self) {
+        self.process();
+        if !self.tail.is_empty() {
+            self.output.extend(self.tail.drain(..));
+        }
+        self.input.clear();
+    }
+}
+
 /// Remuestreador lineal ligero de pares estereo `src_rate -> dst_rate`.
 struct StereoResampler {
     src_rate: u32,
@@ -886,35 +1220,64 @@ struct AudioDeck {
     duration_ms: u64,
     position_frames: u64,
     eof: bool,
+    fragmented: Option<(FragmentIndex, SharedSource)>,
+    /// Solo si alguna vez ha sonado a otra velocidad.
+    stretcher: Option<TimeStretcher>,
+    position_fraction: f64,
+}
+
+fn probe_format(
+    source: Box<dyn MediaSource>,
+    hint_ext: Option<&str>,
+) -> Result<Box<dyn FormatReader>, SymphoniaError> {
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_ext {
+        hint.with_extension(ext);
+    }
+    let mss = MediaSourceStream::new(source, Default::default());
+    symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
+            &MetadataOptions::default(),
+        )
+        .map(|probed| probed.format)
 }
 
 impl AudioDeck {
     fn from_source(
         track_id: String,
-        source: Box<dyn MediaSource>,
+        mut source: Box<dyn MediaSource>,
         hint_ext: Option<&str>,
         output_sample_rate: u32,
         start_ms: u64,
     ) -> Result<Self, StreamOpenError> {
-        let mut hint = Hint::new();
-        if let Some(ext) = hint_ext {
-            hint.with_extension(ext);
-        }
-
-        let mss = MediaSourceStream::new(source, Default::default());
-        let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions {
-                    enable_gapless: true,
-                    ..Default::default()
-                },
-                &MetadataOptions::default(),
-            )
-            .map_err(|e| StreamOpenError::from_probe_error(&e))?;
-
-        let format = probed.format;
+        let index = if source.is_seekable() {
+            let found = FragmentIndex::read(source.as_mut())
+                .map_err(|e| StreamOpenError::from_probe_error(&SymphoniaError::IoError(e)))?;
+            source
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| StreamOpenError::Io(e.to_string()))?;
+            found
+        } else {
+            None
+        };
+        let (format, fragmented) = match index {
+            Some(index) => {
+                let base: SharedSource = Arc::new(Mutex::new(source));
+                let from = index.source_from(&base, index.fragment_at(0));
+                (
+                    probe_format(Box::new(from), hint_ext),
+                    Some((index, base)),
+                )
+            }
+            None => (probe_format(source, hint_ext), None),
+        };
+        let format = format.map_err(|e| StreamOpenError::from_probe_error(&e))?;
         let track = format
             .tracks()
             .iter()
@@ -931,6 +1294,7 @@ impl AudioDeck {
             .max(1);
 
         let duration_ms = match (track.codec_params.n_frames, track.codec_params.time_base) {
+            _ if fragmented.is_some() => fragmented.as_ref().map_or(0, |(i, _)| i.duration_ms),
             (Some(frames), Some(tb)) => {
                 let time = tb.calc_time(frames);
                 time.seconds * 1000 + (time.frac * 1000.0).round() as u64
@@ -959,6 +1323,9 @@ impl AudioDeck {
             duration_ms,
             position_frames: 0,
             eof: false,
+            fragmented,
+            stretcher: None,
+            position_fraction: 0.0,
         };
 
         if start_ms > 0 {
@@ -978,6 +1345,29 @@ impl AudioDeck {
         self.output_sample_rate = new_rate;
         self.resampler = StereoResampler::new(self.sample_rate, new_rate);
         self.pending_pcm.clear();
+        self.stretcher = self
+            .stretcher
+            .as_ref()
+            .map(|s| TimeStretcher::new(new_rate, s.speed));
+    }
+
+    fn speed(&self) -> f32 {
+        self.stretcher.as_ref().map_or(1.0, |s| s.speed)
+    }
+
+    fn set_speed(&mut self, speed: f32) {
+        let speed = if speed.is_finite() {
+            speed.clamp(MIN_SPEED, MAX_SPEED)
+        } else {
+            1.0
+        };
+        match self.stretcher.as_mut() {
+            Some(s) => s.speed = speed,
+            None if (speed - 1.0).abs() > 0.001 => {
+                self.stretcher = Some(TimeStretcher::new(self.output_sample_rate, speed));
+            }
+            None => {}
+        }
     }
 
     fn position_ms(&self) -> u64 {
@@ -985,6 +1375,9 @@ impl AudioDeck {
     }
 
     fn seek(&mut self, position_ms: u64) -> Result<(), String> {
+        if self.fragmented.is_some() {
+            return self.seek_fragment(position_ms);
+        }
         let secs = position_ms / 1000;
         let frac = (position_ms % 1000) as f64 / 1000.0;
         self.format
@@ -996,11 +1389,43 @@ impl AudioDeck {
                 },
             )
             .map_err(|e| format!("Seek fallo: {e}"))?;
+        self.restart_at(position_ms);
+        Ok(())
+    }
+
+    fn restart_at(&mut self, position_ms: u64) {
         self.decoder.reset();
         self.resampler.reset();
         self.pending_pcm.clear();
+        if let Some(s) = self.stretcher.as_mut() {
+            s.reset();
+        }
         self.eof = false;
         self.position_frames = (position_ms * self.output_sample_rate as u64) / 1000;
+        self.position_fraction = 0.0;
+    }
+
+    /// Abre el trozo que contiene ese minuto y descarta lo que haya antes.
+    fn seek_fragment(&mut self, position_ms: u64) -> Result<(), String> {
+        let Some((index, base)) = self.fragmented.as_ref() else {
+            return Ok(());
+        };
+        let target = position_ms.min(index.duration_ms);
+        let fragment = index.fragment_at(target);
+        let source = index.source_from(base, fragment);
+        self.format = probe_format(Box::new(source), Some("m4a"))
+            .map_err(|e| format!("Seek fallo: {e}"))?;
+        self.restart_at(target);
+        let mut discard = ((target - fragment.start_ms) * u64::from(self.output_sample_rate)
+            / 1000) as usize
+            * OUTPUT_CHANNELS;
+        while discard > 0 && !self.eof {
+            self.decode_until(discard.min(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS * 8))
+                .map_err(|e| format!("Seek fallo: {e}"))?;
+            let n = discard.min(self.pending_pcm.len());
+            self.pending_pcm.drain(..n);
+            discard -= n;
+        }
         Ok(())
     }
 
@@ -1074,6 +1499,9 @@ impl AudioDeck {
     fn read_frames(&mut self, frames: usize, out: &mut Vec<f32>) -> Result<usize, String> {
         out.clear();
         let wanted_samples = frames * OUTPUT_CHANNELS;
+        if self.stretcher.is_some() {
+            return self.read_stretched(wanted_samples, out);
+        }
         self.decode_until(wanted_samples)?;
 
         let avail = self.pending_pcm.len().min(wanted_samples);
@@ -1082,6 +1510,40 @@ impl AudioDeck {
         out.extend(self.pending_pcm.drain(..take_samples));
         self.position_frames += actual_frames as u64;
         Ok(actual_frames)
+    }
+}
+
+impl AudioDeck {
+    /// Como [`read_frames`](Self::read_frames), a otra velocidad. La posición
+    /// avanza en segundos del episodio, no en los que tarda en oírse.
+    fn read_stretched(&mut self, wanted: usize, out: &mut Vec<f32>) -> Result<usize, String> {
+        let Some(mut s) = self.stretcher.take() else {
+            return Ok(0);
+        };
+        let mut result = Ok(());
+        while s.output.len() < wanted {
+            let falta = s.needed() * OUTPUT_CHANNELS;
+            if s.input.len() < falta {
+                result = self.decode_until(falta - s.input.len());
+                if result.is_err() {
+                    break;
+                }
+                s.input.extend(self.pending_pcm.drain(..));
+            }
+            if s.input.len() < falta {
+                s.flush();
+                break;
+            }
+            s.process();
+        }
+        let samples = s.output.len().min(wanted) / OUTPUT_CHANNELS * OUTPUT_CHANNELS;
+        out.extend(s.output.drain(..samples));
+        let frames = samples / OUTPUT_CHANNELS;
+        let advance = frames as f64 * f64::from(s.speed) + self.position_fraction;
+        self.position_frames += advance as u64;
+        self.position_fraction = advance.fract();
+        self.stretcher = Some(s);
+        result.map(|()| frames)
     }
 }
 
@@ -1768,6 +2230,7 @@ fn run_loop(rx: Receiver<Command>) {
     let mut volume_pct: u8 = 100;
     let mut muted = false;
     let mut default_crossfade_ms: u32 = 0;
+    let mut speed: f32 = 1.0;
 
     let mut scratch_a = Vec::with_capacity(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS);
     let mut scratch_b = Vec::with_capacity(FRAME_BLOCK_FRAMES * OUTPUT_CHANNELS);
@@ -1786,6 +2249,7 @@ fn run_loop(rx: Receiver<Command>) {
                     if let Some(seek_ms) = pending_seek_ms.take() {
                         let _ = deck.seek(seek_ms);
                     }
+                    deck.set_speed(speed);
                     let dur = deck.duration_ms;
                     let pos = deck.position_ms();
                     let tid = deck.track_id.clone();
@@ -1948,6 +2412,12 @@ fn run_loop(rx: Receiver<Command>) {
                         s.set_gain(gain);
                     }
                 }
+                Command::SetSpeed { speed: wanted } => {
+                    speed = wanted;
+                    if let Some(deck) = active.as_mut() {
+                        deck.set_speed(speed);
+                    }
+                }
                 Command::SetCrossfade {
                     enabled,
                     duration_ms,
@@ -2075,7 +2545,8 @@ fn run_loop(rx: Receiver<Command>) {
                         continue;
                     }
 
-                    if let Some(deck) = cached {
+                    if let Some(mut deck) = cached {
+                        deck.set_speed(speed);
                         let dur = deck.duration_ms;
                         let pos = deck.position_ms();
                         active = Some(deck);
@@ -2347,7 +2818,11 @@ fn run_loop(rx: Receiver<Command>) {
                     position_ms: deck.position_ms(),
                     duration_ms: deck.duration_ms,
                     crossfade_active: false,
-                    output_latency_ms: sink.as_ref().map(|s| s.output_latency_ms()).unwrap_or(0),
+                    // A otra velocidad, lo que queda por oír son más o menos
+                    // segundos del episodio.
+                    output_latency_ms: (sink.as_ref().map(|s| s.output_latency_ms()).unwrap_or(0)
+                        as f64
+                        * f64::from(deck.speed())) as u64,
                 });
                 last_emit = Instant::now();
             }
@@ -2427,6 +2902,191 @@ mod tests {
             out.extend_from_slice(&sample.to_le_bytes());
         }
         out
+    }
+
+    /// MP4 troceado como los de YouTube: AAC en silencio, trozos de ~10 s y
+    /// relleno para que pesen lo mismo que los de verdad.
+    fn build_fragmented_m4a(fragments: u32) -> Vec<u8> {
+        const FRAMES: u32 = 430;
+        const AAC: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        fn words(w: &[u32]) -> Vec<u8> {
+            w.iter().flat_map(|x| x.to_be_bytes()).collect()
+        }
+        let identity = [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
+        let mut mvhd = words(&[0, 0, 0, 44_100, 0, 0x10000, 0x0100_0000, 0, 0]);
+        mvhd.extend(words(&identity));
+        mvhd.extend(words(&[0, 0, 0, 0, 0, 0, 2]));
+        let mut tkhd = words(&[7, 0, 0, 1, 0, 0, 0, 0, 0, 0x0100_0000]);
+        tkhd.extend(words(&identity));
+        tkhd.extend(words(&[0, 0]));
+        let mdhd = words(&[0, 0, 0, 44_100, 0, 0x55c4_0000]);
+        let mut hdlr = words(&[0, 0]);
+        hdlr.extend_from_slice(b"soun");
+        hdlr.extend(words(&[0, 0, 0]));
+        hdlr.push(0);
+        let esds: Vec<u8> = [
+            &[0u8, 0, 0, 0, 3, 25, 0, 1, 0, 4, 17, 0x40, 0x15][..],
+            &[0, 0, 0, 0, 1, 0xf4, 0, 0, 1, 0xf4, 0],
+            &[5, 2, 0x12, 0x10, 6, 1, 2],
+        ]
+        .concat();
+        let mut mp4a = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        mp4a.extend(words(&[0, 0, 0x0002_0010, 0, 44_100 << 16]));
+        mp4a.extend(atom(b"esds", &esds));
+        let mut stsd = words(&[0, 1]);
+        stsd.extend(atom(b"mp4a", &mp4a));
+        let stbl = [
+            atom(b"stsd", &stsd),
+            atom(b"stts", &words(&[0, 0])),
+            atom(b"stsc", &words(&[0, 0])),
+            atom(b"stsz", &words(&[0, 0, 0])),
+            atom(b"stco", &words(&[0, 0])),
+        ]
+        .concat();
+        let dref = [words(&[0, 1]), atom(b"url ", &words(&[1]))].concat();
+        let minf = [
+            atom(b"smhd", &words(&[0, 0])),
+            atom(b"dinf", &atom(b"dref", &dref)),
+            atom(b"stbl", &stbl),
+        ]
+        .concat();
+        let mdia = [atom(b"mdhd", &mdhd), atom(b"hdlr", &hdlr), atom(b"minf", &minf)].concat();
+        let trak = [atom(b"tkhd", &tkhd), atom(b"mdia", &mdia)].concat();
+        let mvex = atom(b"trex", &words(&[0, 1, 1, 1024, 0, 0]));
+        let moov = [atom(b"mvhd", &mvhd), atom(b"trak", &trak), atom(b"mvex", &mvex)].concat();
+
+        let media = |n: u32| {
+            let traf = |offset: u32| {
+                let tfhd = atom(b"tfhd", &words(&[0x2_0010, 1, AAC.len() as u32]));
+                let trun = atom(b"trun", &words(&[1, FRAMES, offset]));
+                [tfhd, trun].concat()
+            };
+            let moof = |offset: u32| {
+                let mfhd = atom(b"mfhd", &words(&[0, n + 1]));
+                atom(b"moof", &[mfhd, atom(b"traf", &traf(offset))].concat())
+            };
+            let offset = moof(0).len() as u32 + 8;
+            let mut data = AAC.repeat(FRAMES as usize);
+            data.resize(160_000, 0);
+            [moof(offset), atom(b"mdat", &data)].concat()
+        };
+        let size = media(0).len() as u32;
+        let mut sidx = words(&[0, 1, 44_100, 0, 0, fragments]);
+        for _ in 0..fragments {
+            sidx.extend(words(&[size, FRAMES * 1024, 0x9000_0000]));
+        }
+        let mut out = atom(b"ftyp", b"dash\0\0\0\0iso6mp41");
+        out.extend(atom(b"moov", &moov));
+        out.extend(atom(b"sidx", &sidx));
+        for n in 0..fragments {
+            out.extend(media(n));
+        }
+        out
+    }
+
+    /// Cuenta lo que se lee, que es lo que habría que descargar.
+    struct CountingSource {
+        inner: MemorySource,
+        read: Arc<AtomicU64>,
+    }
+
+    impl Read for CountingSource {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.fetch_add(n as u64, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountingSource {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    impl MediaSource for CountingSource {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+
+        fn byte_len(&self) -> Option<u64> {
+            self.inner.byte_len()
+        }
+    }
+
+    #[test]
+    fn a_long_episode_opens_and_seeks_without_reading_it_all() {
+        let bytes = build_fragmented_m4a(1100); // ~3 horas, 176 MB
+        let read = Arc::new(AtomicU64::new(0));
+        let mut deck = AudioDeck::from_source(
+            "ep".to_string(),
+            Box::new(CountingSource {
+                inner: MemorySource::new(bytes),
+                read: Arc::clone(&read),
+            }),
+            Some("m4a"),
+            48_000,
+            0,
+        )
+        .unwrap();
+        assert!((10_980_000..10_990_000).contains(&deck.duration_ms), "{}", deck.duration_ms);
+        assert!(read.load(Ordering::Relaxed) < 200_000, "{read:?}");
+
+        deck.seek(9_000_000).unwrap();
+        assert_eq!(deck.position_ms(), 9_000_000);
+        assert!(read.load(Ordering::Relaxed) < 1_000_000, "{read:?}");
+
+        // Lo que queda desde ahí es exactamente lo que falta para el final.
+        let target = deck.duration_ms - 25_300;
+        deck.seek(target).unwrap();
+        let (mut frames, mut out) = (0u64, Vec::new());
+        loop {
+            match deck.read_frames(FRAME_BLOCK_FRAMES, &mut out).unwrap() {
+                0 => break,
+                n => frames += n as u64,
+            }
+        }
+        let left = frames * 1000 / 48_000;
+        assert!((25_200..25_400).contains(&left), "{left}");
+        assert!(deck.position_ms().abs_diff(deck.duration_ms) < 100);
+
+        deck.seek(1_000).unwrap();
+        assert!(deck.read_frames(FRAME_BLOCK_FRAMES, &mut out).unwrap() > 0);
+    }
+
+    #[test]
+    fn speed_changes_duration_but_not_pitch() {
+        for speed in [0.8f32, 1.25, 1.5, 2.0] {
+            let mut deck = AudioDeck::from_source(
+                "voz".to_string(),
+                Box::new(MemorySource::new(build_wav_mono_pcm(44_100, 6_000))),
+                Some("wav"),
+                48_000,
+                0,
+            )
+            .unwrap();
+            deck.set_speed(speed);
+            let (mut left, mut out) = (Vec::new(), Vec::new());
+            while deck.read_frames(FRAME_BLOCK_FRAMES, &mut out).unwrap() > 0 {
+                left.extend(out.iter().step_by(2).copied());
+            }
+            let seconds = left.len() as f32 / 48_000.0;
+            assert!((seconds - 6.0 / speed).abs() < 0.12, "{speed}: {seconds}");
+            assert!(deck.position_ms().abs_diff(6_000) < 200, "{speed}: {}", deck.position_ms());
+            // El tono de prueba es de 440 Hz y debe seguir siéndolo.
+            let middle = &left[48_000..96_000];
+            let rises = middle.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!((434..=446).contains(&rises), "{speed}: {rises} Hz");
+            // Sin chasquidos en las uniones.
+            let jump = middle.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.06, "{speed}: {jump}");
+        }
     }
 
     #[test]

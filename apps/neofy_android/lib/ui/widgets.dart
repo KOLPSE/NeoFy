@@ -12,6 +12,7 @@ import '../core/paginador.dart';
 import '../core/portadas.dart';
 import '../core/web_api.dart';
 import 'app.dart';
+import 'episodio.dart' show BarraEpisodio;
 import 'tema.dart';
 
 IconData iconoDe(String tipo) => switch (tipo) {
@@ -718,6 +719,7 @@ class FilaItem extends StatelessWidget {
     this.activa = false,
     this.sonando = false,
     this.sangria = 0,
+    this.progreso,
   });
 
   FilaItem.deItem(
@@ -729,6 +731,7 @@ class FilaItem extends StatelessWidget {
     this.activa = false,
     this.sonando = false,
     this.sangria = 0,
+    this.progreso,
     bool conTipo = true,
     String? numero,
     String? detalle,
@@ -755,6 +758,9 @@ class FilaItem extends StatelessWidget {
   final bool activa;
   final bool sonando;
   final double sangria;
+
+  /// Lo que se lleva escuchado de un episodio, de 0 a 1.
+  final double? progreso;
 
   @override
   Widget build(BuildContext context) {
@@ -804,6 +810,10 @@ class FilaItem extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 14, height: 1.3, color: c.onSurfaceVariant),
                         ),
+                      ],
+                      if (progreso case final p?) ...[
+                        const SizedBox(height: 6),
+                        BarraEpisodio(p),
                       ],
                     ],
                   ),

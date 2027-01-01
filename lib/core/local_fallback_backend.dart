@@ -8,6 +8,8 @@ import 'audio_stream_resolver.dart';
 import 'descargas_free.dart';
 import 'models.dart';
 import 'playback_backend.dart';
+import 'podcast_matcher.dart';
+import 'podcasts.dart';
 import 'precarga_pistas.dart';
 import 'sesion_youtube.dart';
 import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
@@ -19,7 +21,7 @@ import 'track_matcher.dart';
 /// en caliente: empareja cada pista con YouTube Music y reproduce su audio
 /// mediante `audio-fallback-sidecar` manteniendo cola, shuffle, repeat, volumen
 /// y crossfade sin depender de `librespot`.
-class LocalFallbackBackend implements PlaybackBackend {
+class LocalFallbackBackend implements PlaybackBackend, MotorDePodcasts {
   LocalFallbackBackend({
     required this._api,
     required this._config,
@@ -30,6 +32,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     required this._onEstado,
     required void Function(String message) onError,
     this._onSinAudio,
+    this._onElegirEpisodio,
+    this._progreso,
     this.onTrackStarted,
     this._sesion,
     this._registro,
@@ -50,6 +54,13 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   /// Canción que no tiene audio en YouTube; `null` cuando ya no importa.
   final void Function(Track? pista)? _onSinAudio;
+
+  /// Hay episodios parecidos pero ninguno seguro: lo decide quien escucha.
+  final void Function(Track episodio)? _onElegirEpisodio;
+  final ProgresoPodcasts? _progreso;
+
+  @override
+  Future<bool> Function(Track siguiente, String? contexto)? relevo;
   final void Function(Track track)? onTrackStarted;
   final SesionYouTube? _sesion;
   final RegistroDeArranque? _registro;
@@ -63,6 +74,7 @@ class LocalFallbackBackend implements PlaybackBackend {
   /// Para las filas solo [visible]s basta con emparejarla, salvo que YouTube
   /// esté obligando a usar la vía lenta.
   void prepararPista(Track pista, {bool visible = false}) {
+    // Pasar el ratón por una lista de episodios no debe lanzar búsquedas.
     if (pista.isEpisode) return;
     if (pista.id.isEmpty || pista.isLocal || TrackCatalog.esMarcador(pista)) {
       return;
@@ -81,12 +93,32 @@ class LocalFallbackBackend implements PlaybackBackend {
     });
   }
 
+  /// Solo localiza el vídeo: pedir ya su dirección no sirve de nada si el
+  /// episodio que suena dura horas, porque caduca antes.
+  void _prepararEpisodio(Track episodio) {
+    if (episodio.id.isEmpty || TrackCatalog.esMarcador(episodio)) return;
+    if (_descargas?.de(episodio.id) != null) return;
+    _precargas.pedir(episodio.id, () async {
+      try {
+        await _matcher.resolveTrack(episodio);
+      } on YouTubeNoResponde {
+        // Se vuelve a preguntar cuando le toque sonar.
+      }
+    });
+  }
+
+  @override
+  Future<void> fijarVelocidad(double velocidad) async {
+    if (_currentTrack?.isEpisode ?? false) await _sidecar.setSpeed(velocidad);
+  }
+
   /// Una elección invalida la copia anterior y cualquier mezcla preparada
   /// con ella. Si se estaba escuchando la pista, arranca la nueva desde cero.
+  /// Un episodio que no esté en la cola lo abre quien llama, con su programa.
   Future<void> cambiarVersion(Track pista, InnertubeTrackCandidate? opcion) async {
     await _matcher.elegir(pista, opcion);
     final d = _descargas;
-    if (d != null && !pista.isEpisode &&
+    if (d != null &&
         (opcion == null || d.de(pista.id)?.match.videoId != opcion.videoId)) {
       await d.descartar(pista.id);
     }
@@ -96,14 +128,17 @@ class LocalFallbackBackend implements PlaybackBackend {
       _preparada = null;
       _revisionPreparacion++;
     }
-    // Elegir una versión es querer oírla: suena ya, esté o no en marcha. Los
-    // episodios los arranca su propia ficha.
-    final escuchar = opcion != null && !pista.isEpisode;
+    // Elegir una versión es querer oírla: suena ya, esté o no en marcha.
+    final escuchar = opcion != null;
     if (escuchar) {
       _marcarSinAudio(null);
       if (_currentTrack?.uri != pista.uri) {
         final i = _contextTracks.indexWhere((t) => t.uri == pista.uri);
-        if (i < 0) return playTrack(pista.uri, pista: pista);
+        if (i < 0) {
+          return pista.isEpisode
+              ? null
+              : playTrack(pista.uri, pista: pista);
+        }
         _contextIndex = i;
         _deLaCola = false;
         _currentTrack = _contextTracks[i];
@@ -111,7 +146,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     if (_currentTrack?.uri != pista.uri) return;
     final gen = ++_playGeneration;
-    final reanudar = escuchar || (_isPlaying && !pista.isEpisode);
+    final reanudar = escuchar || _isPlaying;
     _isPlaying = false;
     _positionMs = 0;
     _activeVideoId = null;
@@ -186,6 +221,11 @@ class LocalFallbackBackend implements PlaybackBackend {
   int _diferenciaDuracionMs = 0;
   bool _shuffle = false;
   bool _smartShuffle = false;
+
+  bool get _esPrograma => _contextUri?.startsWith('spotify:show:') ?? false;
+
+  /// Un programa se escucha en orden aunque la música vaya en aleatorio.
+  bool get _barajar => _shuffle && !_esPrograma;
   String _repeat = 'off';
   int? _volumenAntesDeMutear;
 
@@ -260,7 +300,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       contextUri,
       offset: offset,
       offsetUri: offsetUri,
-      minimoPistas: _shuffle && offset == null && (offsetUri == null || offsetUri.isEmpty)
+      minimoPistas: _barajar && offset == null && (offsetUri == null || offsetUri.isEmpty)
           ? 200
           : 1,
     );
@@ -283,12 +323,12 @@ class LocalFallbackBackend implements PlaybackBackend {
       startIdx = found;
     } else if (offset != null && offset >= 0 && offset < pistas.length) {
       startIdx = offset;
-    } else if (_shuffle) {
+    } else if (_barajar) {
       startIdx = _random.nextInt(pistas.length);
     }
 
     _originalContext = List<Track>.of(pistas);
-    if (_shuffle) {
+    if (_barajar) {
       _contextTracks = _barajarManteniendoPrimero(pistas, startIdx);
       _contextIndex = 0;
     } else {
@@ -364,6 +404,28 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   @override
+  Future<void> playPrograma({
+    required String programaUri,
+    required List<Track> episodios,
+    required int desde,
+  }) async {
+    if (episodios.isEmpty) return;
+    final gen = ++_playGeneration;
+    _catalog.registrarTodas(episodios);
+    _contextUri = programaUri;
+    _userUpNext.clear();
+    _originalContext = List<Track>.of(episodios);
+    _contextTracks = List<Track>.of(episodios);
+    _contextIndex = desde.clamp(0, episodios.length - 1);
+    _currentTrack = _contextTracks[_contextIndex];
+    _deLaCola = false;
+    await _reproducirPistaActual(startMs: 0, gen: gen);
+  }
+
+  /// Minuto en el que se dejó un episodio; las canciones empiezan siempre.
+  int _inicioDe(Track t) => t.isEpisode ? _progreso?.reanudarEn(t) ?? 0 : 0;
+
+  @override
   Future<void> seedAndResume({
     Track? track,
     int positionMs = 0,
@@ -403,7 +465,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       _contextIndex = 0;
       _currentTrack = lista.first;
       _deLaCola = false;
-      _positionMs = positionMs;
+      _positionMs = positionMs > 0 ? positionMs : _inicioDe(lista.first);
       _durationMs = lista.first.durationMs;
       _emitirEstado();
 
@@ -421,7 +483,9 @@ class LocalFallbackBackend implements PlaybackBackend {
         await _reproducirPistaActual(startMs: positionMs, gen: gen);
       } else {
         // Al abrir NeoFy, la última canción queda lista para el primer clic.
-        prepararPista(lista.first);
+        lista.first.isEpisode
+            ? _prepararEpisodio(lista.first)
+            : prepararPista(lista.first);
       }
     } else if (autoPlay && contextUri != null && contextUri.isNotEmpty) {
       await playContext(contextUri);
@@ -439,8 +503,14 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     // El proceso también se arranca al precalentar. Sin pista cargada,
     // resume dejaría la barra avanzando en silencio tras un bloqueo.
+    // Tras una noche en pausa la dirección del episodio ya no vale: se pide
+    // otra antes de seguir, en el mismo segundo.
+    final caducado =
+        (_currentTrack?.isEpisode ?? false) &&
+        (_caducaStream?.isBefore(DateTime.now()) ?? false);
     if (_currentTrack != null &&
         _activeVideoId != null &&
+        !caducado &&
         _sidecar.isRunning &&
         _posicionAlPerderSalida == null) {
       await _sidecar.resume();
@@ -470,6 +540,12 @@ class LocalFallbackBackend implements PlaybackBackend {
   Future<void> next() async {
     final gen = ++_playGeneration;
     if (!_avanzarPunteroSiguiente()) return _pararAlPrincipio();
+    final siguiente = _currentTrack;
+    final relevo = this.relevo;
+    if (relevo != null && siguiente != null) {
+      if (await relevo(siguiente, _contextUri)) return;
+      if (gen != _playGeneration) return;
+    }
     await _reproducirPistaActual(startMs: 0, gen: gen);
   }
 
@@ -591,7 +667,7 @@ class LocalFallbackBackend implements PlaybackBackend {
               _contextIndex < _contextTracks.length
           ? _contextTracks[_contextIndex]
           : _currentTrack;
-      if (on) {
+      if (on && !_esPrograma) {
         final anchorIdx = actual == null
             ? 0
             : _originalContext.indexWhere((t) => t.uri == actual.uri);
@@ -818,7 +894,7 @@ class LocalFallbackBackend implements PlaybackBackend {
       ];
       if (nuevas.isEmpty) return;
       _originalContext = <Track>[..._originalContext, ...nuevas];
-      if (_shuffle) {
+      if (_barajar) {
         final barajadas = List<Track>.of(nuevas)..shuffle(_random);
         _contextTracks = <Track>[..._contextTracks, ...barajadas];
       } else {
@@ -851,7 +927,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         pistas[idx] = _currentTrack!;
       }
       _originalContext = List<Track>.of(pistas);
-      if (_shuffle) {
+      if (_barajar) {
         _contextTracks = _barajarManteniendoPrimero(pistas, idx);
         _contextIndex = 0;
       } else {
@@ -975,6 +1051,54 @@ class LocalFallbackBackend implements PlaybackBackend {
     _onError(acceso.mensaje);
   }
 
+  /// Cuándo deja de valer la dirección que está sonando.
+  DateTime? _caducaStream;
+  bool _velocidadCambiada = false;
+
+  /// Los episodios van a la velocidad elegida y las canciones a la suya.
+  Future<void> _ajustarVelocidad(Track track) async {
+    final velocidad = track.isEpisode ? _config.velocidadPodcasts : 1.0;
+    if (velocidad == 1 && !_velocidadCambiada) return;
+    _velocidadCambiada = velocidad != 1;
+    await _sidecar.setSpeed(velocidad);
+  }
+
+  /// El episodio no se puede oír todavía: se dice por qué y se queda en su
+  /// sitio. Dentro de una lista con música, sigue la lista.
+  Future<void> _episodioSinAudio(Track track, int gen) async {
+    final elegido = await _matcher.cache.elegida(track.uri);
+    final busqueda = _matcher.podcasts?.conocido(track.uri);
+    if (gen != _playGeneration) return;
+    final estado = elegido != null
+        ? EstadoEpisodio.encontrado
+        : busqueda?.estado ?? EstadoEpisodio.noEsta;
+    if (estado != EstadoEpisodio.encontrado) _marcarSinAudio(track);
+    if (!_esPrograma && _contextTracks.length > 1) {
+      return _saltarTrasFalloPista(gen);
+    }
+    _isPlaying = false;
+    if (_sidecar.isRunning) await _sidecar.stopPlayback();
+    if (gen != _playGeneration) return;
+    _emitirEstado();
+    switch (estado) {
+      case EstadoEpisodio.encontrado:
+        _onError('YouTube no ha dado el audio. Vuelve a intentarlo.');
+      case EstadoEpisodio.dudoso:
+        _onElegirEpisodio?.call(track);
+      case EstadoEpisodio.noEsta:
+        break;
+    }
+  }
+
+  void _pausarSinRespuesta(int gen) {
+    if (gen != _playGeneration) return;
+    _isPlaying = false;
+    _activeVideoId = null;
+    if (_sidecar.isRunning) unawaited(_sidecar.stopPlayback());
+    _emitirEstado();
+    _onError('YouTube no responde. Comprueba tu conexión y vuelve a intentarlo.');
+  }
+
   Future<void> _reproducirPistaActual({
     required int startMs,
     required int gen,
@@ -994,6 +1118,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
     final track = _currentTrack;
     if (track == null) return;
+    if (startMs == 0) startMs = _inicioDe(track);
 
     final yaPreparada = (startMs == 0 &&
             _preparandoId == track.id &&
@@ -1005,6 +1130,8 @@ class LocalFallbackBackend implements PlaybackBackend {
     _limpiarAccesoYouTube();
     _reintentoSalida?.cancel();
     _reintentosCuracion = 0;
+    _cortesEpisodio = 0;
+    _caducaStream = null;
     _preparandoId = null;
     _preparada = null;
     _prefetchedTrackIds.clear();
@@ -1032,17 +1159,13 @@ class LocalFallbackBackend implements PlaybackBackend {
     } on AccesoYouTube catch (acceso) {
       _pausarPorAccesoYouTube(acceso, gen);
       return;
+    } on YouTubeNoResponde {
+      _pausarSinRespuesta(gen);
+      return;
     }
     if (gen != _playGeneration) return;
     if (preparada == null) {
-      if (track.isEpisode) {
-        _isPlaying = false;
-        if (_sidecar.isRunning) await _sidecar.stopPlayback();
-        if (gen != _playGeneration) return;
-        _emitirEstado();
-        _onError('Elige el episodio en YouTube o ábrelo en Spotify.');
-        return;
-      }
+      if (track.isEpisode) return _episodioSinAudio(track, gen);
       _marcarSinAudio(track);
       _fallosResolucionConsecutivos++;
       if (_fallosResolucionConsecutivos >= kMaxSaltosResolucionSeguidos) {
@@ -1059,6 +1182,7 @@ class LocalFallbackBackend implements PlaybackBackend {
     _fallosResolucionConsecutivos = 0;
     _activeVideoId = preparada.match.videoId;
     _activeClientName = preparada.stream.clientName;
+    _caducaStream = preparada.stream.expiresAt;
     _registro?.anotar(
       'via=${preparada.stream.clientName} direccion=${reloj.elapsedMilliseconds}ms',
     );
@@ -1087,6 +1211,8 @@ class LocalFallbackBackend implements PlaybackBackend {
       modo: _config.modoTransicion,
       crossfadeSegundos: _config.crossfadeSegundos,
     );
+
+    await _ajustarVelocidad(track);
 
     if (gen != _playGeneration) return;
     final iniciado = crossfadeMs > 0
@@ -1133,13 +1259,15 @@ class LocalFallbackBackend implements PlaybackBackend {
     Set<String> excluirClientes = const <String>{},
   }) async {
     AudioDePista? respaldo;
-    if (!track.isEpisode && !bypassMatchCache && !forceStreamRefresh) {
+    if (!bypassMatchCache && !forceStreamRefresh) {
       await _descargas?.cargar();
       final guardada = _descargas?.de(track.id);
       if (guardada != null) {
         final elegida = await _matcher.cache.elegida(track.uri);
         if (elegida != null) {
           if (elegida.videoId == guardada.match.videoId) return guardada;
+        } else if (track.isEpisode) {
+          return guardada;
         } else if (TrackMatcher.compatible(track, guardada.match)) {
           if (!_matcher.esDudosa(guardada.match)) return guardada;
           // Se descargó con dudas: si no era la canción, suena la buena.
@@ -1178,12 +1306,14 @@ class LocalFallbackBackend implements PlaybackBackend {
 
   void _precargarSiguienteSiExiste() {
     if (_accesoYouTube != null) return;
-    for (final sig in _peekProximas(3)) {
+    for (final (i, sig) in _peekProximas(3).indexed) {
+      // De un programa solo se busca el siguiente, no los tres que vienen.
+      if (sig.isEpisode && i > 0) continue;
       if (!_prefetchedTrackIds.add(sig.id)) continue;
       if (_prefetchedTrackIds.length > 6) {
         _prefetchedTrackIds.remove(_prefetchedTrackIds.first);
       }
-      prepararPista(sig);
+      sig.isEpisode ? _prepararEpisodio(sig) : prepararPista(sig);
     }
   }
 
@@ -1219,9 +1349,12 @@ class LocalFallbackBackend implements PlaybackBackend {
   }
 
   void _intentarMezcla() {
-    final fade = _crossfadeMs;
     final restante = _durationMs - _positionMs;
     final siguiente = _peekSiguiente();
+    final conEpisodio =
+        (_currentTrack?.isEpisode ?? false) || (siguiente?.isEpisode ?? false);
+    // Dos voces a la vez no se entienden: los episodios no se mezclan.
+    final fade = conEpisodio ? 0 : _crossfadeMs;
     if (!_isPlaying ||
         pararAlAcabar ||
         _repeat == 'track' ||
@@ -1232,7 +1365,10 @@ class LocalFallbackBackend implements PlaybackBackend {
     if (fade < 200) {
       // Sin crossfade, preabrir el siguiente tramo 15 s antes del final hace
       // que el salto al acabar sea instantáneo sin esperar a red ni probe.
-      if (restante <= 15000 && _preparandoId != siguiente.id) {
+      if (restante <= 15000 &&
+          _preparandoId != siguiente.id &&
+          relevo == null &&
+          _inicioDe(siguiente) == 0) {
         unawaited(
           _prepararSiguiente(siguiente, _playGeneration, paraMezcla: false),
         );
@@ -1270,6 +1406,7 @@ class LocalFallbackBackend implements PlaybackBackend {
         if (track == null || ev.trackId != track.id) return;
         _isPlaying = ev.status == 'playing';
         _positionMs = ev.positionMs;
+        if (_isPlaying && track.isEpisode && _hayError) _onError('');
         final perdida = _posicionAlPerderSalida;
         if (_isPlaying &&
             perdida != null &&
@@ -1309,6 +1446,30 @@ class LocalFallbackBackend implements PlaybackBackend {
       case AudioEndedEvent():
         if (track != null && ev.trackId.isNotEmpty && ev.trackId != track.id) {
           return;
+        }
+        if (track != null && track.isEpisode) {
+          if (_durationMs - _positionMs > kFinalCreibleMs) {
+            // Acabar a media hora del final es un corte, no el final.
+            unawaited(
+              _manejarErrorDeAudio(
+                AudioErrorEvent(
+                  trackId: track.id,
+                  code: 'io_error',
+                  message: 'El audio se ha cortado',
+                ),
+                track,
+                _playGeneration,
+              ),
+            );
+            return;
+          }
+          _progreso?.anotar(
+            track,
+            _durationMs,
+            ficha: _api.fichas.conocida(track.uri),
+            terminado: true,
+          );
+          unawaited(_borrarSiYaSeEscucho(track));
         }
         if (pararAlAcabar) {
           unawaited(_pararPorTemporizador());
@@ -1372,7 +1533,93 @@ class LocalFallbackBackend implements PlaybackBackend {
     }
   }
 
+  static const int kFinalCreibleMs = 30000;
+
+  /// Casi cuatro minutos en total: da tiempo a que vuelva la conexión.
+  static const List<int> kEsperasEpisodio = [0, 2, 5, 10, 20, 30, 60, 90];
+  int _cortesEpisodio = 0;
+  int _posicionDelCorte = 0;
+
+  /// Un episodio dura horas y su dirección caduca a mitad. Se pide otra y se
+  /// sigue en el mismo segundo; nunca se pasa al siguiente por un corte.
+  Future<void> _recuperarEpisodio(
+    AudioErrorEvent ev,
+    Track track,
+    int gen,
+  ) async {
+    final posicion = _positionMs;
+    // Si desde el último corte ha sonado bien un rato, es un corte nuevo.
+    if ((posicion - _posicionDelCorte).abs() > 30000) {
+      _cortesEpisodio = 0;
+      _clientesExcluidosPista.clear();
+    }
+    _posicionDelCorte = posicion;
+    final caducada = _caducaStream?.isBefore(DateTime.now()) ?? false;
+    final via = _activeClientName;
+    if (via == Descargas.via) {
+      await _descargas?.descartar(track.id);
+    } else if (ev.isHttpForbidden && !caducada && via != null) {
+      _clientesExcluidosPista.add(via);
+      _streamResolver.reportarErrorHttp403(via, videoId: _activeVideoId);
+    }
+
+    while (_cortesEpisodio < kEsperasEpisodio.length) {
+      final espera = kEsperasEpisodio[_cortesEpisodio++];
+      if (espera > 0) {
+        _isPlaying = false;
+        _emitirEstado();
+        _onError('Se ha cortado el audio. Reintentando…');
+        await Future<void>.delayed(Duration(seconds: espera));
+        if (gen != _playGeneration) return;
+      }
+      // Quizá el problema no era de ese cliente: se vuelve a contar con él.
+      if (_cortesEpisodio > 3) _clientesExcluidosPista.clear();
+      final video = _activeVideoId;
+      if (video != null) _streamResolver.invalidate(video);
+      ({MatchEntry match, ResolvedAudioStream stream})? audio;
+      try {
+        audio = await _resolverPistaYStream(
+          track,
+          forceStreamRefresh: true,
+          excluirClientes: Set<String>.from(_clientesExcluidosPista),
+        );
+      } on YouTubeNoResponde {
+        audio = null;
+      }
+      if (gen != _playGeneration) return;
+      if (audio == null) continue;
+      _activeVideoId = audio.match.videoId;
+      _activeClientName = audio.stream.clientName;
+      _caducaStream = audio.stream.expiresAt;
+      if (!await _sidecar.ensureStarted().catchError((_) => false)) continue;
+      await _ajustarVelocidad(track);
+      if (gen != _playGeneration) return;
+      final ok = await _sidecar.play(
+        url: audio.stream.url,
+        trackId: track.id,
+        startMs: posicion,
+        userAgent: audio.stream.userAgent,
+        mimeType: audio.stream.mimeType,
+      );
+      if (ok || gen != _playGeneration) return;
+    }
+
+    _activeVideoId = null;
+    _isPlaying = false;
+    _positionMs = posicion;
+    _emitirEstado();
+    _onError(
+      'Se ha cortado la conexión con YouTube. Pulsa reproducir para seguir donde estaba.',
+    );
+  }
+
+  Future<void> _borrarSiYaSeEscucho(Track episodio) async {
+    if (!_config.borrarEpisodiosEscuchados) return;
+    await _descargas?.descartar(episodio.id);
+  }
+
   Future<void> _recuperarAudio(AudioErrorEvent ev, Track track, int gen) async {
+    if (track.isEpisode) return _recuperarEpisodio(ev, track, gen);
     final maxReintentos = ev.isHttpForbidden ? 3 : 2;
     if (_reintentosCuracion < maxReintentos &&
         (ev.isHttpForbidden || ev.code == 'decode_error' || ev.code == 'io_error')) {
@@ -1430,7 +1677,7 @@ class LocalFallbackBackend implements PlaybackBackend {
 
     _isPlaying = false;
     _onError('No se pudo reproducir «${track.name}»: ${ev.message}');
-    if (!track.isEpisode) _marcarSinAudio(track);
+    _marcarSinAudio(track);
     await _saltarTrasFalloPista(gen);
   }
 

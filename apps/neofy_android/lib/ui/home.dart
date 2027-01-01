@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,10 +8,12 @@ import '../core/memoria.dart';
 import 'app.dart';
 import 'biblioteca.dart';
 import 'buscar.dart';
+import 'coleccion.dart' show abrirPagina;
 import 'dispositivos.dart';
 import 'inicio.dart';
 import 'reproductor.dart';
 import 'tema.dart';
+import 'version_youtube.dart';
 
 /// Armazon: el contenido navega dentro y el minirreproductor y las pestañas se
 /// quedan siempre abajo, como la barra de escritorio.
@@ -34,7 +38,14 @@ class _HomeState extends State<Home> {
     super.initState();
     final s = ServiciosScope.de(context);
     s.motor.addListener(_avisarError);
-    _ciclo = AppLifecycleListener(onShow: s.mirarOtros);
+    s.episodioSinAudio.addListener(_elegirEpisodio);
+    _ciclo = AppLifecycleListener(
+      onShow: s.mirarOtros,
+      onHide: () {
+        s.motor.anotarProgreso();
+        unawaited(s.progreso?.guardar());
+      },
+    );
     _memoria = GuardaMemoria(s.motor);
   }
 
@@ -46,9 +57,26 @@ class _HomeState extends State<Home> {
     if (e != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e)));
   }
 
+  /// Con dudas se pregunta; si no está en YouTube se dice y se deja buscarlo.
+  void _elegirEpisodio() {
+    final e = ServiciosScope.de(context).episodioSinAudio.value;
+    if (e == null) return;
+    void abrir() => abrirPagina(context, PaginaVersionYouTube(pista: e.episodio));
+    if (e.dudoso) return abrir();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text(tr('Este episodio no está en YouTube')),
+        action: SnackBarAction(label: tr('Elegir en YouTube'), onPressed: abrir),
+      ),
+    );
+  }
+
   @override
   void deactivate() {
-    ServiciosScope.de(context).motor.removeListener(_avisarError);
+    final s = ServiciosScope.de(context);
+    s.motor.removeListener(_avisarError);
+    s.episodioSinAudio.removeListener(_elegirEpisodio);
     super.deactivate();
   }
 

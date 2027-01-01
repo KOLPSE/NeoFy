@@ -89,7 +89,8 @@ object ReproductorYouTube {
 
         private fun avisar(que: String, codigo: Int = 0) = NativeEngine.publicar(
             JSONObject().put("t", "yt").put("e", que).put("pos", p.currentPosition.coerceAtLeast(0))
-                .put("id", p.currentMediaItem?.mediaId ?: "").put("codigo", codigo).toString()
+                .put("id", p.currentMediaItem?.mediaId ?: "").put("codigo", codigo)
+                .put("dur", p.duration.coerceAtLeast(0)).toString()
         )
     }
 
@@ -99,8 +100,9 @@ object ReproductorYouTube {
         return MediaItem.Builder().setMediaId(id).setUri(url).build()
     }
 
-    fun cargar(c: Context, id: String, url: String, agente: String, ms: Long, sonar: Boolean) {
+    fun cargar(c: Context, id: String, url: String, agente: String, ms: Long, sonar: Boolean, velocidad: Float) {
         val p = exo ?: crear(c.applicationContext).also { exo = it }
+        p.setPlaybackSpeed(velocidad)
         p.setMediaItem(pista(id, url, agente), ms)
         p.playWhenReady = sonar
         p.prepare()
@@ -126,6 +128,9 @@ object ReproductorYouTube {
     fun posicion(ms: Long) { exo?.seekTo(ms) }
 
     fun volumen(v: Float) { exo?.volume = v }
+
+    /** Mas rapido o mas lento sin cambiar el tono de la voz. */
+    fun velocidad(v: Float) { exo?.setPlaybackSpeed(v) }
 
     fun parar() { exo?.run { stop(); clearMediaItems() } }
 

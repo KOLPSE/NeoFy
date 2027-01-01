@@ -356,7 +356,7 @@ void main() {
       expect(formatMs(9000), '0:09');
       expect(formatMs(65000), '1:05');
       expect(formatMs(185000), '3:05');
-      expect(formatMs(3600000), '60:00');
+      expect(formatMs(3600000), '1:00:00');
     });
   });
 }

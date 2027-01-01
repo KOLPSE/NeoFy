@@ -153,6 +153,10 @@ class Ajustes extends ChangeNotifier {
   int segundosTransicion = 5;
   OrdenBiblioteca orden = OrdenBiblioteca.recientes;
   List<String> fijados = [];
+
+  /// Velocidad de los episodios que suenan desde YouTube.
+  double velocidad = 1;
+  bool borrarEscuchados = false;
   List<String> busquedas = [];
 
   /// Adelanto o retraso de la letra por cancion, en milisegundos.
@@ -178,6 +182,8 @@ class Ajustes extends ChangeNotifier {
         a.transicion = _modo(j['transicion']);
         a.segundosTransicion = ((j['segundos'] as num?)?.toInt() ?? 5).clamp(1, 12);
         a.orden = OrdenBiblioteca.values.asNameMap()[j['orden']] ?? OrdenBiblioteca.recientes;
+        a.velocidad = ((j['velocidad'] as num?)?.toDouble() ?? 1).clamp(0.8, 2.0);
+        a.borrarEscuchados = j['borrarEscuchados'] == true;
         a.fijados = [...?(j['fijados'] as List?)?.whereType<String>()];
         a.busquedas = [...?(j['busquedas'] as List?)?.whereType<String>()];
         a.desfases = {
@@ -242,6 +248,12 @@ class Ajustes extends ChangeNotifier {
     await _guardar();
   }
 
+  Future<void> fijarPodcasts({double? velocidad, bool? borrarEscuchados}) async {
+    this.velocidad = velocidad ?? this.velocidad;
+    this.borrarEscuchados = borrarEscuchados ?? this.borrarEscuchados;
+    await _guardar();
+  }
+
   Future<void> fijarOrden(OrdenBiblioteca o) async {
     orden = o;
     await _guardar();
@@ -295,6 +307,8 @@ class Ajustes extends ChangeNotifier {
       'transicion': transicion,
       'segundos': segundosTransicion,
       'orden': orden.name,
+      if (velocidad != 1) 'velocidad': velocidad,
+      if (borrarEscuchados) 'borrarEscuchados': true,
       'fijados': fijados,
       'busquedas': busquedas,
       'desfases': desfases,

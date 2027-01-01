@@ -212,6 +212,9 @@ class _FakeSidecarClient implements AudioSidecarClient {
       comandos.add('seek:$positionMs');
 
   @override
+  Future<void> setSpeed(double speed) async {}
+
+  @override
   Future<void> setVolume({required int volume, required bool muted}) async {
     ultimoVolumen = volume;
     ultimoMuteado = muted;

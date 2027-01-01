@@ -9,6 +9,7 @@ import 'carpetas.dart';
 import 'coleccion.dart';
 import 'descargas.dart';
 import 'hoja.dart';
+import 'inicio.dart' show SeguirEscuchando;
 import 'menu.dart';
 import 'tema.dart';
 import 'widgets.dart';
@@ -130,7 +131,7 @@ class _PestanaBibliotecaState extends State<PestanaBiblioteca> {
                   Expanded(
                     child: Text(tr('Tu biblioteca'), style: Theme.of(context).textTheme.headlineSmall),
                   ),
-                  if (s.descargas != null && s.motor.usaLibre)
+                  if (conDescargas(s))
                     IconButton(
                       tooltip: tr('Descargas'),
                       icon: const Icon(Icons.download_done_rounded),
@@ -194,6 +195,7 @@ class _PestanaBibliotecaState extends State<PestanaBiblioteca> {
                       ),
                       _carpetas(s),
                     ],
+                    if (_filtro == 3 && _q.isEmpty) const SliverToBoxAdapter(child: SeguirEscuchando()),
                     SliverPaginado(
                       lista: lista,
                       vista: (l) => _vista(s.ajustes, l),

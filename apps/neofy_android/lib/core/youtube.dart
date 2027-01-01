@@ -7,6 +7,8 @@ import 'package:neofy_core/audio_stream_resolver.dart';
 import 'package:neofy_core/cuenta_youtube.dart';
 import 'package:neofy_core/descargas.dart';
 import 'package:neofy_core/models.dart';
+import 'package:neofy_core/podcast_matcher.dart';
+import 'package:neofy_core/podcasts.dart';
 import 'package:neofy_core/track_matcher.dart';
 import 'package:neofy_core/traspaso_cuentas.dart';
 import 'package:path/path.dart' as p;
@@ -61,7 +63,7 @@ Track pistaDe(Item i) => Track(
   uri: i.uri,
   name: i.nombre,
   artists: i.subtitulo,
-  album: '',
+  album: i.tipo == 'episode' ? i.subtitulo : '',
   artSmall: null,
   artMedium: i.imagen,
   durationMs: i.duracionMs,
@@ -71,7 +73,7 @@ Track pistaDe(Item i) => Track(
 Item itemDe(Track t) => Item(
   uri: t.uri,
   id: t.id,
-  tipo: 'track',
+  tipo: t.isEpisode ? 'episode' : 'track',
   nombre: t.name,
   subtitulo: t.artists,
   imagen: t.artMedium ?? t.artSmall,
@@ -94,13 +96,23 @@ class DescargasMovil extends Descargas with ChangeNotifier {
 
 /// Busca en YouTube la canción y su audio, con el mismo buscador que escritorio.
 class AudioYouTube {
-  AudioYouTube({required this.sesion, required String datos, required String cache, required http.Client cliente})
-    : matcher = TrackMatcher(
+  AudioYouTube({
+    required this.sesion,
+    required String datos,
+    required String cache,
+    required http.Client cliente,
+    Future<FichaEpisodio?> Function(Track)? fichaDeEpisodio,
+  }) : matcher = TrackMatcher(
         cache: MatchCache(
           cacheDirResolver: () => Directory(cache),
           directorioPreferencias: () => Directory(datos),
         ),
         httpClient: cliente,
+        podcasts: PodcastMatcher(
+          carpeta: () => Directory(cache),
+          httpClient: cliente,
+          ficha: fichaDeEpisodio,
+        ),
       ) {
     resolver = AudioStreamResolver(
       httpClient: cliente,

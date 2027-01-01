@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'auth.dart';
 import 'idiomas_spotify.dart';
 import 'models.dart';
+import 'podcasts.dart';
 import 'spotify_pathfinder.dart';
 import 'track_catalog.dart';
 
@@ -1316,6 +1317,88 @@ class SpotifyApi {
     }
   }
 
+  /// Programa y fecha de los episodios vistos: con ellos se reconocen en
+  /// YouTube y se sabe qué nombre poner debajo del título.
+  late final FichasDeEpisodios fichas = FichasDeEpisodios(
+    buscar: _pedirFichaDeEpisodio,
+  );
+  final Map<String, Future<Podcast?>> _fichasDePrograma = {};
+
+  Future<FichaEpisodio?> _pedirFichaDeEpisodio(String uri) {
+    if (!uri.startsWith('spotify:episode:')) return Future.value();
+    final id = uri.substring('spotify:episode:'.length);
+    return _conRespaldoWeb<FichaEpisodio?>(
+      requiereCuentaWebPara403: false,
+      rest: () async {
+        final j = await _request(
+          'GET',
+          '/episodes/${Uri.encodeComponent(id)}',
+        ) as Map<String, dynamic>?;
+        final show = j?['show'];
+        final track = j == null ? null : Track.fromJson(j);
+        if (show is! Map<String, dynamic> || track == null) return null;
+        return FichaEpisodio(
+          track: track,
+          programa: Podcast.fromJson(show),
+          fecha: DateTime.tryParse(j!['release_date'] as String? ?? ''),
+        );
+      },
+      pathfinder: () => _pathfinder.fichaDeEpisodio(id),
+    );
+  }
+
+  /// Ficha con el editor y la descripción del programa, que es lo que permite
+  /// saber si un canal de YouTube es el suyo.
+  Future<FichaEpisodio?> fichaDeEpisodio(Track episodio) async {
+    final ficha = await fichas.de(episodio.uri);
+    final id =
+        ficha?.programa.id ??
+        (await programaDeEpisodio(episodio.uri))?.split(':').last;
+    if (id == null || id.isEmpty) return ficha;
+    if (ficha != null &&
+        ficha.programa.publisher.isNotEmpty &&
+        ficha.programa.description.isNotEmpty) {
+      return ficha;
+    }
+    Podcast? programa;
+    try {
+      programa = await podcast(id);
+    } catch (_) {
+      // Con el nombre del programa basta para intentarlo.
+    }
+    if (programa == null) return ficha;
+    fichas.anotar(FichaEpisodio(
+      track: ficha?.track ?? episodio,
+      programa: programa,
+      fecha: ficha?.fecha,
+    ));
+    return fichas.conocida(episodio.uri);
+  }
+
+  /// Pódcasts que el usuario sigue en Spotify.
+  Future<List<Podcast>> misProgramas() => _conRespaldoWeb(
+        rest: () async {
+          final salida = <Podcast>[];
+          for (var desde = 0; desde < 500; desde += 50) {
+            final j = await _request(
+              'GET',
+              '/me/shows',
+              query: {'limit': '50', 'offset': '$desde'},
+            ) as Map<String, dynamic>?;
+            final filas = j?['items'] as List<dynamic>? ?? const [];
+            for (final fila in filas) {
+              final show = fila is Map ? fila['show'] : null;
+              if (show is! Map<String, dynamic>) continue;
+              final programa = Podcast.fromJson(show);
+              if (programa.id.isNotEmpty) salida.add(programa);
+            }
+            if (j?['next'] == null || filas.isEmpty) break;
+          }
+          return salida;
+        },
+        pathfinder: () => _pathfinder.misProgramas(),
+      );
+
   Future<({String album, String pista})?> contextoDePista(String uri) {
     if (!uri.startsWith('spotify:track:')) return Future.value(null);
     final id = uri.substring('spotify:track:'.length);
@@ -1624,7 +1707,22 @@ class SpotifyApi {
   }
 
   /// Ficha de un pódcast con su descripción.
-  Future<Podcast?> podcast(String id) => _conRespaldoWeb(
+  Future<Podcast?> podcast(String id) {
+    final guardada = _fichasDePrograma[id];
+    if (guardada != null) return guardada;
+    final futura = _fichasDePrograma[id] = _pedirPodcast(id);
+    futura.then(
+      (p) {
+        if (p == null) unawaited(_fichasDePrograma.remove(id));
+      },
+      onError: (Object _) {
+        unawaited(_fichasDePrograma.remove(id));
+      },
+    );
+    return futura;
+  }
+
+  Future<Podcast?> _pedirPodcast(String id) => _conRespaldoWeb(
         requiereCuentaWebPara403: false,
         rest: () async {
           final j = await _request('GET', '/shows/$id') as Map<String, dynamic>?;
@@ -1636,6 +1734,48 @@ class SpotifyApi {
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
     String showId, {
     int offset = 0,
+  }) async {
+    final page = await _paginaDeEpisodios(showId, offset: offset);
+    Podcast? programa;
+    try {
+      // Ya está pedida o en camino: la ficha del programa se ve a la vez.
+      programa = await _fichasDePrograma[showId];
+    } catch (_) {
+      // Los episodios se ven igual sin la descripción.
+    }
+    final nombre = programa?.name ?? '';
+    final episodios = [
+      for (final e in page.items)
+        PodcastEpisode(
+          track: FichasDeEpisodios.conPrograma(e.track, nombre),
+          releaseDate: e.releaseDate,
+          description: e.description,
+          playable: e.playable,
+        ),
+    ];
+    catalog.registrarTodas(episodios.map((e) => e.track));
+    fichas.anotarPagina(
+      programa ??
+          Podcast(
+            id: showId,
+            name: episodios.firstOrNull?.track.album ?? '',
+            publisher: '',
+            description: '',
+            art: null,
+          ),
+      episodios,
+    );
+    return ApiPage(
+      items: episodios,
+      hasMore: page.hasMore,
+      rawCount: page.rawCount,
+      total: page.total,
+    );
+  }
+
+  Future<ApiPage<PodcastEpisode>> _paginaDeEpisodios(
+    String showId, {
+    required int offset,
   }) =>
       _conRespaldoWeb(
         requiereCuentaWebPara403: false,
@@ -1644,7 +1784,7 @@ class SpotifyApi {
               await _request(
                     'GET',
                     '/shows/$showId/episodes',
-                    query: {'limit': '20', 'offset': '$offset'},
+                    query: {'limit': '50', 'offset': '$offset'},
                   )
                   as Map<String, dynamic>;
           final raw = page['items'] as List<dynamic>? ?? const [];

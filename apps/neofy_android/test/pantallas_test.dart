@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:neofy_core/comprobar_client_id.dart';
 import 'package:neofy_core/lrclib.dart';
+import 'package:neofy_core/podcasts.dart';
+import 'package:neofy_core/models.dart' show Track;
 import 'package:neofy_android/core/almacen.dart';
 import 'package:neofy_android/core/auth.dart';
 import 'package:neofy_android/core/canal.dart';
@@ -550,9 +552,49 @@ void main() {
     await t.tap(find.byType(MiniReproductor));
     await _foto(t, '35-episodio');
     expect(find.text('1:30:00'), findsOneWidget);
-    await t.tap(find.byTooltip('Avanzar 30 segundos'));
+    // Sustituyen a anterior y siguiente, que en un episodio saltarían de programa.
+    expect(find.byTooltip('Siguiente'), findsNothing);
+    expect(find.byTooltip('Anterior'), findsNothing);
+    await t.tap(find.byTooltip('Adelantar 30 segundos'));
     expect(_ordenes.last, ('posicion', '90000'));
+    await t.tap(find.byTooltip('Atrasar 15 segundos'));
+    expect(_ordenes.last, ('posicion', '45000'));
     expect(find.byTooltip('Letra'), findsNothing);
+    await _desmontar(t);
+  });
+
+  testWidgets('pódcasts: a medias, sin escuchar y velocidad', (t) async {
+    podcastsDePrueba = true;
+    addTearDown(() => podcastsDePrueba = null);
+    final s = await _montar(t);
+    final progreso = ProgresoPodcasts();
+    s.conProgreso(progreso);
+    Track pista(int n) => Track(
+      id: 'e$n', uri: 'spotify:episode:e$n', name: 'Episodio número $n', artists: 'La hora azul', album: 'La hora azul',
+      artSmall: null, artMedium: null, durationMs: 2700000, isLocal: false,
+    );
+    progreso.anotar(pista(1), 780000);
+    progreso.anotar(pista(2), 0, terminado: true);
+    await t.tap(find.text('Biblioteca'));
+    await _asentar(t);
+    await t.tap(find.text('Pódcasts'));
+    await _foto(t, '37-seguir-escuchando');
+    expect(find.text('Seguir escuchando'), findsOneWidget);
+    expect(find.text('Quedan 32 min'), findsOneWidget);
+    await t.tap(find.text('La hora azul').last);
+    await _foto(t, '38-podcast-progreso');
+    expect(find.textContaining('Quedan 32 min'), findsOneWidget);
+    expect(find.textContaining('Escuchado'), findsOneWidget);
+    await t.tap(find.text('Sin escuchar'));
+    await _asentar(t);
+    expect(find.textContaining('Escuchado'), findsNothing);
+    expect(find.text('Episodio número 2'), findsNothing);
+    await t.longPress(find.text('Episodio número 1'));
+    await _foto(t, '39-menu-episodio');
+    expect(find.text('Abrir en Spotify'), findsOneWidget);
+    await t.tap(find.text('Marcar como escuchado'));
+    await _asentar(t);
+    expect(progreso.escuchado('spotify:episode:e1'), isTrue);
     await _desmontar(t);
   });
 

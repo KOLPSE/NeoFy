@@ -882,7 +882,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('muestra la descripcion pedida aparte y no ofrece «Reproducir aquí» en Free', (
+    testWidgets('en Free se ve la descripcion y el episodio suena dentro', (
       tester,
     ) async {
       late EntornoFree env;
@@ -892,14 +892,13 @@ void main() {
       final player = _JugadorFreeFalso(env.api);
       await abrir(tester, player, env);
       expect(find.text('Charlas semanales sobre pruebas.'), findsOneWidget);
-      await tester.tap(find.text('Episodio uno'));
-      await tester.pumpAndSettle();
-      expect(find.text('Reproducir aquí'), findsNothing);
+      expect(find.byTooltip('Reproducir'), findsOneWidget);
+      expect(find.textContaining('Spotify'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 250));
     });
 
-    testWidgets('con reproduccion directa (Premium) sigue ofreciendo «Reproducir aquí»', (
+    testWidgets('con reproduccion directa (Premium) el boton es el mismo', (
       tester,
     ) async {
       late EntornoFree env;
@@ -908,9 +907,7 @@ void main() {
       });
       final player = _JugadorDirectoFalso(env.api);
       await abrir(tester, player, env);
-      await tester.tap(find.text('Episodio uno'));
-      await tester.pumpAndSettle();
-      expect(find.text('Reproducir aquí'), findsOneWidget);
+      expect(find.byTooltip('Reproducir'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 250));
     });

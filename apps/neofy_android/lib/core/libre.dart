@@ -4,9 +4,13 @@ import 'dart:math';
 
 import 'package:neofy_core/acceso_youtube.dart';
 import 'package:neofy_core/audio_stream_resolver.dart';
+import 'package:neofy_core/podcast_matcher.dart';
+import 'package:neofy_core/podcasts.dart';
 
+import 'canal.dart';
 import 'idioma.dart';
 import 'web_api.dart';
+import 'youtube.dart' show pistaDe;
 
 /// Reproducción en cuentas sin Premium: lleva la cola y busca cada canción en
 /// YouTube. El audio sale de ReproductorYouTube.kt; el estado se publica por el
@@ -19,8 +23,15 @@ class ReproductorLibre {
     required this.ficha,
     required this.lista,
     this.alFallarHttp,
+    this.progreso,
+    this.programaDe,
+    this.estadoDe,
+    this.sinAudio,
+    this.alTerminar,
+    List<int>? esperas,
     Random? azar,
-  }) : _azar = azar ?? Random();
+  }) : _esperas = esperas ?? const [0, 2, 5, 10, 20, 30, 60, 90],
+       _azar = azar ?? Random();
 
   final Future<Object?> Function(String metodo, [Map<String, Object?> args]) nativo;
   final Future<ResolvedAudioStream?> Function(Item pista, {Set<String> excluir, bool renovar}) buscar;
@@ -29,6 +40,25 @@ class ReproductorLibre {
   /// Canciones de una lista, disco o artista, por páginas.
   final Stream<List<Item>> Function(String contexto) lista;
   final void Function(String via, String videoId)? alFallarHttp;
+
+  /// Por dónde va cada episodio.
+  final ProgresoPodcasts? progreso;
+
+  /// Programa al que pertenece un episodio (`spotify:show:…`).
+  final Future<String?> Function(String uri)? programaDe;
+
+  /// Qué se sabe de un episodio que no ha sonado: si hay dudas o no está.
+  final EstadoEpisodio? Function(String uri)? estadoDe;
+
+  /// Hay que elegirlo a mano, porque hay dudas o porque no está en YouTube.
+  final void Function(Item episodio, {required bool dudoso})? sinAudio;
+  final void Function(Item episodio)? alTerminar;
+
+  /// Con Premium, quién pone la siguiente. Si dice que sí, aquí se acaba.
+  Future<bool> Function(List<String> cola)? relevo;
+
+  /// Segundos entre intentos cuando se corta un episodio.
+  final List<int> _esperas;
   final Random _azar;
 
   static const _maxFallos = 3;
@@ -56,7 +86,27 @@ class ReproductorLibre {
   /// Lo que viene después, para la pantalla de la cola.
   List<String> get proximas => _i < 0 ? const [] : _cola.skip(_i + 1).take(30).toList();
 
-  int get posicion => _posicion + (_sonando ? DateTime.now().difference(_desde).inMilliseconds : 0);
+  int get posicion =>
+      _posicion + (_sonando ? (DateTime.now().difference(_desde).inMilliseconds * _ritmo).round() : 0);
+
+  /// Velocidad elegida para los episodios; las canciones van siempre a la suya.
+  double velocidad = 1;
+  double get _ritmo => _esEpisodio(actual) ? velocidad : 1;
+
+  /// Suena un programa: no se baraja y los episodios que fallan no se saltan.
+  bool _programa = false;
+  int _cortes = 0;
+  int _ultimoCorte = 0;
+
+  static bool _esEpisodio(String? uri) => uri?.startsWith('spotify:episode:') ?? false;
+
+  Future<void> fijarVelocidad(double v) async {
+    _posicion = posicion;
+    _desde = DateTime.now();
+    velocidad = v;
+    await nativo('yt.velocidad', {'v': _ritmo});
+    if (_i >= 0) await _estado(_sonando ? 'playing' : 'paused', _posicion);
+  }
 
   Future<void> _publicar(Map<String, Object?> e) => nativo('publicar', {'json': jsonEncode(e)});
 
@@ -64,7 +114,7 @@ class ReproductorLibre {
     if (pos != null) _posicion = pos;
     _desde = DateTime.now();
     _sonando = s == 'playing';
-    return _publicar({'t': 'estado', 's': s, 'pos': _posicion});
+    return _publicar({'t': 'estado', 's': s, 'pos': _posicion, 'vel': _ritmo});
   }
 
   Future<void> _error(String mensaje) => _publicar({'t': 'error', 'etapa': 'youtube', 'm': mensaje});
@@ -107,6 +157,8 @@ class ReproductorLibre {
         }
       case 'posicion':
         await _buscarPosicion(int.tryParse(arg) ?? 0);
+      case 'moverse':
+        await _buscarPosicion(max(0, posicion + (int.tryParse(arg) ?? 0)));
       case 'aleatorio':
         await _fijarAleatorio(arg == '1');
       case 'repetir':
@@ -138,9 +190,11 @@ class ReproductorLibre {
     int ms = 0,
     bool aleatorio = false,
     bool sonar = true,
+    bool programa = false,
   }) async {
-    _carga++;
+    final carga = ++_carga;
     if (uris.isEmpty) return;
+    _programa = programa || uris.every(_esEpisodio);
     _fallos = 0;
     _encoladas = 0;
     _original = List.of(uris);
@@ -151,8 +205,33 @@ class ReproductorLibre {
       i = _azar.nextInt(uris.length);
       await _publicar({'t': 'aleatorio', 'v': true});
     }
-    if (_aleatorio) i = _barajar(i);
+    if (_aleatorio && !_programa) i = _barajar(i);
     await _sonar(i, ms: ms, sonar: sonar);
+    if (_programa && !programa && uris.length == 1) unawaited(_completarPrograma(carga));
+  }
+
+  /// Un episodio abierto suelto, desde Inicio o el buscador, sigue con los que
+  /// van detrás en su programa.
+  Future<void> _completarPrograma(int carga) async {
+    final ultimo = _cola.last;
+    try {
+      final programa = await programaDe?.call(ultimo);
+      if (programa == null || carga != _carga) return;
+      final uris = <String>[];
+      await for (final pagina in lista(programa)) {
+        if (carga != _carga) return;
+        uris.addAll([for (final i in pagina) i.uri]);
+        final i = uris.indexOf(ultimo);
+        if (i < 0) continue;
+        final resto = [for (final u in uris.skip(i + 1)) if (!_cola.contains(u)) u];
+        if (resto.isEmpty) continue;
+        _original.addAll(resto);
+        _cola.addAll(resto);
+        return;
+      }
+    } catch (_) {
+      // Al acabar se para, como si fuera el último.
+    }
   }
 
   /// `contexto` o `contexto#pista`. Suena en cuanto llega la página que la trae
@@ -169,16 +248,16 @@ class ReproductorLibre {
     try {
       await for (final pagina in lista(contexto)) {
         if (carga != _carga) return;
-        final nuevas = [for (final i in pagina) if (i.tipo == 'track') i.uri];
+        final nuevas = [for (final i in pagina) if (i.tipo == 'track' || (conPodcasts && i.tipo == 'episode')) i.uri];
         uris.addAll(nuevas);
         if (empezo) {
           _original.addAll(nuevas);
-          _cola.addAll(_aleatorio ? (nuevas..shuffle(_azar)) : nuevas);
+          _cola.addAll(_aleatorio && !_programa ? (nuevas..shuffle(_azar)) : nuevas);
           continue;
         }
         if (uris.isEmpty || (desde != null && !uris.contains(desde))) continue;
         empezo = true;
-        unawaited(_empezar(uris, desde, aleatorio));
+        unawaited(_empezar(uris, desde, aleatorio, contexto));
         // `_cargarPistas` cuenta como otra carga: esta sigue siendo la vigente.
         _carga = carga;
       }
@@ -191,7 +270,7 @@ class ReproductorLibre {
         await _error(tr('Esta lista no tiene canciones que se puedan reproducir aquí.'));
         return;
       }
-      await _empezar(uris, null, aleatorio);
+      await _empezar(uris, null, aleatorio, contexto);
     } catch (e) {
       if (carga != _carga || empezo) return;
       await _estado('paused', 0);
@@ -199,10 +278,11 @@ class ReproductorLibre {
     }
   }
 
-  Future<void> _empezar(List<String> uris, String? desde, bool aleatorio) => _cargarPistas(
+  Future<void> _empezar(List<String> uris, String? desde, bool aleatorio, String contexto) => _cargarPistas(
     List.of(uris),
     desde: desde == null ? 0 : uris.indexOf(desde),
     aleatorio: aleatorio,
+    programa: contexto.startsWith('spotify:show:'),
   );
 
   /// Baraja dejando delante la elegida. Devuelve su nueva posición.
@@ -216,7 +296,7 @@ class ReproductorLibre {
 
   Future<void> _fijarAleatorio(bool si) async {
     final uri = actual;
-    if (si != _aleatorio && uri != null) {
+    if (si != _aleatorio && uri != null && !_programa) {
       _aleatorio = si;
       _encoladas = 0;
       if (si) {
@@ -237,7 +317,17 @@ class ReproductorLibre {
     await _sonar(_i, ms: posicion);
   }
 
+  /// Apunta el minuto del episodio. [fin] lo marca como escuchado.
+  void anotar({bool fin = false}) {
+    final f = _ficha;
+    if (f == null || f.tipo != 'episode' || f.uri != actual) return;
+    progreso?.anotar(pistaDe(f), fin ? f.duracionMs : posicion, terminado: fin);
+  }
+
+  Item? _ficha;
+
   Future<void> _pausar() async {
+    anotar();
     // Aún buscando el audio: al llegar no debe empezar a sonar.
     if (!_cargada) _gen++;
     await nativo('yt.pausar');
@@ -247,6 +337,7 @@ class ReproductorLibre {
   Future<void> _buscarPosicion(int ms) async {
     _posicion = ms;
     _desde = DateTime.now();
+    anotar();
     if (_cargada) await nativo('yt.posicion', {'ms': ms});
     await _publicar({'t': 'posicion', 'pos': ms});
   }
@@ -261,6 +352,8 @@ class ReproductorLibre {
   }
 
   Future<void> parar() async {
+    anotar();
+    _ficha = null;
     _gen++;
     _carga++;
     _cola = [];
@@ -289,6 +382,10 @@ class ReproductorLibre {
       await _estado('paused', 0);
       return;
     }
+    if (relevo case final r?) {
+      if (!automatico) anotar();
+      if (await r(_cola.skip(i).toList())) return;
+    }
     if (i == _i + 1 && _encoladas > 0) _encoladas--;
     await _sonar(i);
   }
@@ -304,10 +401,14 @@ class ReproductorLibre {
   });
 
   Future<void> _sonar(int i, {int ms = 0, bool sonar = true, bool repetida = false, bool renovar = false}) async {
+    if (!repetida) anotar();
     final gen = ++_gen;
     _i = i;
     _enlazada = null;
-    if (!repetida) _excluidas.clear();
+    if (!repetida) {
+      _excluidas.clear();
+      _cortes = 0;
+    }
     final uri = _cola[i];
     final lista = _siguiente;
     _siguiente = null;
@@ -319,12 +420,14 @@ class ReproductorLibre {
     try {
       f = lista?.ficha.uri == uri ? lista!.ficha : await ficha(uri);
       if (gen != _gen) return;
-      if (f != null) await _publicarPista(f);
+      _ficha = f;
+      if (f != null) {
+        if (ms == 0 && !repetida && f.tipo == 'episode') ms = progreso?.reanudarEn(pistaDe(f)) ?? 0;
+        await _publicarPista(f);
+      }
       await _estado(sonar ? 'loading' : 'paused', ms);
-      if (f == null || f.tipo != 'track') {
-        await _error(
-          tr(f == null ? 'No se pudo cargar la canción.' : 'Los pódcasts sin Premium se escuchan en NeoFy para PC.'),
-        );
+      if (f == null || (f.tipo != 'track' && !(conPodcasts && f.tipo == 'episode'))) {
+        await _error(tr('No se pudo cargar la canción.'));
         return await _trasFallo(gen);
       }
       audio = lista?.ficha.uri == uri && !renovar && !lista!.audio.isExpired
@@ -335,6 +438,12 @@ class ReproductorLibre {
       await _estado('paused', ms);
       await _error(tr('YouTube pide una cuenta. Conéctala con el código QR de NeoFy en el PC.'));
       return;
+    } on YouTubeNoResponde {
+      if (gen != _gen) return;
+      if (repetida && _esEpisodio(uri)) return _esperarYSeguir(ms);
+      await _estado('paused', ms);
+      await _error(tr('YouTube no responde. Comprueba tu conexión y vuelve a intentarlo.'));
+      return;
     } catch (e) {
       if (gen != _gen) return;
       await _estado('paused', ms);
@@ -342,6 +451,22 @@ class ReproductorLibre {
       return;
     }
     if (gen != _gen) return;
+    if (audio == null && f.tipo == 'episode') {
+      if (repetida) return _esperarYSeguir(ms);
+      final dudoso = estadoDe?.call(uri) == EstadoEpisodio.dudoso;
+      if (!_programa && _cola.length > 1) {
+        await _error(tr('Este episodio no está en YouTube'));
+        return _trasFallo(gen);
+      }
+      // En un programa no se pasa a otro: se queda para elegirlo a mano.
+      await _estado('paused', ms);
+      if (sinAudio case final avisar?) {
+        avisar(f, dudoso: dudoso);
+      } else {
+        await _error(tr('Este episodio no está en YouTube'));
+      }
+      return;
+    }
     if (audio == null) {
       await _error(tr('«{nombre}» no se ha encontrado en YouTube.', {'nombre': f.nombre}));
       return _trasFallo(gen);
@@ -354,6 +479,7 @@ class ReproductorLibre {
       'agente': audio.userAgent,
       'ms': ms,
       'sonar': sonar,
+      'vel': _ritmo,
     });
   }
 
@@ -367,7 +493,10 @@ class ReproductorLibre {
   Future<void> _prepararSiguiente() async {
     if (!_cargada) return;
     final gen = _gen;
-    final i = _indiceSiguiente(automatico: true);
+    var i = _indiceSiguiente(automatico: true);
+    // La dirección de un audio caduca a las horas: detrás de un episodio, o
+    // para él, se pide cuando haga falta. Y el minuto guardado, también.
+    if (i != null && (relevo != null || _esEpisodio(_cola[i]) || _esEpisodio(actual))) i = null;
     final uri = i == null ? null : _cola[i];
     if (_siguiente?.ficha.uri == uri && _siguiente?.indice == i) return;
     _siguiente = null;
@@ -395,6 +524,7 @@ class ReproductorLibre {
       if (s == null || s.id != id) return;
       if (s.indice == _i + 1 && _encoladas > 0) _encoladas--;
       _i = s.indice;
+      _ficha = s.ficha;
       _audio = s.audio;
       _siguiente = null;
       _excluidas.clear();
@@ -408,6 +538,8 @@ class ReproductorLibre {
     switch (e['e']) {
       case 'sonando':
         _fallos = 0;
+        // Si desde el último corte ha sonado bien un rato, es un corte nuevo.
+        if ((pos - _ultimoCorte).abs() > 30000) _cortes = 0;
         await _estado('playing', pos);
         await _prepararSiguiente();
       case 'pausa':
@@ -416,6 +548,17 @@ class ReproductorLibre {
         // Solo si se corta a media canción; al empezar ya se está mostrando.
         if (_sonando) await _estado('loading', pos);
       case 'fin':
+        if (_esEpisodio(actual)) {
+          final dura = (e['dur'] as num?)?.toInt() ?? 0;
+          // Acabar mucho antes del final es un corte, no el final.
+          if (dura - pos > 30000) return _alFallar(0, pos);
+          anotar(fin: true);
+          if (_ficha case final f?) alTerminar?.call(f);
+          // Ya está apuntado: al pasar al siguiente no se vuelve a tocar.
+          _ficha = null;
+          _posicion = 0;
+          _desde = DateTime.now();
+        }
         await _avanzar(automatico: true);
       case 'error':
         await _alFallar((e['codigo'] as num?)?.toInt() ?? 0, pos);
@@ -429,6 +572,17 @@ class ReproductorLibre {
   Future<void> _alFallar(int codigo, int pos) async {
     final audio = _audio;
     if (audio != null && codigo == 403) alFallarHttp?.call(audio.clientName, audio.videoId);
+    if (_esEpisodio(actual)) {
+      if ((pos - _ultimoCorte).abs() > 30000) {
+        _cortes = 0;
+        _excluidas.clear();
+      }
+      _ultimoCorte = pos;
+      // Caducada no es culpa de la vía: solo se descarta si seguía en plazo.
+      if (audio != null && codigo == 403 && !audio.isExpired) _excluidas.add(audio.clientName);
+      if (_cortes > 3) _excluidas.clear();
+      return _esperarYSeguir(pos);
+    }
     if (audio != null && _excluidas.length < 2) {
       if (codigo == 403) {
         _excluidas.add(audio.clientName);
@@ -439,5 +593,25 @@ class ReproductorLibre {
     }
     await _error(tr('No se pudo reproducir. Comprueba la conexión.'));
     await _trasFallo(_gen);
+  }
+
+  /// Un episodio dura horas y su dirección caduca a mitad: se pide otra y sigue
+  /// en el mismo segundo. Nunca pasa al siguiente por un corte.
+  Future<void> _esperarYSeguir(int pos) async {
+    if (_cortes >= _esperas.length) {
+      _cortes = 0;
+      _cargada = false;
+      await _estado('paused', pos);
+      await _error(tr('Se ha cortado la conexión con YouTube. Pulsa reproducir para seguir donde estaba.'));
+      return;
+    }
+    final espera = _esperas[_cortes++];
+    final gen = _gen;
+    if (espera > 0) {
+      await _estado('loading', pos);
+      await Future<void>.delayed(Duration(seconds: espera));
+      if (gen != _gen) return;
+    }
+    await _sonar(_i, ms: pos, repetida: true, renovar: true);
   }
 }

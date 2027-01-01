@@ -20,10 +20,13 @@ import android.media.AudioTrack
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.net.wifi.WifiManager
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -57,6 +60,9 @@ class AudioService : Service() {
     private var urlPortada: String? = null
     private var portada: Bitmap? = null
     private var posicion = 0L
+    private var instante = 0L // cuando se supo la posicion
+    private var velocidad = 1f
+    private val esEpisodio get() = uri.contains(":episode:")
     @Volatile private var estado = PlaybackState.STATE_STOPPED
 
     private val oyente: (String) -> Unit = { json -> principal.post { alEvento(JSONObject(json)) } }
@@ -77,6 +83,8 @@ class AudioService : Service() {
             ACCION_ALTERNAR -> NativeEngine.orden("alternar", "")
             ACCION_SIGUIENTE -> NativeEngine.orden("siguiente", "")
             ACCION_ANTERIOR -> NativeEngine.orden("anterior", "")
+            ACCION_ATRAS -> moverse(-SALTO_ATRAS)
+            ACCION_ADELANTE -> moverse(SALTO_ADELANTE)
             ACCION_TEMPORIZADOR -> programarApagado(intent.getIntExtra("minutos", 0))
             else -> iniciar()
         }
@@ -115,6 +123,29 @@ class AudioService : Service() {
                 override fun onSkipToNext() { NativeEngine.orden("siguiente", "") }
                 override fun onSkipToPrevious() { NativeEngine.orden("anterior", "") }
                 override fun onSeekTo(pos: Long) { NativeEngine.orden("posicion", pos.toString()) }
+                override fun onFastForward() = moverse(SALTO_ADELANTE)
+                override fun onRewind() = moverse(-SALTO_ATRAS)
+                override fun onCustomAction(accion: String, extras: Bundle?) {
+                    when (accion) {
+                        ACCION_ATRAS -> moverse(-SALTO_ATRAS)
+                        ACCION_ADELANTE -> moverse(SALTO_ADELANTE)
+                    }
+                }
+
+                // Con un episodio no se ofrecen anterior y siguiente, pero los
+                // botones de los auriculares siguen cambiando de episodio.
+                override fun onMediaButtonEvent(i: Intent): Boolean {
+                    @Suppress("DEPRECATION")
+                    val tecla = i.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                    val orden = when (tecla?.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> "siguiente"
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "anterior"
+                        else -> null
+                    }
+                    if (!esEpisodio || orden == null) return super.onMediaButtonEvent(i)
+                    if (tecla?.action == KeyEvent.ACTION_DOWN) NativeEngine.orden(orden, "")
+                    return true
+                }
             })
             isActive = true
         }
@@ -141,12 +172,20 @@ class AudioService : Service() {
         val hace = estado == PlaybackState.STATE_PLAYING || estado == PlaybackState.STATE_BUFFERING
         if (hace) {
             // Tope por si se pierde la red cargando: se renueva con cada cambio.
-            cpu?.acquire(if (estado == PlaybackState.STATE_PLAYING) duracion + 60_000L else 60_000L)
+            cpu?.acquire(if (estado == PlaybackState.STATE_PLAYING) (duracion / velocidad).toLong() + 60_000L else 120_000L)
             wifi?.acquire()
         } else {
             cpu?.release()
             wifi?.release()
         }
+    }
+
+    private fun moverse(ms: Long) {
+        val pasado = if (estado == PlaybackState.STATE_PLAYING) {
+            ((SystemClock.elapsedRealtime() - instante) * velocidad).toLong()
+        } else 0L
+        val destino = (posicion + pasado + ms).coerceIn(0L, if (duracion > 0) duracion else Long.MAX_VALUE)
+        NativeEngine.orden("posicion", destino.toString())
     }
 
     private fun programarApagado(minutos: Int) {
@@ -239,6 +278,8 @@ class AudioService : Service() {
             }
             "estado" -> {
                 posicion = e.optLong("pos")
+                instante = SystemClock.elapsedRealtime()
+                velocidad = e.optDouble("vel", 1.0).toFloat()
                 estado = when (e.optString("s")) {
                     "playing" -> PlaybackState.STATE_PLAYING
                     "paused" -> PlaybackState.STATE_PAUSED
@@ -250,7 +291,10 @@ class AudioService : Service() {
                     pedirFoco()
                 } else programarOcio()
             }
-            "posicion" -> posicion = e.optLong("pos")
+            "posicion" -> {
+                posicion = e.optLong("pos")
+                instante = SystemClock.elapsedRealtime()
+            }
             "reconectando" -> {
                 // Lo que suena no depende de la sesion de Spotify.
                 if (NativeEngine.externo) return
@@ -264,16 +308,18 @@ class AudioService : Service() {
         synchronized(lock) { lock.notifyAll() }
         mantenerDespierto()
         publicarMetadatos()
-        sesion?.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
-                        PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
-                )
-                .setState(estado, posicion, if (estado == PlaybackState.STATE_PLAYING) 1f else 0f)
-                .build()
-        )
+        val comunes = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO
+        val b = PlaybackState.Builder()
+            .setState(estado, posicion, if (estado == PlaybackState.STATE_PLAYING) velocidad else 0f)
+        if (esEpisodio) {
+            b.setActions(comunes or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND)
+                .addCustomAction(ACCION_ATRAS, getString(R.string.atras15), R.drawable.ic_atras_15)
+                .addCustomAction(ACCION_ADELANTE, getString(R.string.adelante30), R.drawable.ic_adelante_30)
+        } else {
+            b.setActions(comunes or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+        }
+        sesion?.setPlaybackState(b.build())
         getSystemService(NotificationManager::class.java).notify(ID_NOTIF, notificacion())
     }
 
@@ -389,7 +435,10 @@ class AudioService : Service() {
             .setContentIntent(abrir)
             .setOnlyAlertOnce(true)
             .setOngoing(jugando)
-            .addAction(accion(getString(R.string.anterior), android.R.drawable.ic_media_previous, ACCION_ANTERIOR))
+            .addAction(
+                if (esEpisodio) accion(getString(R.string.atras15), R.drawable.ic_atras_15, ACCION_ATRAS)
+                else accion(getString(R.string.anterior), android.R.drawable.ic_media_previous, ACCION_ANTERIOR)
+            )
             .addAction(
                 accion(
                     getString(if (jugando) R.string.pausa else R.string.reproducir),
@@ -397,7 +446,10 @@ class AudioService : Service() {
                     ACCION_ALTERNAR
                 )
             )
-            .addAction(accion(getString(R.string.siguiente), android.R.drawable.ic_media_next, ACCION_SIGUIENTE))
+            .addAction(
+                if (esEpisodio) accion(getString(R.string.adelante30), R.drawable.ic_adelante_30, ACCION_ADELANTE)
+                else accion(getString(R.string.siguiente), android.R.drawable.ic_media_next, ACCION_SIGUIENTE)
+            )
         sesion?.let {
             b.setStyle(
                 Notification.MediaStyle().setMediaSession(it.sessionToken).setShowActionsInCompactView(0, 1, 2)
@@ -413,6 +465,10 @@ class AudioService : Service() {
         const val ACCION_ALTERNAR = "app.neofy.android.ALTERNAR"
         const val ACCION_SIGUIENTE = "app.neofy.android.SIGUIENTE"
         const val ACCION_ANTERIOR = "app.neofy.android.ANTERIOR"
+        const val ACCION_ATRAS = "app.neofy.android.ATRAS"
+        const val ACCION_ADELANTE = "app.neofy.android.ADELANTE"
+        private const val SALTO_ATRAS = 15_000L
+        private const val SALTO_ADELANTE = 30_000L
         const val ACCION_TEMPORIZADOR = "app.neofy.android.TEMPORIZADOR"
         private const val CANAL = "reproduccion"
         private const val ID_NOTIF = 1

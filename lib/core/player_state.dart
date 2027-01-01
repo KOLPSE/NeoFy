@@ -10,6 +10,7 @@ import 'liked_store.dart';
 import 'descargas_free.dart';
 import 'models.dart';
 import 'playback_backend.dart';
+import 'podcasts.dart';
 import 'reloj_posicion.dart';
 import 'seleccion_letra.dart' show kToleranciaDuracionLetraMs;
 import 'spotify_api.dart';
@@ -66,7 +67,7 @@ class PlayerController extends ChangeNotifier {
   String? lastError;
 
   /// La última canción sin audio en YouTube: la barra ofrece elegir otra versión.
-  Track? get pistaSinAudio => enModoFallback ? _pistaSinAudio : null;
+  Track? get pistaSinAudio => usaMotorYouTube ? _pistaSinAudio : null;
   Track? _pistaSinAudio;
 
   void fijarPistaSinAudio(Track? pista) {
@@ -79,6 +80,75 @@ class PlayerController extends ChangeNotifier {
   /// dentro de su programa (episodios en vídeo o exclusivos de la app
   /// oficial). La interfaz lo escucha para ofrecer «Abrir en Spotify».
   final ValueNotifier<String?> episodioRestringido = ValueNotifier(null);
+
+  /// Episodio con varios candidatos en YouTube y ninguno seguro. La interfaz
+  /// lo escucha para abrir «Elegir en YouTube».
+  final ValueNotifier<Track?> elegirEpisodio = ValueNotifier(null);
+
+  void pedirElegirEpisodio(Track episodio) {
+    if (_disposed) return;
+    elegirEpisodio.value = null;
+    elegirEpisodio.value = episodio;
+  }
+
+  /// Minuto por el que va cada episodio, con cualquiera de los dos motores.
+  ProgresoPodcasts? progreso;
+  Timer? _relojDeProgreso;
+
+  void _seguirProgreso() {
+    final activo =
+        !_disposed &&
+        progreso != null &&
+        state.isPlaying &&
+        (state.track?.isEpisode ?? false);
+    if (activo) {
+      _relojDeProgreso ??= Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => anotarProgreso(),
+      );
+    } else if (_relojDeProgreso != null) {
+      _relojDeProgreso!.cancel();
+      _relojDeProgreso = null;
+      anotarProgreso();
+    }
+  }
+
+  void anotarProgreso() {
+    final t = state.track;
+    if (t == null || !t.isEpisode || _esperandoConfirmacionReloj) return;
+    progreso?.anotar(
+      t,
+      posicionActualMs,
+      ficha: api.fichas.conocida(t.uri),
+    );
+  }
+
+  /// Velocidad a la que avanza lo que suena. Solo los episodios de YouTube se
+  /// pueden acelerar: Spotify no lo permite en otros dispositivos.
+  double get velocidad => puedeCambiarVelocidad ? config.velocidadPodcasts : 1;
+
+  bool get puedeCambiarVelocidad =>
+      usaMotorYouTube && (state.track?.isEpisode ?? false);
+
+  Future<void> cambiarVelocidad(double valor) async {
+    final v = valor.clamp(0.8, 2.0);
+    // Lo escuchado hasta ahora se cuenta a la velocidad de antes.
+    if (puedeCambiarVelocidad) _fijarPosicion(posicionActualMs);
+    config.velocidadPodcasts = v;
+    notifyListeners();
+    unawaited(config.save());
+    if (_fallbackBackend case final MotorDePodcasts motor) {
+      await motor.fijarVelocidad(v);
+    }
+  }
+
+  /// Adelanta o atrasa sin salirse del episodio.
+  Future<void> saltar(Duration cuanto) {
+    final dura = state.track?.durationMs ?? 0;
+    final destino = max(0, posicionActualMs + cuanto.inMilliseconds);
+    return seek(dura > 0 ? min(destino, dura) : destino);
+  }
+
   bool premiumChecked = false;
   bool isPremium = true;
   PlaybackBackend? _fallbackBackend;
@@ -93,30 +163,53 @@ class PlayerController extends ChangeNotifier {
 
   bool get enModoFallback => !isPremium && _fallbackBackend != null;
 
+  /// Deja listo el motor de YouTube la primera vez que hace falta con Premium.
+  void Function()? alUsarYouTube;
+
+  /// Con Premium, Spotify no deja oír aquí este episodio y suena el de YouTube.
+  bool _episodioEnYouTube = false;
+
+  /// Hay un motor para los episodios que Spotify no deja oír aquí.
+  bool get puedeUsarYouTube => _fallbackBackend != null;
+
+  /// Quién recibe ahora pausar, saltar o cambiar el volumen.
+  bool get usaMotorYouTube =>
+      enModoFallback || (_episodioEnYouTube && _fallbackBackend != null);
+
   /// Canciones guardadas en el equipo; `null` con Premium, donde no hacen falta.
   DescargasFree? get descargas => enModoFallback ? descargasFree : null;
+
+  /// Los episodios se pueden guardar también con Premium: suenan con el mismo
+  /// motor que los que Spotify no deja oír.
+  DescargasFree? get descargasDeEpisodios =>
+      _fallbackBackend == null ? null : descargasFree;
+
+  /// Lo que hay guardado en el equipo y se puede ver o borrar.
+  DescargasFree? get descargasGuardadas =>
+      descargas ??
+      ((descargasFree?.episodios ?? 0) > 0 ? descargasFree : null);
   DescargasFree? descargasFree;
 
   AccesoYouTube? get accesoYouTube =>
-      enModoFallback ? _fallbackBackend!.accesoYouTube : null;
+      usaMotorYouTube ? _fallbackBackend!.accesoYouTube : null;
 
   bool get sesionYouTubeActiva =>
-      enModoFallback && _fallbackBackend!.sesionYouTubeActiva;
+      usaMotorYouTube && _fallbackBackend!.sesionYouTubeActiva;
 
   Future<void> iniciarSesionYouTube() async {
-    if (enModoFallback) await _fallbackBackend!.iniciarSesionYouTube();
+    if (usaMotorYouTube) await _fallbackBackend!.iniciarSesionYouTube();
     if (!_disposed) notifyListeners();
   }
 
   Future<void> cerrarSesionYouTube() async {
-    if (enModoFallback) await _fallbackBackend!.cerrarSesionYouTube();
+    if (usaMotorYouTube) await _fallbackBackend!.cerrarSesionYouTube();
     if (!_disposed) notifyListeners();
   }
 
   /// Diferencia de duración en ms entre el audio real del motor Free y la
   /// duración declarada por Spotify (`real - spotify`). Vale 0 en Premium.
   int get diferenciaDuracionFallbackMs =>
-      enModoFallback ? _fallbackBackend!.diferenciaDuracionMs : 0;
+      usaMotorYouTube ? _fallbackBackend!.diferenciaDuracionMs : 0;
 
   /// Verdadero cuando el audio resuelto en Free difiere más de 2 s de la pista
   /// de Spotify (posible intro/outro distinto).
@@ -126,7 +219,7 @@ class PlayerController extends ChangeNotifier {
   bool get puedeReproducir => isPremium || _fallbackBackend != null;
 
   /// Sin Premium, el propio motor sabe cuándo acaba la canción.
-  bool get pararAlAcabar => enModoFallback && _fallbackBackend!.pararAlAcabar;
+  bool get pararAlAcabar => usaMotorYouTube && _fallbackBackend!.pararAlAcabar;
   set pararAlAcabar(bool valor) => _fallbackBackend?.pararAlAcabar = valor;
 
   /// Cuánto antes del final hay que pausar Spotify para que no llegue a sonar
@@ -257,6 +350,7 @@ class PlayerController extends ChangeNotifier {
       _fijarPosicion(progressMs);
     }
     currentUri.value = state.track?.uri;
+    if (_episodioEnYouTube) _porRetomar = null;
     if (queue != null) {
       final nuevasUris = queue.map((t) => t.uri).toList(growable: false);
       if (!listEquals(_lastUris, nuevasUris)) {
@@ -330,6 +424,9 @@ class PlayerController extends ChangeNotifier {
     final antesRepeat = state.repeat;
     final antesVol = state.volumePercent;
 
+    final yaEnYouTube = _episodioEnYouTube;
+    _episodioEnYouTube = false;
+    _ponerRelevo(null);
     isPremium = false;
     premiumChecked = true;
     _transicionFallbackHecha = true;
@@ -346,6 +443,8 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
 
     _onEntrarModoFallback?.call();
+    // El episodio ya sonaba desde YouTube: no hay nada que traspasar.
+    if (yaEnYouTube) return;
 
     final queriaSonar = autoPlay &&
         (antesEstabaSonando ||
@@ -439,7 +538,7 @@ class PlayerController extends ChangeNotifier {
     final transcurrido = _relojDePosicion.elapsedMilliseconds - anclaje;
     return interpolarPosicionMs(
       anclaMs: _lastSyncedProgress,
-      transcurridoMs: transcurrido,
+      transcurridoMs: (transcurrido * velocidad).round(),
       duracionMs: pista.durationMs,
     );
   }
@@ -449,9 +548,9 @@ class PlayerController extends ChangeNotifier {
   List<String> get colaManual => List.unmodifiable(_colaManual);
 
   void limpiarColaManual() {
-    if (_colaManual.isEmpty && !enModoFallback) return;
+    if (_colaManual.isEmpty && !usaMotorYouTube) return;
     _colaManual.clear();
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       _fallbackBackend!.limpiarColaManual();
     }
     _versionCola++;
@@ -707,6 +806,7 @@ class PlayerController extends ChangeNotifier {
       _tickTimer?.cancel();
       _tickTimer = null;
     }
+    _seguirProgreso();
   }
 
   static bool _mismoEstadoVisible(Playback a, Playback b) =>
@@ -757,7 +857,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _schedulePoll(Duration d) {
-    if (_disposed || !isPremium) return;
+    if (_disposed || !isPremium || _episodioEnYouTube) return;
     _pollTimer?.cancel();
     _pollTimer = Timer(d, _poll);
   }
@@ -768,7 +868,7 @@ class PlayerController extends ChangeNotifier {
       _actualizarTickTimer();
       return;
     }
-    if (_polling || _disposed) return;
+    if (_polling || _disposed || _episodioEnYouTube) return;
     _polling = true;
     final revision = _revisionPosicion;
     try {
@@ -1154,6 +1254,9 @@ class PlayerController extends ChangeNotifier {
         return false;
       } else if (e.isForbidden && siProhibido != null && await siProhibido()) {
         return false;
+      } else if (_episodioEnYouTube && e.message == avisoEpisodioRestringido) {
+        // Ya lo está abriendo YouTube: no hay nada que avisar.
+        return false;
       } else {
         lastError = e.message == avisoEpisodioRestringido
             ? e.message
@@ -1177,7 +1280,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> togglePlay() async {
-    if (enModoFallback) return _fallbackBackend!.togglePlay();
+    if (usaMotorYouTube) return _fallbackBackend!.togglePlay();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -1190,7 +1293,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
-    if (enModoFallback) return _fallbackBackend!.pause();
+    if (usaMotorYouTube) return _fallbackBackend!.pause();
     if (!isPremium) return;
     if (!state.isPlaying) return;
     await _cambiarPausaSpotify();
@@ -1230,13 +1333,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next() async {
-    if (enModoFallback) return _fallbackBackend!.next();
+    if (usaMotorYouTube) return _fallbackBackend!.next();
     if (!isPremium) return;
     return _saltoSerializado(1);
   }
 
   Future<void> _nextAhora() async {
-    if (enModoFallback) return _fallbackBackend!.next();
+    if (usaMotorYouTube) return _fallbackBackend!.next();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -1267,13 +1370,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
-    if (enModoFallback) return _fallbackBackend!.previous();
+    if (usaMotorYouTube) return _fallbackBackend!.previous();
     if (!isPremium) return;
     return _saltoSerializado(-1);
   }
 
   Future<void> _previousAhora() async {
-    if (enModoFallback) return _fallbackBackend!.previous();
+    if (usaMotorYouTube) return _fallbackBackend!.previous();
     if (!isPremium) return;
     _mandoDelUsuario = true;
     final guardada = _porRetomar;
@@ -1379,8 +1482,11 @@ class PlayerController extends ChangeNotifier {
   void Function(int ms)? onSalto;
 
   Future<void> seek(int ms) async {
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       onSalto?.call(ms);
+      if (state.track case final t? when t.isEpisode) {
+        progreso?.anotar(t, ms, ficha: api.fichas.conocida(t.uri));
+      }
       return _fallbackBackend!.seek(ms);
     }
     if (!isPremium) return;
@@ -1397,6 +1503,9 @@ class PlayerController extends ChangeNotifier {
     final anclajePrevio = _ultimoAnclajeMs;
     _pendingSeekMs = ms;
     _inicioSaltoMs = _relojDePosicion.elapsedMilliseconds;
+    if (state.track case final t? when t.isEpisode) {
+      progreso?.anotar(t, ms, ficha: api.fichas.conocida(t.uri));
+    }
     if (state.isPlaying) {
       _congelarHastaConfirmar(ms);
     } else {
@@ -1438,7 +1547,9 @@ class PlayerController extends ChangeNotifier {
   /// librespot se ha pausado solo por falta de salida. El sondeo puede tardar
   /// hasta 30 s en verlo y, mientras, reproducir no haría nada.
   void marcarPausadoSinSalida() {
-    if (_disposed || !isPremium || !state.isPlaying) return;
+    if (_disposed || !isPremium || _episodioEnYouTube || !state.isPlaying) {
+      return;
+    }
     final posicion = posicionActualMs;
     state = state.copyWith(isPlaying: false);
     _liberarConfirmacionReloj();
@@ -1457,7 +1568,7 @@ class PlayerController extends ChangeNotifier {
   /// Solo el audio, sin hablar con Spotify. El arrastre del slider lo usa
   /// para no disparar un PUT por cada pixel (eso acaba en 429).
   void previsualizarVolumen(int percent) {
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       final v = percent.clamp(0, 100);
       if (_volumenAntesDeMutear != null) _volumenAntesDeMutear = null;
       state = state.copyWith(volumePercent: v);
@@ -1474,7 +1585,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> alternarMute() async {
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       if (muteado) {
         final v = _volumenAntesDeMutear!;
         _volumenAntesDeMutear = null;
@@ -1503,7 +1614,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> setVolume(int percent) async {
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       _volumenAntesDeMutear = null;
       final v = percent.clamp(0, 100);
       state = state.copyWith(volumePercent: v);
@@ -1573,7 +1684,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> ciclarModoAleatorio({LikedStore? likes, HomeStore? home}) async {
-    if (enModoFallback) {
+    if (usaMotorYouTube) {
       final activar = !state.shuffle;
       _aleatorioInteligente = false;
       await _fallbackBackend!.setShuffle(activar);
@@ -1801,7 +1912,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> cycleRepeat() async {
-    if (enModoFallback) return _fallbackBackend!.cycleRepeat();
+    if (usaMotorYouTube) return _fallbackBackend!.cycleRepeat();
     if (!isPremium) return;
     const order = ['off', 'context', 'track'];
     final next = order[(order.indexOf(state.repeat) + 1) % order.length];
@@ -1825,6 +1936,7 @@ class PlayerController extends ChangeNotifier {
       );
     }
     if (!isPremium) return;
+    _dejarYouTube();
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
@@ -1889,6 +2001,7 @@ class PlayerController extends ChangeNotifier {
       );
     }
     if (!isPremium) return;
+    _dejarYouTube();
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
@@ -1926,6 +2039,7 @@ class PlayerController extends ChangeNotifier {
     if (pista != null) api.catalog.registrar(pista);
     if (enModoFallback) return _fallbackBackend!.playTrack(uri, pista: pista);
     if (!isPremium) return;
+    _dejarYouTube();
     _mandoDelUsuario = true;
     _porRetomar = null;
     _colaLocalActiva = false;
@@ -1946,17 +2060,31 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  /// Reproduce un episodio de pódcast. Con [programaUri] (la ficha del
-  /// pódcast ya lo conoce) se envía como `context_uri` del programa con el
-  /// episodio de `offset`, que es como lo hace la app oficial; sin él se
-  /// prueba la URI suelta y, si Spotify responde «Restriction violated», se
-  /// busca su programa y se reintenta con ese contexto.
-  Future<void> playEpisodio(Track episodio, {String? programaUri}) async {
+  /// Reproduce un episodio desde el minuto en que se dejó. Con [programaUri]
+  /// (la ficha del pódcast ya lo conoce) se envía como `context_uri` del
+  /// programa con el episodio de `offset`, que es como lo hace la app oficial;
+  /// sin él se prueba la URI suelta y, si Spotify responde «Restriction
+  /// violated», se busca su programa y se reintenta con ese contexto.
+  ///
+  /// [orden] es la lista tal como se ve, para seguir con el que toca al
+  /// acabar. [bloqueado] significa que Spotify ya ha dicho que no lo deja oír.
+  Future<void> playEpisodio(
+    Track episodio, {
+    String? programaUri,
+    List<Track>? orden,
+    bool bloqueado = false,
+  }) async {
     if (enModoFallback) {
-      return _fallbackBackend!.playTrack(episodio.uri, pista: episodio);
+      return _episodioEnMotor(episodio, programaUri: programaUri, orden: orden);
     }
     if (!isPremium) return;
     _mandoDelUsuario = true;
+    api.catalog.registrar(episodio);
+    final guardado = descargasDeEpisodios?.de(episodio.id) != null;
+    if ((bloqueado || guardado) && _fallbackBackend != null) {
+      return _pasarAYouTube(episodio, programaUri: programaUri, orden: orden);
+    }
+    _dejarYouTube();
     _porRetomar = null;
     _colaLocalActiva = false;
     _albumDeRespaldoActual = null;
@@ -1969,6 +2097,9 @@ class PlayerController extends ChangeNotifier {
         : null;
     _lastContextUri = programa;
     _lastUris = null;
+    final minuto = progreso?.reanudarEn(episodio) ?? 0;
+    final posicion = minuto > 0 ? minuto : null;
+    _ordenDeEpisodios = orden;
     await _ultimoGana(() => _withDevice(
       () async {
         if (programa != null) {
@@ -1977,6 +2108,7 @@ class PlayerController extends ChangeNotifier {
               deviceId: _dispositivoParaEmpezar,
               contextUri: programa,
               offsetUri: episodio.uri,
+              positionMs: posicion,
             );
             return;
           } on ApiException catch (e) {
@@ -1985,10 +2117,106 @@ class PlayerController extends ChangeNotifier {
             // suelta (y su propio respaldo) antes de rendirse.
           }
         }
-        await _reproducirUris([episodio.uri]);
+        await _reproducirUris([episodio.uri], posicionMs: posicion);
       },
       autoPlayEnFallback: false,
     ));
+  }
+
+  List<Track>? _ordenDeEpisodios;
+
+  Future<void> _episodioEnMotor(
+    Track episodio, {
+    String? programaUri,
+    List<Track>? orden,
+  }) async {
+    final backend = _fallbackBackend!;
+    final pedido = ++_pedidoDeEpisodio;
+    String? programa = programaUri;
+    programa ??= await api
+        .programaDeEpisodio(episodio.uri)
+        .timeout(const Duration(seconds: 3), onTimeout: () => null);
+    if (_disposed || pedido != _pedidoDeEpisodio) return;
+    final i = orden?.indexWhere((t) => t.uri == episodio.uri) ?? -1;
+    if (i >= 0 && programa != null && backend is MotorDePodcasts) {
+      return (backend as MotorDePodcasts).playPrograma(
+        programaUri: programa,
+        episodios: orden!,
+        desde: i,
+      );
+    }
+    await backend.seedAndResume(
+      track: episodio,
+      contextUri: programa,
+      autoPlay: true,
+      shuffle: state.shuffle,
+      repeat: state.repeat,
+    );
+  }
+
+  int _pedidoDeEpisodio = 0;
+
+  /// Spotify no deja oír aquí el episodio: lo pone YouTube, sin salir de NeoFy.
+  Future<void> _pasarAYouTube(
+    Track episodio, {
+    String? programaUri,
+    List<Track>? orden,
+  }) async {
+    final sonaba = state.isPlaying && !_episodioEnYouTube;
+    _revisionPosicion++;
+    _generacionPlay++;
+    _pollTimer?.cancel();
+    _reintentoVolumen?.cancel();
+    _liberarConfirmacionReloj();
+    _pendingSeekMs = null;
+    _porRetomar = null;
+    _colaLocalActiva = false;
+    _albumDeRespaldoActual = null;
+    episodioRestringido.value = null;
+    lastError = null;
+    _episodioEnYouTube = true;
+    _ponerRelevo(_devolverASpotify);
+    alUsarYouTube?.call();
+    // Lo anterior puede seguir sonando en Spotify por debajo del episodio.
+    if (sonaba) {
+      unawaited(api.pause().then<void>((_) {}, onError: (Object _) {}));
+    }
+    notifyListeners();
+    await _episodioEnMotor(episodio, programaUri: programaUri, orden: orden);
+  }
+
+  /// Solo mientras suena un episodio con Premium: sin relevo el motor deja
+  /// preparada la pista siguiente él solo.
+  void _ponerRelevo(Future<bool> Function(Track, String?)? relevo) {
+    if (_fallbackBackend case final MotorDePodcasts motor) {
+      motor.relevo = relevo;
+    }
+  }
+
+  void _dejarYouTube() {
+    if (!_episodioEnYouTube) return;
+    anotarProgreso();
+    _ponerRelevo(null);
+    _episodioEnYouTube = false;
+    _pistaSinAudio = null;
+    lastError = null;
+    unawaited(_fallbackBackend!.detener());
+  }
+
+  /// Al acabar un episodio de YouTube con Premium, el siguiente se intenta
+  /// primero en Spotify, que puede que sí lo permita.
+  Future<bool> _devolverASpotify(Track siguiente, String? contexto) async {
+    if (!_episodioEnYouTube || _disposed) return false;
+    if (siguiente.isEpisode) {
+      await playEpisodio(
+        siguiente,
+        programaUri: contexto,
+        orden: _ordenDeEpisodios,
+      );
+    } else {
+      await playTrack(siguiente.uri, pista: siguiente);
+    }
+    return true;
   }
 
   /// Mensaje claro cuando ni la URI suelta ni el programa funcionan.
@@ -2072,6 +2300,17 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _marcarEpisodioRestringido(String uri) {
+    final episodio = api.catalog.buscarPorUri(uri);
+    if (_fallbackBackend != null && conPodcasts && episodio != null) {
+      unawaited(
+        _pasarAYouTube(
+          episodio,
+          programaUri: _lastContextUri,
+          orden: _ordenDeEpisodios,
+        ),
+      );
+      return;
+    }
     // Se pone a null antes para que dos fallos seguidos con el mismo episodio
     // vuelvan a avisar.
     episodioRestringido.value = null;
@@ -2080,7 +2319,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> addToQueue(String uri, {Track? pista}) async {
     if (_disposed || uri.isEmpty || !puedeReproducir) return;
-    if (enModoFallback) return _fallbackBackend!.addToQueue(uri, pista: pista);
+    if (usaMotorYouTube) return _fallbackBackend!.addToQueue(uri, pista: pista);
     if (!isPremium) return;
     await _withDevice(() => api.addToQueue(uri));
     if (enModoFallback) return _fallbackBackend!.addToQueue(uri, pista: pista);
@@ -2098,9 +2337,11 @@ class PlayerController extends ChangeNotifier {
     _disposed = true;
     _pollTimer?.cancel();
     _tickTimer?.cancel();
+    _relojDeProgreso?.cancel();
     _reintentoVolumen?.cancel();
     _liberarConfirmacionReloj();
     _fallbackBackend?.dispose();
+    elegirEpisodio.dispose();
     progressMs.dispose();
     currentUri.dispose();
     episodioRestringido.dispose();

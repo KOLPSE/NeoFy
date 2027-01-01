@@ -82,7 +82,7 @@ class TemporizadorApagado extends ChangeNotifier {
 
   void _vigilarFinal() {
     if (!_alFinalDeLaCancion) return;
-    if (_player.enModoFallback) {
+    if (_player.usaMotorYouTube) {
       if (!_enElMotor) {
         _timer?.cancel();
         _timer = null;

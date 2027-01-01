@@ -198,8 +198,11 @@ class BotonSaltoExpresivo extends StatefulWidget {
     required this.tooltip,
     required this.direccion,
     this.estiloSpotify = false,
+    this.dibujo,
   });
 
+  /// Sustituye al icono cuando Material no tiene el que hace falta.
+  final Widget? dibujo;
   final IconData icono;
   final VoidCallback onPressed;
   final String tooltip;
@@ -302,7 +305,7 @@ class _BotonSaltoExpresivoState extends State<BotonSaltoExpresivo>
                   offset: Offset(widget.direccion * empuje, 0),
                   child: Transform.scale(
                     scale: escala,
-                    child: Icon(widget.icono),
+                    child: widget.dibujo ?? Icon(widget.icono),
                   ),
                 ),
               );
@@ -314,7 +317,12 @@ class _BotonSaltoExpresivoState extends State<BotonSaltoExpresivo>
                 offset: Offset(widget.direccion * empuje, 0),
                 child: Transform.scale(
                   scale: escala,
-                  child: Icon(widget.icono, color: esquema.onSurface),
+                  child: widget.dibujo == null
+                      ? Icon(widget.icono, color: esquema.onSurface)
+                      : IconTheme.merge(
+                          data: IconThemeData(color: esquema.onSurface),
+                          child: widget.dibujo!,
+                        ),
                 ),
               ),
             );

@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/app_config.dart';
 import '../core/descargas_free.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
 import 'cabecera_coleccion.dart' show BotonAccionColeccion;
+import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
 import 'version_audio.dart';
 
@@ -22,7 +24,20 @@ class BotonDescarga extends StatelessWidget {
     this.todas,
     this.listaCompleta = true,
     this.tamano = 28,
-  });
+  }) : episodio = null;
+
+  /// Un episodio suelto: avisa de lo que ocupa antes de empezar.
+  BotonDescarga.episodio({
+    super.key,
+    required this.player,
+    required Track this.episodio,
+    this.tamano = 20,
+  }) : lista = episodio.uri,
+       pistas = [episodio],
+       todas = null,
+       listaCompleta = true;
+
+  final Track? episodio;
 
   final PlayerController player;
 
@@ -39,6 +54,16 @@ class BotonDescarga extends StatelessWidget {
 
   Future<void> _descargar(BuildContext context, DescargasFree d) async {
     final avisos = ScaffoldMessenger.maybeOf(context);
+    if (episodio case final e?) {
+      final si = await confirmarNeoFy(
+        context,
+        titulo: '¿Descargar el episodio?',
+        mensaje:
+            'Ocupará unos ${tamanoLegible(Descargas.bytesEstimados(e.durationMs))} en este equipo.',
+        textoConfirmar: 'Descargar',
+      );
+      if (!si) return;
+    }
     final aviso = await d.descargar(lista, todas ?? () async => pistas);
     if (aviso == null || avisos?.mounted != true) return;
     avisos?.showSnackBar(SnackBar(content: T(aviso)));
@@ -50,14 +75,15 @@ class BotonDescarga extends StatelessWidget {
       titulo: '¿Quitar la descarga?',
       detalle:
           'Se borran de este equipo ${tamanoLegible(d.bytesDe(lista))}. '
-          'Podrás seguir escuchando las canciones por internet.',
+          '${episodio == null ? 'Podrás seguir escuchando las canciones por internet.' : 'Podrás seguir escuchando el episodio por internet.'}',
     );
     if (si) await d.quitar(lista);
   }
 
   @override
   Widget build(BuildContext context) {
-    final d = player.descargas;
+    final esEpisodio = episodio != null;
+    final d = esEpisodio ? player.descargasDeEpisodios : player.descargas;
     if (d == null || lista.isEmpty) return const SizedBox.shrink();
     return ListenableBuilder(
       listenable: d,
@@ -77,7 +103,7 @@ class BotonDescarga extends StatelessWidget {
               BotonAccionColeccion(
                 icono: Icons.stop_rounded,
                 tamanoIcono: tamano * 0.55,
-                tooltip: curso.total == 0
+                tooltip: curso.total == 0 || esEpisodio
                     ? 'Parar la descarga'
                     : 'Descargando ${curso.hechas} de ${curso.total}. Pulsa para parar',
                 onPressed: () => d.parar(lista),
@@ -97,7 +123,9 @@ class BotonDescarga extends StatelessWidget {
         return BotonAccionColeccion(
           icono: Icons.download_rounded,
           tamanoIcono: tamano,
-          tooltip: d.guardadasDe(lista, pistas) > 0
+          tooltip: esEpisodio
+              ? 'Descargar'
+              : d.guardadasDe(lista, pistas) > 0
               ? 'Descargar las que faltan'
               : 'Descargar todas las canciones',
           onPressed: pistas.isEmpty
@@ -121,18 +149,17 @@ class EspacioDeDescargas extends StatelessWidget {
     return ListenableBuilder(
       listenable: descargas,
       builder: (context, _) {
-        final n = descargas.canciones;
+        final n = descargas.canciones + descargas.episodios;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            T('Canciones descargadas', style: theme.textTheme.bodyMedium),
+            T('Descargas', style: theme.textTheme.bodyMedium),
             const SizedBox(height: 2),
             T(
               n == 0
                   ? 'Descarga una playlist o un álbum con el botón de su cabecera.'
-                  : '${n == 1 ? '1 canción' : '$n canciones'}, '
-                        '${tamanoLegible(descargas.bytes)}',
+                  : resumenDeDescargas(descargas),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -170,6 +197,42 @@ class EspacioDeDescargas extends StatelessWidget {
       },
     );
   }
+}
+
+/// «12 canciones, 2 episodios, 340 MB».
+String resumenDeDescargas(Descargas d) => [
+  if (d.canciones > 0 || d.episodios == 0)
+    d.canciones == 1 ? '1 canción' : '${d.canciones} canciones',
+  if (d.episodios > 0)
+    d.episodios == 1 ? '1 episodio' : '${d.episodios} episodios',
+  tamanoLegible(d.bytes),
+].join(', ');
+
+/// Para que los episodios descargados no se queden ocupando cientos de megas.
+class BorrarEpisodiosAlTerminar extends StatefulWidget {
+  const BorrarEpisodiosAlTerminar({super.key, required this.config});
+  final AppConfig config;
+
+  @override
+  State<BorrarEpisodiosAlTerminar> createState() =>
+      _BorrarEpisodiosAlTerminarState();
+}
+
+class _BorrarEpisodiosAlTerminarState extends State<BorrarEpisodiosAlTerminar> {
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    key: const ValueKey('borrar-episodios-al-terminar'),
+    contentPadding: EdgeInsets.zero,
+    title: T(
+      'Borrar los episodios descargados al terminarlos',
+      style: Theme.of(context).textTheme.bodyMedium,
+    ),
+    value: widget.config.borrarEpisodiosEscuchados,
+    onChanged: (v) {
+      setState(() => widget.config.borrarEpisodiosEscuchados = v);
+      unawaited(widget.config.save());
+    },
+  );
 }
 
 class AbrirCarpeta extends StatelessWidget {

@@ -36,6 +36,8 @@ import 'core/media_keys.dart';
 import 'core/metadata_sidecar.dart';
 import 'core/mpris.dart';
 import 'core/player_state.dart';
+import 'core/podcast_matcher.dart';
+import 'core/podcasts.dart';
 import 'core/precarga_pistas.dart';
 import 'core/relevo_actualizacion.dart';
 import 'core/resource_monitor.dart';
@@ -247,10 +249,15 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
         _sessionStarted && _player.isPremium && _librespot.hasCredentials,
   );
   final AudioFallbackSidecar _audioFallbackSidecar = AudioFallbackSidecar();
-  final TrackMatcher _trackMatcher = TrackMatcher(
+  late final TrackMatcher _trackMatcher = TrackMatcher(
     cache: MatchCache(cacheDirResolver: cacheDir, directorioPreferencias: appDataDir),
     letraOriginal: LetrasService().texto,
+    podcasts: PodcastMatcher(
+      carpeta: cacheDir,
+      ficha: (episodio) => _api.fichaDeEpisodio(episodio),
+    ),
   );
+  final ProgresoPodcasts _progreso = ProgresoPodcasts(carpeta: appDataDir);
   final SesionYouTube _sesionYouTube = SesionYouTube();
   final RegistroDeArranque _registroFree = RegistroDeArranque();
   late final AudioConSesion _audioConSesion = AudioConSesion(
@@ -296,6 +303,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     sidecar: _audioFallbackSidecar,
     onEstado: _player.aplicarEstadoFallback,
     onSinAudio: _player.fijarPistaSinAudio,
+    onElegirEpisodio: _player.pedirElegirEpisodio,
+    progreso: _progreso,
     onError: (msg) {
       _player.lastError = msg.isEmpty ? null : msg;
       _player.notificar();
@@ -467,6 +476,11 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       _smtc.notificarSalto(ms);
     };
     _audio.start();
+    _player.progreso = _progreso;
+    unawaited(_progreso.cargar());
+    _player.alUsarYouTube = _prepararYouTube;
+    _player.descargasFree = _descargas;
+    unawaited(_descargas.cargar().then((_) => _player.notificar()));
     _player.conectarFallbackBackend(
       _fallbackBackend,
       onEntrarModoFallback: _alEntrarModoFallback,
@@ -519,6 +533,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     unawaited(_mpris.stop());
     unawaited(_smtc.stop());
     _audio.stop();
+    _player.anotarProgreso();
+    unawaited(_progreso.guardar());
     _player.dispose();
     _likes.dispose();
     _followed.dispose();
@@ -568,7 +584,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
       track: _player.state.track,
       sonando: _player.state.isPlaying,
       progresoMs: _player.posicionActualMs,
-      obtenerCola: _player.enModoFallback || !_player.isPremium
+      obtenerCola: _player.usaMotorYouTube || !_player.isPremium
           ? () async => _player.colaFallback
           : _api.queue,
     );
@@ -605,14 +621,17 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   void _alEntrarModoFallback() {
     unawaited(_sidecar.stop());
     unawaited(_librespot.stop());
-    _fallbackBackend.precalentar();
-    _player.descargasFree = _descargas;
-    unawaited(_descargas.cargar());
+    _prepararYouTube();
     prepararPista = (pista, {visible = false}) {
       if (_player.enModoFallback) {
         _fallbackBackend.prepararPista(pista, visible: visible);
       }
     };
+  }
+
+  /// También con Premium, cuando Spotify no deja oír un episodio.
+  void _prepararYouTube() {
+    _fallbackBackend.precalentar();
     unawaited(_audioConSesion.preparar().then((_) => _player.notificar()));
   }
 
@@ -688,7 +707,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
   /// reiniciarlo no aporta nada si PipeWire o PulseAudio se han caído: se avisa,
   /// se espera a que vuelvan y se sigue si estaba sonando.
   Future<void> _esperarServidorDeSonido() async {
-    if (_esperandoSonido || !_sessionStarted || _player.enModoFallback) return;
+    if (_esperandoSonido || !_sessionStarted || _player.usaMotorYouTube) return;
     _esperandoSonido = true;
     // Si acaba de volver y falla otra vez, el servidor contesta pero no
     // funciona: insistir solo repetiría el error cada pocos segundos.
@@ -702,7 +721,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
             'El servidor de sonido no responde. Inicia PipeWire o PulseAudio.';
         _player.notificar();
         await Future<void>.delayed(const Duration(seconds: 2));
-        if (!mounted || _player.enModoFallback) return;
+        if (!mounted || _player.usaMotorYouTube) return;
         if (await servidorDeSonidoResponde() == false) continue;
         if (!mounted) return;
         _ultimaVueltaDelSonido = DateTime.now();
@@ -720,7 +739,7 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
     if (!_sessionStarted || _reiniciandoAudio || !_player.puedeReproducir) {
       return;
     }
-    if (_player.enModoFallback) {
+    if (_player.usaMotorYouTube) {
       _reiniciandoAudio = true;
       try {
         final track = _player.state.track;
@@ -986,6 +1005,8 @@ class _RootScreenState extends State<RootScreen> with WindowListener, TrayListen
 
   Future<void> _quit() async {
     await _recordarReproduccion(forzar: true);
+    _player.anotarProgreso();
+    await _progreso.guardar();
     await _sidecar.stop();
     await _librespot.stop();
     await _audioFallbackSidecar.stop();

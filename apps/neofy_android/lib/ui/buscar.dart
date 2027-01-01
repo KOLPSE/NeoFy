@@ -7,6 +7,7 @@ import '../core/idioma.dart';
 import '../core/web_api.dart';
 import 'app.dart';
 import 'coleccion.dart';
+import 'episodio.dart';
 import 'menu.dart';
 import 'tema.dart';
 import 'widgets.dart';
@@ -230,17 +231,21 @@ class _PestanaBuscarState extends State<PestanaBuscar> {
 
   // Tocar un resultado es lo que da por buena la busqueda.
   Widget _fila(BuildContext context, List<Item> lista, int i) => lista[i].suena
-      ? FilaPista(
-          pista: lista[i],
-          onTap: () {
-            _recordar();
-            if (lista[i].tipo == 'episode') {
-              ServiciosScope.de(context).motor.reproducirPistas([lista[i].uri], primera: lista[i].comoPista);
-            } else {
-              reproducirDesde(context, lista, i);
-            }
-          },
-        )
+      ? lista[i].tipo == 'episode'
+            ? FilaEpisodio(
+                pista: lista[i],
+                onTap: () {
+                  _recordar();
+                  abrirItem(context, lista[i]);
+                },
+              )
+            : FilaPista(
+                pista: lista[i],
+                onTap: () {
+                  _recordar();
+                  reproducirDesde(context, lista, i);
+                },
+              )
       : FilaItem.deItem(
           lista[i],
           onTap: () {

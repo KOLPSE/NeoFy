@@ -13,6 +13,8 @@ pub struct Reproduccion {
     /// Ultima orden de carga (`cargar...`, argumento) hecha desde este movil.
     pub orden: Option<(String, String)>,
     pub uri: Option<String>,
+    /// Lo que se esta abriendo, para distinguirlo de lo que solo se adelanta.
+    pub abriendo: Option<String>,
     pub aleatorio: bool,
     pub repetir: bool,
     pub repetir_pista: bool,

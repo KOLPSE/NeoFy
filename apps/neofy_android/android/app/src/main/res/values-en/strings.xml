@@ -6,4 +6,6 @@
     <string name="reproducir">Play</string>
     <string name="siguiente">Next</string>
     <string name="disponible">Available on your other devices</string>
+    <string name="atras15">Back 15 seconds</string>
+    <string name="adelante30">Forward 30 seconds</string>
 </resources>

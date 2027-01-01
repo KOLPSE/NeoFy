@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'package:neofy_core/lrclib.dart';
 import 'package:neofy_core/novedades.dart';
+import 'package:neofy_core/podcasts.dart';
 import 'package:neofy_core/traspaso_cuentas.dart';
 
 import '../core/almacen.dart';
@@ -117,6 +118,20 @@ class Servicios {
   AudioYouTube? youtube;
   DescargasMovil? get descargas => youtube?.descargas;
 
+  /// Minuto de cada episodio. [cambiosDeProgreso] avisa para volver a pintar.
+  ProgresoPodcasts? progreso;
+  final cambiosDeProgreso = ValueNotifier(0);
+
+  /// Episodio que hay que elegir a mano: hay dudas o no está en YouTube.
+  final episodioSinAudio = ValueNotifier<({Item episodio, bool dudoso})?>(null);
+
+  void conProgreso(ProgresoPodcasts p) {
+    progreso = p..escuchar(() => cambiosDeProgreso.value++);
+    motor
+      ..progreso = p
+      ..fichas = api.fichas;
+  }
+
   /// Lo descargado se reproduce aunque Spotify no conteste.
   Future<Item?> _ficha(String uri) async {
     final guardada = descargas?.pistas.where((t) => t.uri == uri).firstOrNull;
@@ -134,7 +149,10 @@ class Servicios {
       datos: datos,
       cache: cache,
       cliente: crearCliente(),
+      fichaDeEpisodio: api.fichaDeEpisodio,
     );
+    conProgreso(ProgresoPodcasts(carpeta: () => Directory(datos)));
+    unawaited(progreso!.cargar());
     unawaited(yt.sesion.cargar());
     unawaited(yt.descargas.cargar());
     motor.libre = ReproductorLibre(
@@ -143,7 +161,18 @@ class Servicios {
       ficha: _ficha,
       lista: api.pistasDe,
       alFallarHttp: (via, video) => yt.resolver.reportarErrorHttp403(via, videoId: video),
-    );
+      progreso: progreso,
+      programaDe: api.programaDeEpisodio,
+      estadoDe: (uri) => yt.matcher.podcasts?.conocido(uri)?.estado,
+      sinAudio: (episodio, {required dudoso}) {
+        episodioSinAudio.value = null;
+        episodioSinAudio.value = (episodio: episodio, dudoso: dudoso);
+      },
+      alTerminar: (episodio) {
+        if (ajustes.borrarEscuchados) unawaited(yt.descargas.descartar(episodio.id));
+      },
+    )..velocidad = ajustes.velocidad;
+    motor.descargado = (uri) => yt.descargas.de(uri.split(':').last) != null;
     motor
       ..cuenta = ajustes.cuenta
       ..alSaberCuenta = ajustes.recordarCuenta;

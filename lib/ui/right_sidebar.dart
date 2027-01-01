@@ -168,7 +168,7 @@ class _RightSidebarState extends State<RightSidebar> {
       return;
     }
     if (track != null &&
-        widget.player.enModoFallback &&
+        widget.player.usaMotorYouTube &&
         widget.player.versionCola != _ultimaVersionCola) {
       _ultimaVersionCola = widget.player.versionCola;
       unawaited(_cargarSiguienteCola(track, _revision));
@@ -329,7 +329,7 @@ class _RightSidebarState extends State<RightSidebar> {
   }
 
   Future<void> _cargarSiguienteCola(Track track, int rev) async {
-    if (widget.player.enModoFallback) {
+    if (widget.player.usaMotorYouTube) {
       _ultimaVersionCola = widget.player.versionCola;
       final cola = widget.player.colaFallback;
       Track? siguiente;

@@ -8,36 +8,54 @@ import '../core/web_api.dart';
 import '../core/youtube.dart';
 import 'app.dart';
 import 'coleccion.dart';
+import 'episodio.dart';
 import 'menu.dart';
 import 'tema.dart';
 import 'widgets.dart';
 
-/// Guarda en el móvil una playlist o un álbum. Solo sale sin Premium.
+/// Hay algo que hacer en Descargas: las canciones, sin Premium; los episodios,
+/// con cualquier cuenta.
+bool conDescargas(Servicios s) =>
+    s.descargas != null && (s.motor.sinPremium || s.descargas!.episodios > 0);
+
+/// Guarda en el móvil una playlist, un álbum o un episodio. De un episodio avisa
+/// antes de lo que ocupa.
+Future<void> descargarItem(BuildContext context, Item item) async {
+  final s = ServiciosScope.de(context);
+  final d = s.descargas!;
+  final episodio = item.tipo == 'episode';
+  final avisos = ScaffoldMessenger.of(context);
+  if (episodio) {
+    final ocupa = tamanoLegible(Descargas.bytesEstimados(item.duracionMs));
+    final si = await confirmar(context, tr('El episodio ocupará unos {t} en este móvil.', {'t': ocupa}), tr('Descargar'));
+    if (!si) return;
+  }
+  final aviso = await d.descargar(item.uri, () async {
+    if (episodio) return [pistaDe(item)];
+    final pistas = <Item>[];
+    await for (final pagina in s.api.pistasDe(contextoDe(s, item))) {
+      pistas.addAll(pagina);
+    }
+    return [for (final p in pistas) if (p.tipo == 'track') pistaDe(p)];
+  });
+  if (aviso != null) avisos.showSnackBar(SnackBar(content: Text(tr(aviso))));
+}
+
+Future<void> quitarDescarga(BuildContext context, Item item) async {
+  final d = ServiciosScope.de(context).descargas!;
+  if (await confirmar(context, tr('¿Quitar la descarga de este móvil?'), tr('Quitar'))) await d.quitar(item.uri);
+}
+
 class BotonDescarga extends StatelessWidget {
-  const BotonDescarga({super.key, required this.item});
+  const BotonDescarga({super.key, required this.item, this.tam = 28});
   final Item item;
-
-  Future<void> _descargar(BuildContext context, Servicios s, Descargas d) async {
-    final avisos = ScaffoldMessenger.of(context);
-    final aviso = await d.descargar(item.uri, () async {
-      final pistas = <Item>[];
-      await for (final pagina in s.api.pistasDe(contextoDe(s, item))) {
-        pistas.addAll(pagina);
-      }
-      return [for (final p in pistas) if (p.tipo == 'track') pistaDe(p)];
-    });
-    if (aviso != null) avisos.showSnackBar(SnackBar(content: Text(tr(aviso))));
-  }
-
-  Future<void> _quitar(BuildContext context, Descargas d) async {
-    if (await confirmar(context, tr('¿Quitar la descarga de este móvil?'), tr('Quitar'))) await d.quitar(item.uri);
-  }
+  final double tam;
 
   @override
   Widget build(BuildContext context) {
     final s = ServiciosScope.de(context);
     final d = s.descargas;
-    if (d == null || !s.motor.usaLibre) return const SizedBox.shrink();
+    if (d == null || (!s.motor.sinPremium && item.tipo != 'episode')) return const SizedBox.shrink();
     final c = Theme.of(context).colorScheme;
     return ListenableBuilder(
       listenable: d,
@@ -46,9 +64,9 @@ class BotonDescarga extends StatelessWidget {
         if (e != null) {
           return IconButton(
             tooltip: tr('Detener la descarga'),
-            iconSize: 28,
+            iconSize: tam,
             icon: SizedBox.square(
-              dimension: 24,
+              dimension: tam - 4,
               child: CircularProgressIndicator(value: e.progreso, strokeWidth: 2.5),
             ),
             onPressed: () => d.parar(item.uri),
@@ -57,12 +75,12 @@ class BotonDescarga extends StatelessWidget {
         final guardada = d.tiene(item.uri);
         return IconButton(
           tooltip: tr(guardada ? 'Quitar la descarga' : 'Descargar'),
-          iconSize: 28,
+          iconSize: tam,
           icon: Icon(
             guardada ? Icons.download_done_rounded : Icons.download_for_offline_outlined,
             color: guardada ? c.primary : c.onSurfaceVariant,
           ),
-          onPressed: () => unawaited(guardada ? _quitar(context, d) : _descargar(context, s, d)),
+          onPressed: () => unawaited(guardada ? quitarDescarga(context, item) : descargarItem(context, item)),
         );
       },
     );
@@ -90,6 +108,7 @@ class PaginaDescargas extends StatelessWidget {
         listenable: d,
         builder: (context, _) {
           final items = [for (final t in d.pistas) itemDe(t)];
+          final canciones = [for (final i in items) if (i.tipo == 'track') i];
           if (items.isEmpty) {
             return Aviso(tr('Descarga una playlist o un álbum con el botón de su cabecera.'));
           }
@@ -101,16 +120,28 @@ class PaginaDescargas extends StatelessWidget {
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(kMargen, 0, kMargen, 8),
                   child: Text(
-                    '${trCuenta(items.length, '{n} canción', '{n} canciones')} • ${tamanoLegible(d.bytes)}',
+                    [
+                      if (d.canciones > 0) trCuenta(d.canciones, '{n} canción', '{n} canciones'),
+                      if (d.episodios > 0) trCuenta(d.episodios, '{n} episodio', '{n} episodios'),
+                      tamanoLegible(d.bytes),
+                    ].join(' • '),
                     style: TextStyle(fontSize: 14, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                 );
               }
               final item = items[i - 1];
+              if (item.tipo == 'episode') {
+                return FilaEpisodio(pista: item, onTap: () => unawaited(reproducirEpisodio(s, item)));
+              }
               return FilaItem.deItem(
                 item,
                 conTipo: false,
-                onTap: () => reproducirDesde(context, items, i - 1, nombre: tr('Descargas')),
+                onTap: () => reproducirDesde(
+                  context,
+                  canciones,
+                  canciones.indexOf(item),
+                  nombre: tr('Descargas'),
+                ),
                 onLongPress: () => _menu(context, d, item),
                 derecha: IconButton(
                   tooltip: tr('Más opciones'),

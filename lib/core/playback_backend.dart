@@ -26,6 +26,22 @@ typedef FallbackStateSink = void Function({
   List<Track>? queue,
 });
 
+/// Lo que un motor sabe hacer solo con los pódcasts.
+abstract interface class MotorDePodcasts {
+  /// Reproduce el programa en el orden en que se ve la lista.
+  Future<void> playPrograma({
+    required String programaUri,
+    required List<Track> episodios,
+    required int desde,
+  });
+
+  Future<void> fijarVelocidad(double velocidad);
+
+  /// Con Premium, quien decide si el siguiente episodio vuelve a Spotify.
+  /// Devuelve `true` si ya se encarga de él.
+  abstract Future<bool> Function(Track siguiente, String? contexto)? relevo;
+}
+
 /// Contrato de reproducción desacoplado bajo [PlayerController].
 abstract interface class PlaybackBackend {
   PlaybackMode get modo;

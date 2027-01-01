@@ -60,7 +60,7 @@ class _QueueScreenState extends State<QueueScreen> {
         widget.player.currentUri.value ?? widget.player.state.track?.uri;
     _lastManualCount = widget.player.colaManual.length;
     _lastQueueVersion = widget.player.versionCola;
-    if (widget.player.enModoFallback) {
+    if (widget.player.usaMotorYouTube) {
       _loading = false;
       _error = null;
       _queue = List<Track>.of(widget.player.colaFallback);
@@ -99,7 +99,7 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   void _onColaManualCambio() {
-    if (widget.player.enModoFallback) {
+    if (widget.player.usaMotorYouTube) {
       final version = widget.player.versionCola;
       if (version != _lastQueueVersion) {
         _lastQueueVersion = version;
@@ -115,7 +115,7 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   Future<void> _load() async {
-    if (widget.player.enModoFallback) {
+    if (widget.player.usaMotorYouTube) {
       if (mounted) {
         setState(() {
           _loading = false;

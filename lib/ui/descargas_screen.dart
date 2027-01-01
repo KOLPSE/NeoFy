@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../core/descargas_free.dart' show tamanoLegible;
 import '../core/liked_store.dart';
 import '../core/player_state.dart';
 import 'boton_descarga.dart';
@@ -38,7 +37,7 @@ class _DescargasScreenState extends State<DescargasScreen> {
   @override
   Widget build(BuildContext context) {
     final player = widget.player;
-    final d = player.descargas;
+    final d = player.descargasGuardadas;
     if (d == null) {
       return const Center(child: T('Descargas disponibles en modo Free.'));
     }
@@ -68,8 +67,7 @@ class _DescargasScreenState extends State<DescargasScreen> {
                     children: [
                       T('Descargas', style: tema.textTheme.headlineSmall),
                       T(
-                        '${d.canciones == 1 ? '1 canción' : '${d.canciones} canciones'}, '
-                        '${tamanoLegible(d.bytes)}',
+                        resumenDeDescargas(d),
                         style: tema.textTheme.bodySmall,
                       ),
                     ],
@@ -78,10 +76,10 @@ class _DescargasScreenState extends State<DescargasScreen> {
                 ],
               ),
             ),
-            if (d.canciones > 0) ...[
+            if (d.pistas.isNotEmpty) ...[
               BarraFiltroYOrdenPistas(
                 controlador: _filtro,
-                total: d.canciones,
+                total: d.pistas.length,
                 visibles: visibles.length,
                 orden: _orden,
                 onCambiarConsulta: (_) => setState(() {}),
@@ -102,7 +100,7 @@ class _DescargasScreenState extends State<DescargasScreen> {
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: T(
-                          d.canciones == 0
+                          d.pistas.isEmpty
                               ? 'Descarga una playlist o un álbum con el botón de su cabecera.'
                               : 'Sin coincidencias.',
                           textAlign: TextAlign.center,
@@ -118,7 +116,7 @@ class _DescargasScreenState extends State<DescargasScreen> {
                           return TrackTile(
                             key: ValueKey(t.uri),
                             track: t,
-                            likes: widget.likes,
+                            likes: t.isEpisode ? null : widget.likes,
                             leadingNumber: i + 1,
                             totalFilas: visibles.length,
                             mostrarAlbum: true,

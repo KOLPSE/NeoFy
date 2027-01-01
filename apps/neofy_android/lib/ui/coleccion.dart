@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/idioma.dart';
@@ -6,6 +8,7 @@ import '../core/paginador.dart';
 import '../core/web_api.dart';
 import 'app.dart';
 import 'descargas.dart';
+import 'episodio.dart';
 import 'hoja.dart';
 import 'inicio.dart' show Estanteria, FondoAmbiental;
 import 'menu.dart';
@@ -33,6 +36,8 @@ void abrirItem(BuildContext context, Item item) {
       abrirPagina(context, PaginaColeccion(item: item));
     case 'artist':
       abrirPagina(context, PaginaArtista(item: item));
+    case 'episode':
+      unawaited(reproducirEpisodio(ServiciosScope.de(context), item));
     default:
       ServiciosScope.de(context).motor.reproducirPistas([item.uri], primera: item.comoPista);
   }
@@ -148,7 +153,9 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
 
   bool get _meGustan => item.uri == kMeGustan.uri;
   bool get _esShow => item.tipo == 'show';
-  bool get _tocada => _orden != _Orden.lista || _texto.text.trim().isNotEmpty;
+  bool _sinEscuchar = false;
+  bool get _reordenada => _orden != _Orden.lista || _texto.text.trim().isNotEmpty;
+  bool get _tocada => _reordenada || _sinEscuchar;
 
   @override
   void initState() {
@@ -156,7 +163,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
     final api = ServiciosScope.de(context).api;
     _pistas = Paginador(despensa: ServiciosScope.de(context).despensa, clave: item.uri, switch (item.tipo) {
       'album' => (d) => api.pistasDeAlbum(item.id, d),
-      'show' => (d) => api.episodiosDe(item.id, d),
+      'show' => (d) => api.episodiosDe(item.id, d, programa: item),
       _ when _meGustan => api.meGustan,
       _ => (d) => api.pistasDePlaylist(item.id, d),
     });
@@ -179,9 +186,10 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
   List<Item> _vista(List<Item> todas) {
     if (!_tocada) return todas;
     final q = sinAcentos(_texto.text.trim());
+    final progreso = _sinEscuchar ? ServiciosScope.de(context).progreso : null;
     final l = [
       for (final t in todas)
-        if (q.isEmpty || sinAcentos('${t.nombre} ${t.subtitulo}').contains(q)) t,
+        if (!(progreso?.escuchado(t.uri) ?? false) && (q.isEmpty || sinAcentos('${t.nombre} ${t.subtitulo}').contains(q))) t,
     ];
     int texto(String a, String b) => sinAcentos(a).compareTo(sinAcentos(b));
     switch (_orden) {
@@ -204,7 +212,7 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
   /// Filtrar u ordenar solo tiene sentido con la lista entera.
   void _aplicar(VoidCallback cambio) {
     setState(cambio);
-    if (_tocada) _pistas.todo();
+    if (_reordenada) _pistas.todo();
   }
 
   Future<void> _elegirOrden() async {
@@ -213,8 +221,8 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
       titulo: tr('Ordenar por'),
       opciones: (hoja) => [
         for (final (o, t) in [
-          (_Orden.lista, 'Orden de la lista'),
-          (_Orden.inverso, 'Últimas primero'),
+          (_Orden.lista, _esShow ? 'Más recientes' : 'Orden de la lista'),
+          (_Orden.inverso, _esShow ? 'Más antiguos' : 'Últimas primero'),
           (_Orden.titulo, 'Título'),
           if (!_esShow) (_Orden.artista, 'Artista'),
           if (item.tipo == 'playlist') (_Orden.recientes, 'Añadidas recientemente'),
@@ -275,19 +283,26 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
                     vacio: tr(
                       _texto.text.trim().isNotEmpty
                           ? 'Nada coincide con esa búsqueda.'
+                          : _sinEscuchar
+                          ? 'Ya has escuchado todos los episodios.'
                           : _esShow
                           ? 'Este pódcast no tiene episodios.'
                           : 'Esta lista no tiene canciones.',
                     ),
-                    fila: (context, pista, i) => FilaPista(
-                      key: ValueKey('$i-${pista.uri}'),
-                      pista: pista,
-                      numero: item.tipo == 'album' ? i + 1 : null,
-                      detalle: _esShow ? _detalleEpisodio(pista) : null,
-                      onTap: () => _reproducir(s, _vista(_pistas.items), i),
-                      quitar: esPropia(s, item) ? 'Quitar de esta playlist' : null,
-                      alQuitar: esPropia(s, item) ? () => _quitar(pista) : null,
-                    ),
+                    fila: (context, pista, i) => _esShow
+                        ? FilaEpisodio(
+                            key: ValueKey('$i-${pista.uri}'),
+                            pista: pista,
+                            onTap: () => _reproducir(s, _vista(_pistas.items), i),
+                          )
+                        : FilaPista(
+                            key: ValueKey('$i-${pista.uri}'),
+                            pista: pista,
+                            numero: item.tipo == 'album' ? i + 1 : null,
+                            onTap: () => _reproducir(s, _vista(_pistas.items), i),
+                            quitar: esPropia(s, item) ? 'Quitar de esta playlist' : null,
+                            alQuitar: esPropia(s, item) ? () => _quitar(pista) : null,
+                          ),
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: 24)),
                 ],
@@ -298,11 +313,6 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
       ),
     );
   }
-
-  static String _detalleEpisodio(Item e) => [
-    if (e.fecha.isNotEmpty) e.fecha.split('-').reversed.join('/'),
-    if (e.duracionMs > 0) '${(e.duracionMs / 60000).ceil()} min',
-  ].join(' • ');
 
   Widget _cabecera(BuildContext context, Servicios s) {
     final c = Theme.of(context).colorScheme;
@@ -361,7 +371,13 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
                 ),
               ),
               IconButton(
-                tooltip: tr(_buscando ? 'Cerrar búsqueda' : 'Buscar en la lista'),
+                tooltip: tr(
+                  _buscando
+                      ? 'Cerrar búsqueda'
+                      : _esShow
+                      ? 'Buscar en este pódcast'
+                      : 'Buscar en la lista',
+                ),
                 icon: Icon(_buscando ? Icons.close_rounded : Icons.search_rounded, color: c.onSurfaceVariant),
                 onPressed: () => _aplicar(() {
                   _buscando = !_buscando;
@@ -383,8 +399,24 @@ class _PaginaColeccionState extends State<PaginaColeccion> {
               padding: const EdgeInsets.only(top: 8),
               child: CampoFiltro(
                 controlador: _texto,
-                pista: tr('Buscar en la lista'),
+                pista: tr(_esShow ? 'Buscar en este pódcast' : 'Buscar en la lista'),
                 alCambiar: (_) => _aplicar(() {}),
+              ),
+            ),
+          if (_esShow && s.progreso != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  for (final (i, t) in ['Todos', 'Sin escuchar'].indexed) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    ChipNeoFy(
+                      etiqueta: tr(t),
+                      elegido: _sinEscuchar == (i == 1),
+                      onTap: () => _aplicar(() => _sinEscuchar = i == 1),
+                    ),
+                  ],
+                ],
               ),
             ),
         ],

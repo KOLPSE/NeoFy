@@ -1,10 +1,11 @@
 ## Features
 
-- Escucha música sin Premium con el audio de YouTube.
-- Conecta tus cuentas con el código QR de NeoFy en el PC.
-- Descarga playlists y álbumes si no tienes Premium.
+- Escucha pódcasts sin Premium con el audio de YouTube.
+- Cada episodio sigue donde lo dejaste. Los que están a medias salen en Biblioteca, en Pódcasts.
+- Cambia la velocidad, salta 15 o 30 segundos y descarga episodios.
+- Con Premium, si Spotify bloquea un episodio suena desde YouTube.
 
 ## Fixes
 
-- Si suena otra versión, cámbiala desde «Elegir en YouTube».
-- La música sin Premium sigue al cerrar la pantalla de NeoFy.
+- Un episodio largo ya no se corta a mitad.
+- Si un episodio no está en YouTube, puedes elegirlo a mano.

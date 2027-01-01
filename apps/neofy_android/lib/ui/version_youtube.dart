@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:neofy_core/track_matcher.dart';
 
@@ -41,7 +43,35 @@ class _PaginaVersionYouTubeState extends State<PaginaVersionYouTube> {
     });
   }
 
-  Future<List<InnertubeTrackCandidate>> _buscar() => _yt.matcher.opciones(_texto.text);
+  bool get _episodio => widget.pista.tipo == 'episode';
+  late final _textoInicial = _texto.text;
+
+  /// Episodios del mismo programa, los más parecidos primero.
+  List<InnertubeTrackCandidate> _delPrograma = const [];
+
+  Future<List<InnertubeTrackCandidate>> _buscar() async {
+    final podcasts = _yt.matcher.podcasts;
+    if (_episodio && podcasts != null && _delPrograma.isEmpty) {
+      _delPrograma = await podcasts.opciones(pistaDe(widget.pista));
+    }
+    try {
+      return await _yt.matcher.opciones(_texto.text, episodio: _episodio);
+    } catch (_) {
+      // Con los del programa ya se puede elegir.
+      if (_delPrograma.isEmpty) rethrow;
+      return const [];
+    }
+  }
+
+  List<InnertubeTrackCandidate> get _programaVisible {
+    final t = _texto.text.trim();
+    if (t.isEmpty || t == _textoInicial) return _delPrograma.take(30).toList();
+    final palabras = t.toLowerCase().split(RegExp(r'\s+'));
+    return [
+      for (final c in _delPrograma)
+        if (palabras.every(c.title.toLowerCase().contains)) c,
+    ].take(30).toList();
+  }
 
   @override
   void dispose() {
@@ -56,7 +86,7 @@ class _PaginaVersionYouTubeState extends State<PaginaVersionYouTube> {
     final navegador = Navigator.of(context);
     try {
       await s.youtube!.elegir(widget.pista, opcion);
-      if (opcion != null) await s.motor.libre?.cambiada(widget.pista.uri);
+      if (opcion != null) unawaited(s.motor.ponerDeYouTube(widget.pista.uri));
       if (mounted) navegador.pop();
     } finally {
       if (mounted) setState(() => _guardando = false);
@@ -88,12 +118,26 @@ class _PaginaVersionYouTubeState extends State<PaginaVersionYouTube> {
                 return const Center(child: CircularProgressIndicator());
               }
               if (r.hasError) return Aviso(tr('No se pudo buscar en YouTube. Vuelve a intentarlo.'));
-              final opciones = r.data!;
-              if (opciones.isEmpty) return Aviso(tr('Sin resultados. Prueba con otro título o canal.'));
+              final programa = _programaVisible;
+              final suyos = {for (final o in programa) o.videoId};
+              final resto = [
+                for (final o in r.data!)
+                  if (!suyos.contains(o.videoId)) o,
+              ];
+              if (programa.isEmpty && resto.isEmpty) return Aviso(tr('Sin resultados. Prueba con otro título o canal.'));
               return ListView(
                 children: [
-                  for (final o in opciones)
-                    ListTile(
+                  for (final (titulo, lista) in [
+                    ('Episodios de este pódcast', programa),
+                    (programa.isEmpty ? '' : 'Otros resultados', resto),
+                  ]) ...[
+                    if (titulo.isNotEmpty && lista.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(kMargen, 12, kMargen, 4),
+                        child: Text(tr(titulo), style: Theme.of(context).textTheme.titleSmall),
+                      ),
+                    for (final o in lista)
+                      ListTile(
                       enabled: !_guardando,
                       selected: o.videoId == _actual,
                       leading: Icon(
@@ -108,6 +152,7 @@ class _PaginaVersionYouTubeState extends State<PaginaVersionYouTube> {
                       trailing: o.durationMs == null ? null : Text(formatoTiempo(o.durationMs!)),
                       onTap: () => _elegir(o),
                     ),
+                  ],
                 ],
               );
             },

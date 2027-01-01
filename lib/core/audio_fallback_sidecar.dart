@@ -98,6 +98,9 @@ abstract interface class AudioSidecarClient {
   Future<void> seek(int positionMs);
   Future<void> setVolume({required int volume, required bool muted});
   Future<void> setCrossfade(bool enabled, int durationMs);
+
+  /// Velocidad de la pista que suena y de las siguientes, sin cambiar el tono.
+  Future<void> setSpeed(double speed);
   Future<void> stopPlayback();
   Future<void> stop();
 }
@@ -473,6 +476,10 @@ class AudioFallbackSidecar implements AudioSidecarClient {
         'volume': volume.clamp(0, 100),
         'muted': muted,
       });
+
+  @override
+  Future<void> setSpeed(double speed) async =>
+      _enviar({'cmd': 'set_speed', 'speed': speed});
 
   @override
   Future<void> setCrossfade(bool enabled, int durationMs) async => _enviar({

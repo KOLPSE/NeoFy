@@ -188,6 +188,12 @@ class _PaginaAjustesState extends State<PaginaAjustes> {
                   await s.motor.rehacer();
                 },
               ),
+              if (conPodcasts && s.descargas != null)
+                SwitchListTile(
+                  title: Text(tr('Borrar los episodios descargados al terminarlos')),
+                  value: s.ajustes.borrarEscuchados,
+                  onChanged: (v) => s.ajustes.fijarPodcasts(borrarEscuchados: v),
+                ),
               const _Ocupado(),
             ]),
             _Bloque('Actualizaciones', _actualizaciones(context, s)),

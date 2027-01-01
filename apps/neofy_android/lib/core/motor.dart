@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:neofy_core/models.dart' show Track;
+import 'package:neofy_core/podcasts.dart';
 
+import 'canal.dart';
 import 'idioma.dart';
 import 'libre.dart';
 
@@ -69,7 +73,118 @@ class Motor extends ChangeNotifier {
 
   /// Lo que se toque sale de YouTube. La cuenta se recuerda de otras veces, asi
   /// que vale desde el primer toque.
-  bool get usaLibre => libre != null && (sesionWeb || (cuenta != null && cuenta != 'premium'));
+  bool get usaLibre => sinPremium || (_prestado && libre != null);
+
+  /// La cuenta no deja usar el motor de Spotify.
+  bool get sinPremium => libre != null && (sesionWeb || (cuenta != null && cuenta != 'premium'));
+
+  /// Con Premium, suena desde YouTube un episodio que Spotify no deja oír aquí.
+  bool _prestado = false;
+
+  /// Por dónde va cada episodio, con cualquiera de los dos motores.
+  ProgresoPodcasts? progreso;
+
+  /// Fichas para saber a qué programa pertenece lo que se apunta.
+  FichasDeEpisodios? fichas;
+
+  /// El episodio está guardado en el móvil.
+  bool Function(String uri)? descargado;
+  Timer? _reloj;
+
+  bool get esEpisodio => pista?.uri.startsWith('spotify:episode:') ?? false;
+
+  void _seguirProgreso() {
+    final activo = progreso != null && esEpisodio && estado == EstadoReproduccion.sonando;
+    if (activo) {
+      _reloj ??= Timer.periodic(const Duration(seconds: 5), (_) => anotarProgreso());
+    } else if (_reloj != null) {
+      _reloj!.cancel();
+      _reloj = null;
+      anotarProgreso();
+    }
+  }
+
+  void anotarProgreso() {
+    final p = pista;
+    if (p == null || !esEpisodio || estado == EstadoReproduccion.cargando) return;
+    progreso?.anotar(
+      Track(
+        id: p.uri.split(':').last,
+        uri: p.uri,
+        name: p.nombre,
+        artists: p.artistas,
+        album: p.artistas,
+        artSmall: null,
+        artMedium: p.portada,
+        durationMs: p.duracionMs,
+        isLocal: false,
+      ),
+      posicionMs,
+      ficha: fichas?.conocida(p.uri),
+    );
+  }
+
+  /// Pone en YouTube lo que Spotify ha rechazado, con lo que venía detrás.
+  Future<void> _pasarAYouTube(String orden, String arg) async {
+    if (libre == null || _prestado || sinPremium) return;
+    await _ordenarASpotify('pausa', '');
+    _prestado = true;
+    error = null;
+    libre!.relevo = _devolverASpotify;
+    _avisarExterno();
+    notifyListeners();
+    await libre!.comando(orden, arg);
+  }
+
+  /// Una versión elegida a mano suena desde YouTube, también con Premium.
+  Future<void> ponerDeYouTube(String uri) =>
+      usaLibre ? libre!.cambiada(uri) : _pasarAYouTube('cargarPistas', '0|$uri');
+
+  static String? _primeraDe(String cmd, String arg) {
+    if (cmd == 'cargar') return arg.split('#').elementAtOrNull(1);
+    final corte = arg.indexOf('|');
+    final n = int.tryParse(arg.substring(0, max(0, corte)).split('@').first) ?? 0;
+    return arg.substring(corte + 1).split(',').elementAtOrNull(n);
+  }
+
+  /// Acaba el episodio prestado: lo siguiente se intenta primero en Spotify.
+  Future<bool> _devolverASpotify(List<String> cola) async {
+    if (!_prestado) return false;
+    final (uri, nombre) = (contextoUri, contextoNombre);
+    // La petición a Spotify tiene un tope de canciones.
+    await reproducirPistas(cola.take(300).toList(), contexto: uri, nombre: nombre);
+    return true;
+  }
+
+  void _dejarYouTube() {
+    if (!_prestado) return;
+    _prestado = false;
+    libre!.relevo = null;
+    _avisarExterno();
+  }
+
+  Future<String?> _ordenarASpotify(String cmd, String arg, [Map<String, Object?>? contexto]) =>
+      _m.invokeMethod<String>('comando', {
+        'cmd': cmd,
+        'arg': arg,
+        // Lo guarda el lado nativo para una interfaz recreada.
+        if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
+      });
+
+  Future<void> fijarVelocidad(double v) async {
+    await libre?.fijarVelocidad(v);
+    notifyListeners();
+  }
+
+  double _ritmo = 1;
+  String? _porReanudar;
+
+  /// Spotify empieza los episodios por el principio: se salta a donde se dejó.
+  void _reanudar() {
+    final minuto = _porReanudar == null ? 0 : progreso?.minutoDe(_porReanudar!) ?? 0;
+    _porReanudar = null;
+    if (minuto > 0 && posicionMs < 3000) unawaited(buscarPosicion(minuto));
+  }
   bool _externo = false;
 
   void _avisarExterno() {
@@ -108,7 +223,7 @@ class Motor extends ChangeNotifier {
   /// Posicion interpolada: el motor solo avisa en cambios de estado.
   int get posicionMs {
     if (estado != EstadoReproduccion.sonando) return _posicionBase;
-    final extra = DateTime.now().difference(_posicionDesde).inMilliseconds;
+    final extra = (DateTime.now().difference(_posicionDesde).inMilliseconds * _ritmo).round();
     final total = pista?.duracionMs ?? 0;
     final pos = _posicionBase + extra;
     return total > 0 && pos > total ? total : pos;
@@ -128,6 +243,16 @@ class Motor extends ChangeNotifier {
         return;
       case 'orden':
         unawaited(comando('${e['cmd']}', '${e['arg']}'));
+        return;
+      case 'bloqueado':
+        final uri = '${e['uri']}';
+        final programa = contextoUri;
+        if (!conPodcasts || !uri.startsWith('spotify:episode:')) return;
+        unawaited(
+          programa != null && programa.startsWith('spotify:show:')
+              ? _pasarAYouTube('cargar', '$programa#$uri')
+              : _pasarAYouTube('cargarPistas', '0|$uri'),
+        );
         return;
       case 'conectado':
         conectado = true;
@@ -160,6 +285,7 @@ class Motor extends ChangeNotifier {
         aqui = true;
         cuenta = null;
         sesionWeb = false;
+        _dejarYouTube();
         inteligente = false;
         conectado = false;
         conectando = false;
@@ -169,6 +295,7 @@ class Motor extends ChangeNotifier {
         contextoUri = null;
         contextoNombre = null;
       case 'pista':
+        if (!usaLibre && e['uri'] != pista?.uri) _porReanudar = '${e['uri']}';
         pista = Pista(
           uri: e['uri'] as String? ?? '',
           nombre: e['nombre'] as String? ?? '',
@@ -195,6 +322,8 @@ class Motor extends ChangeNotifier {
           }
         }
         _fijarPosicion((e['pos'] as num?)?.toInt() ?? 0);
+        if (!usaLibre && estado == EstadoReproduccion.sonando && _porReanudar == pista?.uri) _reanudar();
+        _ritmo = (e['vel'] as num?)?.toDouble() ?? 1;
       case 'aleatorio':
         aleatorio = e['v'] == true;
       case 'repetir':
@@ -210,6 +339,7 @@ class Motor extends ChangeNotifier {
         return;
     }
     _avisarExterno();
+    _seguirProgreso();
     notifyListeners();
   }
 
@@ -241,6 +371,7 @@ class Motor extends ChangeNotifier {
   void _adelantar(Pista? p) {
     if (p == null) return;
     pista = p;
+    if (!usaLibre) _porReanudar = p.uri;
     estado = EstadoReproduccion.cargando;
     _fijarPosicion(0);
     notifyListeners();
@@ -279,17 +410,21 @@ class Motor extends ChangeNotifier {
         ..reset()
         ..start();
     }
+    if (_prestado && (cmd.startsWith('cargar') || cmd == 'transferir')) _dejarYouTube();
+    // Un episodio guardado suena desde el móvil aunque haya Premium.
+    if (!usaLibre && libre != null && const {'cargar', 'cargarPistas'}.contains(cmd)) {
+      final uri = _primeraDe(cmd, arg);
+      if (uri != null && uri.startsWith('spotify:episode:') && (descargado?.call(uri) ?? false)) {
+        await _pasarAYouTube(cmd, arg);
+        return null;
+      }
+    }
     final String? r;
     if (usaLibre && !const {'transferir', 'rehacer'}.contains(cmd)) {
       if (contexto != null) await nativo('publicar', {'json': jsonEncode({'t': 'contexto', ...contexto})});
       r = await libre!.comando(cmd, arg);
     } else {
-      r = await _m.invokeMethod<String>('comando', {
-        'cmd': cmd,
-        'arg': arg,
-        // Lo guarda el lado nativo para una interfaz recreada.
-        if (contexto != null) 'contexto': jsonEncode({'t': 'contexto', ...contexto}),
-      });
+      r = await _ordenarASpotify(cmd, arg, contexto);
     }
     if (r != null && r.isNotEmpty) {
       _espera.stop();
@@ -348,6 +483,7 @@ class Motor extends ChangeNotifier {
     inteligente = false;
     contextoUri = uri;
     contextoNombre = nombre;
+    anotarProgreso();
     return _cargar(
       aleatorio ? 'cargarAleatorio' : 'cargar',
       desde == null ? uri : '$uri#${desde.uri}',
@@ -382,6 +518,11 @@ class Motor extends ChangeNotifier {
     inteligente = false;
     contextoUri = contexto;
     contextoNombre = nombre;
+    anotarProgreso();
+    final elegida = uris.elementAtOrNull(desde);
+    if (posicionMs == 0 && elegida != null && elegida.startsWith('spotify:episode:')) {
+      posicionMs = progreso?.minutoDe(elegida) ?? 0;
+    }
     return _cargar(
       aleatorio ? 'cargarPistasAleatorio' : 'cargarPistas',
       '${posicionMs > 0 ? '$desde@$posicionMs' : desde}|${uris.join(',')}',
@@ -454,8 +595,16 @@ class Motor extends ChangeNotifier {
   Future<void> anterior() => comando('anterior');
   Future<void> buscarPosicion(int ms) => comando('posicion', '$ms');
 
+  /// Adelanta o atrasa sin salirse del episodio.
+  Future<void> moverse(Duration cuanto) {
+    final total = pista?.duracionMs ?? 0;
+    final pos = max(0, posicionMs + cuanto.inMilliseconds);
+    return buscarPosicion(total > 0 ? min(pos, total) : pos);
+  }
+
   @override
   void dispose() {
+    _reloj?.cancel();
     _sub?.cancel();
     super.dispose();
   }

@@ -608,10 +608,15 @@ class _NowPlayingBarState extends State<NowPlayingBar> {
         'La reproducción en NeoFy requiere Spotify Premium.',
       );
     }
-    if (widget.player.enModoFallback) {
+    if (widget.player.usaMotorYouTube) {
       final falta = widget.player.pistaSinAudio;
       if (falta != null) {
-        return _MensajeDeEstado('No se ha encontrado en YouTube', sinAudio: falta);
+        return _MensajeDeEstado(
+          falta.isEpisode
+              ? 'Este episodio no está en YouTube'
+              : 'No se ha encontrado en YouTube',
+          sinAudio: falta,
+        );
       }
       final err = widget.player.lastError;
       if (err != null && !_esAvisoDeCuota(err)) {

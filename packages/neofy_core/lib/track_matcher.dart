@@ -9,8 +9,10 @@ import 'package:path/path.dart' as p;
 
 import 'letra_youtube.dart';
 import 'models.dart';
+import 'podcast_matcher.dart';
 
 /// Parametro de filtro `Canciones` (`Songs`) en Innertube `WEB_REMIX`.
+const String kInnertubeSearchEpisodesParams = 'EgWKAQJIAWoMEA4QChADEAQQCRAF';
 const String kInnertubeSearchSongsParams = 'EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D';
 
 const String _kWebRemixClientVersion = '1.20261206.14.00';
@@ -345,7 +347,7 @@ typedef _Puntuada = ({InnertubeTrackCandidate candidato, int puntos});
 /// Motor de correspondencia exacta entre pistas de Spotify y YouTube Music.
 ///
 /// Sigue la cascada:
-/// Las elecciones explícitas tienen prioridad. Los episodios sólo admiten esa vía.
+/// Las elecciones explícitas tienen prioridad. Los episodios van a [PodcastMatcher].
 /// 1. Cache persistente `match_cache.json`.
 /// 2. Busqueda por ISRC (`external_ids.isrc`) cuando existe.
 /// 3. Busqueda `WEB_REMIX` filtrada por `Songs` (`EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D`).
@@ -359,6 +361,7 @@ class TrackMatcher {
     this._searchFn,
     this._letraOriginal,
     Future<TextoDeVideo?> Function(String videoId)? letraDeVideo,
+    this.podcasts,
   }) : _cache = cache ?? MatchCache(),
        _http = httpClient ?? http.Client(),
        _ownsHttp = httpClient == null {
@@ -373,6 +376,10 @@ class TrackMatcher {
   /// Letra de la canción de Spotify; sin ella no se comparan versiones.
   final Future<String?> Function(Track track)? _letraOriginal;
   late final Future<TextoDeVideo?> Function(String videoId) _letraDeVideo;
+
+  /// Los episodios se buscan aparte: con las reglas de las canciones sonaría
+  /// cualquier cosa.
+  final PodcastMatcher? podcasts;
 
   final MatchCache _cache;
   final http.Client _http;
@@ -448,17 +455,29 @@ class TrackMatcher {
 
   void dispose() {
     if (_ownsHttp) _http.close();
+    podcasts?.dispose();
   }
 
   /// El selector permite buscar por otro título y conserva el orden de
   /// relevancia del proveedor. Una versión manual puede ser un vídeo, un
   /// directo o un episodio que jamás deberíamos seleccionar automáticamente.
-  Future<List<InnertubeTrackCandidate>> opciones(String texto) async {
+  ///
+  /// Con [episodio] la segunda búsqueda es la de episodios: las canciones que
+  /// se llaman parecido no pintan nada.
+  Future<List<InnertubeTrackCandidate>> opciones(
+    String texto, {
+    bool episodio = false,
+  }) async {
     if (texto.trim().isEmpty) return const [];
     // La búsqueda general trae vídeos y directos; la de canciones, el catálogo.
     final respuestas = (await Future.wait([
       _postSearch(texto.trim(), params: null),
-      _postSearch(texto.trim(), params: kInnertubeSearchSongsParams),
+      _postSearch(
+        texto.trim(),
+        params: episodio
+            ? kInnertubeSearchEpisodesParams
+            : kInnertubeSearchSongsParams,
+      ),
     ])).nonNulls;
     if (respuestas.isEmpty) throw const HttpException('Búsqueda no disponible');
     final unicos = <String, InnertubeTrackCandidate>{};
@@ -489,6 +508,7 @@ class TrackMatcher {
             ),
     );
     await _cache.invalidate(t.id);
+    podcasts?.olvidar(t.uri);
   }
 
   /// Resuelve una pista de Spotify al `MatchEntry` mas fiable.
@@ -509,8 +529,9 @@ class TrackMatcher {
     final clave = revisar ? '$pista|revisar' : pista;
 
     final elegida = await _cache.elegida(track.uri);
+    if (elegida != null) return elegida;
     // Un episodio jamás pasa por el buscador automático de canciones.
-    if (elegida != null || track.isEpisode) return elegida;
+    if (track.isEpisode) return _resolverEpisodio(track, bypassCache);
     if (!bypassCache && track.id.isNotEmpty) {
       final hit = await _cache.get(track.id);
       if (hit != null && compatible(track, hit)) {
@@ -545,6 +566,18 @@ class TrackMatcher {
     }
   }
 
+  /// Lanza [YouTubeNoResponde] si no se ha podido preguntar, que no es lo mismo
+  /// que no encontrarlo.
+  Future<MatchEntry?> _resolverEpisodio(Track track, bool sinCache) async {
+    if (!sinCache) {
+      final hit = await _cache.get(track.id);
+      if (hit != null) return hit;
+    }
+    final entrada = (await podcasts?.buscar(track))?.entrada;
+    return await _cache.elegida(track.uri) ??
+        (entrada == null ? null : await _guardar(track, entrada));
+  }
+
   /// La coincidencia se aceptó con dudas y todavía no se ha contrastado.
   bool esDudosa(MatchEntry entrada) =>
       _letraOriginal != null &&
@@ -554,14 +587,18 @@ class TrackMatcher {
   /// Precarga en segundo plano la correspondencia sin propagar errores.
   void precacheTrack(Track track) {
     if (_clavePista(track).isEmpty) return;
-    unawaited(resolveTrack(track).catchError((_) => null));
+    unawaited(
+      resolveTrack(track).then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   Future<void> invalidateTrack(String spotifyTrackId) =>
       _cache.invalidate(spotifyTrackId);
 
-  Future<void> invalidateVideoId(String videoId) =>
-      _cache.invalidateByVideoId(videoId);
+  Future<void> invalidateVideoId(String videoId) {
+    podcasts?.descartar(videoId);
+    return _cache.invalidateByVideoId(videoId);
+  }
 
   String _clavePista(Track track) {
     if (track.id.isNotEmpty) return track.id;
@@ -937,6 +974,7 @@ class TrackMatcher {
   /// Las primeras versiones del buscador aceptaban lo primero que saliese, y en
   /// las descargas quedan canciones que no tienen nada que ver con la pedida.
   static bool esOtraCancion(Track t, MatchEntry m) {
+    if (t.isEpisode) return false;
     // Las que elige el usuario llevan 100 y no guardan el ISRC.
     if ((m.confidence == 100 && m.isrc == null) || compatible(t, m)) {
       return false;

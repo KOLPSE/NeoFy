@@ -9,7 +9,7 @@ const String kDefaultClientId = '';
 
 const String kDiscordClientId = '1537557680024199198';
 
-const String kVersion = '1.8.3';
+const String kVersion = '1.8.3.138';
 
 const String kHostActualizaciones = 'git.neogex.xyz';
 
@@ -259,6 +259,12 @@ int cacheAudioValida(Object? valor) =>
 class AppConfig {
   String clientId;
   int initialVolume;
+
+  /// Velocidad a la que suenan los episodios, de 0.8 a 2.
+  double velocidadPodcasts;
+
+  /// Borra la descarga de un episodio cuando se termina de escuchar.
+  bool borrarEpisodiosEscuchados;
   int bitrate;
 
   /// Límite de la caché de audio de librespot en MB.
@@ -333,6 +339,8 @@ class AppConfig {
   AppConfig({
     this.clientId = kDefaultClientId,
     this.initialVolume = 60,
+    this.velocidadPodcasts = 1,
+    this.borrarEpisodiosEscuchados = false,
     this.bitrate = 320,
     this.cacheAudioMb = kCacheAudioPorDefectoMb,
     this.performanceMode = false,
@@ -408,6 +416,9 @@ class AppConfig {
         densidadCompacta: (map['densidadCompacta'] as bool?) ?? false,
         panelesSeparados: (map['panelesSeparados'] as bool?) ?? true,
         initialVolume: (map['initialVolume'] as int?) ?? 60,
+        velocidadPodcasts: ((map['velocidadPodcasts'] as num?)?.toDouble() ?? 1)
+            .clamp(0.8, 2.0),
+        borrarEpisodiosEscuchados: map['borrarEpisodiosEscuchados'] == true,
         bitrate: (map['bitrate'] as int?) ?? 320,
         cacheAudioMb: cacheAudioValida(map['cacheAudioMb']),
         performanceMode: (map['performanceMode'] as bool?) ?? false,
@@ -509,6 +520,8 @@ class AppConfig {
       jsonEncode({
         'clientId': clientId,
         'initialVolume': initialVolume,
+        'velocidadPodcasts': velocidadPodcasts,
+        'borrarEpisodiosEscuchados': borrarEpisodiosEscuchados,
         'bitrate': bitrate,
         'cacheAudioMb': cacheAudioMb,
         'performanceMode': performanceMode,

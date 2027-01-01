@@ -12,6 +12,7 @@ import 'package:neofy/core/auth.dart';
 import 'package:neofy/core/models.dart';
 import 'package:neofy/core/playback_backend.dart';
 import 'package:neofy/core/player_state.dart';
+import 'package:neofy/core/podcasts.dart';
 import 'package:neofy/core/spotify_api.dart';
 import 'package:neofy/core/track_catalog.dart';
 import 'package:neofy/core/track_matcher.dart';
@@ -41,6 +42,9 @@ const pista = Track(
 );
 
 class _Programas extends Fake implements SpotifyApi {
+  @override
+  final FichasDeEpisodios fichas = FichasDeEpisodios();
+
   @override
   Future<ApiPage<PodcastEpisode>> podcastEpisodes(
     String showId, {
@@ -73,6 +77,20 @@ class _Motor extends Fake implements PlaybackBackend {
   @override
   Future<void> playTrack(String uri, {Track? pista}) async {
     ultima = pista;
+  }
+
+  @override
+  Future<void> seedAndResume({
+    Track? track,
+    int positionMs = 0,
+    String? contextUri,
+    List<Track> queue = const <Track>[],
+    bool autoPlay = false,
+    bool shuffle = false,
+    String repeat = 'off',
+    int? volume,
+  }) async {
+    ultima = track;
   }
 
   @override
@@ -368,7 +386,9 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(motor.ultima, isNull);
-      await t.tap(find.byTooltip('Elegir en YouTube'));
+      await t.tap(find.byTooltip('Más opciones'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Elegir en YouTube'));
       await t.pumpAndSettle();
       await t.tap(find.text('Programa Luz de enero b'));
       await t.pumpAndSettle();

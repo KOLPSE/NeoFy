@@ -13,6 +13,7 @@ import '../core/spotify_api.dart' show SpotifyApi;
 import '../core/temas.dart';
 import 'art_image.dart';
 import 'desplegable_en_sitio.dart' show OpcionEnSitio;
+import 'episodio.dart' show BarraDeEpisodio;
 import 'menu_contextual.dart';
 import 'movimiento.dart';
 import 'tira_horizontal.dart';
@@ -556,11 +557,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     tracks: episodiosRecientes,
                     likes: widget.likes,
                     estiloHome: estiloTira,
-                    onPlay: (i) => widget.player.playLista(
-                      [for (final e in episodiosRecientes) e.uri],
-                      desde: i,
-                      pistas: episodiosRecientes,
-                    ),
+                    onPlay: (i) =>
+                        widget.player.playEpisodio(episodiosRecientes[i]),
                     onQueue: _anadirACola,
                   ),
                 ] else
@@ -1910,11 +1908,19 @@ class TiraDeCanciones extends StatelessWidget {
     this.onIrArtista,
     this.estiloHome,
     this.subtituloDe,
+    this.progresoDe,
+    this.opcionesDe,
   });
 
   static const double _ladoTarjeta = 128;
 
   final List<Track> tracks;
+
+  /// Lo que se lleva escuchado, para pintarlo al pie de la portada.
+  final double Function(int indice)? progresoDe;
+
+  /// Sustituye las opciones del botón derecho.
+  final List<OpcionEnSitio> Function(Track)? opcionesDe;
 
   final void Function(int indice) onPlay;
   final LikedStore? likes;
@@ -1951,8 +1957,15 @@ class TiraDeCanciones extends StatelessWidget {
       itemCount: tracks.length,
       itemBuilder: (context, i) {
         final t = tracks[i];
+        final opciones = opcionesDe;
+        final portada = ArtImage(
+          url: t.artSmall,
+          urlGrande: t.artMedium,
+          size: lado,
+        );
         return RegionContextual(
-          opciones: () => accionesContextualesDePista(
+          soloExperimental: opciones == null,
+          opciones: () => opciones != null ? opciones(t) : accionesContextualesDePista(
             context,
             pista: t,
             likes: likes,
@@ -1973,11 +1986,19 @@ class TiraDeCanciones extends StatelessWidget {
             estiloWeb: estiloWeb,
             onTap: () => onPlay(i),
             onPlay: () => onPlay(i),
-            imagen: ArtImage(
-              url: t.artSmall,
-              urlGrande: t.artMedium,
-              size: lado,
-            ),
+            imagen: progresoDe == null
+                ? portada
+                : Stack(
+                    children: [
+                      portada,
+                      Positioned(
+                        left: 6,
+                        right: 6,
+                        bottom: 6,
+                        child: BarraDeEpisodio(fraccion: progresoDe!(i)),
+                      ),
+                    ],
+                  ),
             textos: [
               Text(
                 t.name,
@@ -1986,12 +2007,20 @@ class TiraDeCanciones extends StatelessWidget {
                 style: estilos.titulo,
               ),
               if (estiloWeb) const SizedBox(height: 4),
-              Text(
-                subtituloDe?.call(i, t) ?? t.artists,
-                maxLines: estiloWeb ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                style: estilos.subtitulo,
-              ),
+              if (progresoDe != null && subtituloDe != null)
+                T(
+                  subtituloDe!(i, t),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: estilos.subtitulo,
+                )
+              else
+                Text(
+                  subtituloDe?.call(i, t) ?? t.artists,
+                  maxLines: estiloWeb ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: estilos.subtitulo,
+                ),
             ],
           ),
         );
@@ -2184,6 +2213,59 @@ class TiraDeAlbumes extends StatelessWidget {
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+}
+
+class TiraDePodcasts extends StatelessWidget {
+  const TiraDePodcasts({
+    super.key,
+    required this.podcasts,
+    required this.onAbrir,
+  });
+
+  static const double _ladoTarjeta = 128;
+
+  final List<Podcast> podcasts;
+  final void Function(Podcast) onAbrir;
+
+  @override
+  Widget build(BuildContext context) {
+    final estilos = _estilosTarjeta(context, estiloWeb: false);
+    return _contenedorTira(
+      context,
+      estiloHome: null,
+      alto: _altoDeTarjeta(
+        context,
+        Theme.of(context).textTheme.bodySmall ?? const TextStyle(fontSize: 12),
+        lado: _ladoTarjeta,
+        lineas: 2,
+      ),
+      centroDeFlechas: _margenTarjeta + _ladoTarjeta / 2,
+      itemCount: podcasts.length,
+      itemBuilder: (context, i) {
+        final p = podcasts[i];
+        return _TarjetaConPlayFlotante(
+          ancho: _ladoTarjeta,
+          radio: EstiloNeoFy.de(context).radio,
+          onTap: () => onAbrir(p),
+          imagen: ArtImage(url: p.art, urlGrande: p.art, size: _ladoTarjeta),
+          textos: [
+            Text(
+              p.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: estilos.titulo,
+            ),
+            Text(
+              p.publisher,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: estilos.subtitulo,
+            ),
+          ],
         );
       },
     );

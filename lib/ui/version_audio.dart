@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/descargas_free.dart';
 import '../core/models.dart';
 import '../core/player_state.dart';
 import '../core/track_catalog.dart';
@@ -44,7 +45,7 @@ class VersionesAudio extends InheritedWidget {
   static VersionesAudio? de(BuildContext context, Track t) {
     final scope = context.getInheritedWidgetOfExactType<VersionesAudio>();
     if (scope == null ||
-        !scope.player.enModoFallback ||
+        !scope.disponible(t) ||
         t.id.isEmpty ||
         t.uri.isEmpty ||
         t.isLocal ||
@@ -54,20 +55,38 @@ class VersionesAudio extends InheritedWidget {
     return scope;
   }
 
+  /// Los episodios se pueden elegir también con Premium: suenan desde YouTube
+  /// cuando Spotify no los deja oír aquí.
+  bool disponible(Track t) =>
+      player.enModoFallback || (t.isEpisode && player.puedeUsarYouTube);
+
   @override
   bool updateShouldNotify(VersionesAudio oldWidget) =>
       player != oldWidget.player || matcher != oldWidget.matcher;
 
   Future<void> mostrar(BuildContext context, Track pista) async {
-    final reproducir = await showDialog<bool>(
+    final que = await showDialog<_Eleccion>(
       context: context,
       builder: (_) => _Selector(pista: pista, versiones: this),
     );
-    if (reproducir == true && pista.isEpisode && player.enModoFallback) {
-      await player.playEpisodio(pista);
+    if (que == null || !pista.isEpisode) return;
+    // Si era el que estaba puesto, [cambiar] ya lo ha vuelto a abrir.
+    if (player.usaMotorYouTube && player.state.track?.uri == pista.uri) {
+      if (que == _Eleccion.reproducir && !player.state.isPlaying) {
+        await player.togglePlay();
+      }
+      return;
     }
+    final programa = player.api.fichas.conocida(pista.uri)?.programa.id ?? '';
+    await player.playEpisodio(
+      pista,
+      programaUri: programa.isEmpty ? null : 'spotify:show:$programa',
+      bloqueado: true,
+    );
   }
 }
+
+enum _Eleccion { cambiada, reproducir }
 
 class _Selector extends StatefulWidget {
   const _Selector({required this.pista, required this.versiones});
@@ -90,11 +109,40 @@ class _SelectorState extends State<_Selector> {
   bool _manual = false;
   List<InnertubeTrackCandidate> _resultados = const [];
 
+  /// Episodios del mismo programa, los más parecidos primero.
+  List<InnertubeTrackCandidate> _delPrograma = const [];
+  late final String _textoInicial = _texto.text;
+
+  DescargasFree? get _descargas => widget.pista.isEpisode
+      ? widget.versiones.player.descargasDeEpisodios
+      : widget.versiones.player.descargas;
+
   @override
   void initState() {
     super.initState();
     unawaited(_leerActual());
+    unawaited(_leerPrograma());
     unawaited(_buscar());
+  }
+
+  Future<void> _leerPrograma() async {
+    final podcasts = widget.versiones.matcher.podcasts;
+    if (!widget.pista.isEpisode || podcasts == null) return;
+    final lista = await podcasts.opciones(widget.pista);
+    if (mounted) setState(() => _delPrograma = lista);
+  }
+
+  /// Al escribir otro título, del programa solo quedan los que lo llevan.
+  List<InnertubeTrackCandidate> get _programaVisible {
+    final texto = _texto.text.trim();
+    if (texto.isEmpty || texto == _textoInicial) {
+      return _delPrograma.take(30).toList();
+    }
+    final palabras = texto.toLowerCase().split(RegExp(r'\s+'));
+    return [
+      for (final c in _delPrograma)
+        if (palabras.every(c.title.toLowerCase().contains)) c,
+    ].take(30).toList();
   }
 
   @override
@@ -107,13 +155,11 @@ class _SelectorState extends State<_Selector> {
     final v = widget.versiones;
     final t = widget.pista;
     final elegida = await v.matcher.cache.elegida(t.uri);
-    await v.player.descargas?.cargar();
+    await _descargas?.cargar();
     final actual =
         elegida ??
-        (t.isEpisode
-            ? null
-            : v.player.descargas?.de(t.id)?.match ??
-                  await v.matcher.cache.get(t.id));
+        _descargas?.de(t.id)?.match ??
+        await v.matcher.cache.get(t.id);
     if (!mounted) return;
     setState(() {
       _manual = elegida != null;
@@ -129,7 +175,10 @@ class _SelectorState extends State<_Selector> {
       _resultados = const [];
     });
     try {
-      final opciones = await widget.versiones.matcher.opciones(_texto.text);
+      final opciones = await widget.versiones.matcher.opciones(
+        _texto.text,
+        episodio: widget.pista.isEpisode,
+      );
       if (!mounted || revision != _revision) return;
       setState(() => _resultados = opciones);
     } catch (_) {
@@ -143,23 +192,24 @@ class _SelectorState extends State<_Selector> {
   }
 
   Future<void> _elegir(InnertubeTrackCandidate? opcion) async {
-    if (_guardando || !widget.versiones.player.enModoFallback) return;
+    if (_guardando || !widget.versiones.disponible(widget.pista)) return;
     final t = widget.pista;
     final v = widget.versiones;
     setState(() => _guardando = true);
     try {
-      await v.player.descargas?.cargar();
+      await _descargas?.cargar();
       if (!mounted) return;
-      final anterior = v.player.descargas?.de(t.id);
-      if (!t.isEpisode &&
-          anterior != null &&
+      final anterior = _descargas?.de(t.id);
+      if (anterior != null &&
           anterior.match.videoId != opcion?.videoId) {
         final aceptar = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const T('¿Cambiar la versión descargada?'),
-            content: const T(
-              'Se quitará la copia de esta canción de todas las listas de este equipo. Vuelve a descargarla para guardar la nueva versión.',
+            content: T(
+              t.isEpisode
+                  ? 'Se quitará el episodio descargado de este equipo. Vuelve a descargarlo para guardar la nueva versión.'
+                  : 'Se quitará la copia de esta canción de todas las listas de este equipo. Vuelve a descargarla para guardar la nueva versión.',
             ),
             actions: [
               TextButton(
@@ -175,9 +225,11 @@ class _SelectorState extends State<_Selector> {
         );
         if (aceptar != true || !mounted) return;
       }
-      if (!v.player.enModoFallback) return;
+      if (!v.disponible(t)) return;
       await v.cambiar(t, opcion);
-      if (mounted) Navigator.pop(context, opcion != null);
+      if (mounted) {
+        Navigator.pop(context, opcion == null ? null : _Eleccion.cambiada);
+      }
     } catch (_) {
       if (mounted) setState(() => _error = 'No se pudo guardar la elección.');
     } finally {
@@ -266,13 +318,16 @@ class _SelectorState extends State<_Selector> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    trailing: _manual && t.isEpisode
+                    trailing: t.isEpisode
                         ? IconButton(
                             icon: const Icon(Icons.play_arrow),
                             tooltip: textoFijoVisible(context, 'Reproducir'),
                             onPressed: _guardando
                                 ? null
-                                : () => Navigator.pop(context, true),
+                                : () => Navigator.pop(
+                                    context,
+                                    _Eleccion.reproducir,
+                                  ),
                           )
                         : null,
                   ),
@@ -280,63 +335,13 @@ class _SelectorState extends State<_Selector> {
                 if (_guardando || _cargando) const LinearProgressIndicator(),
                 if (_error != null)
                   T(_error!, style: TextStyle(color: tema.colorScheme.error)),
-                Expanded(
-                  child: !_cargando && _resultados.isEmpty && _error == null
-                      ? const Center(
-                          child: T(
-                            'Sin resultados. Prueba con otro título o canal.',
-                          ),
-                        )
-                      : ListView.builder(
-                          itemCount: _resultados.length,
-                          itemBuilder: (context, i) {
-                            final c = _resultados[i];
-                            final actual = c.videoId == _actual?.videoId;
-                            return ListTile(
-                              key: ValueKey('version-${c.videoId}'),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                              ),
-                              enabled: !_guardando,
-                              selected: actual,
-                              leading: Icon(
-                                actual
-                                    ? Icons.check_circle
-                                    : Icons.play_circle_outline,
-                              ),
-                              title: Text(
-                                c.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                [
-                                  c.autor,
-                                  c.album,
-                                ].where((s) => s.isNotEmpty).join(' · '),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: Text(
-                                c.durationMs == null
-                                    ? '—'
-                                    : formatMs(c.durationMs!),
-                              ),
-                              onTap: () => _elegir(c),
-                            );
-                          },
-                        ),
-                ),
+                Expanded(child: _lista(tema)),
                 if (_manual)
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
                       onPressed: _guardando ? null : () => _elegir(null),
-                      child: T(
-                        t.isEpisode
-                            ? 'Olvidar elección'
-                            : 'Volver a automático',
-                      ),
+                      child: const T('Volver a automático'),
                     ),
                   ),
               ],
@@ -344,6 +349,58 @@ class _SelectorState extends State<_Selector> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _lista(ThemeData tema) {
+    final programa = _programaVisible;
+    final suyos = {for (final c in programa) c.videoId};
+    final resto = [
+      for (final c in _resultados)
+        if (!suyos.contains(c.videoId)) c,
+    ];
+    if (programa.isEmpty && resto.isEmpty) {
+      return _cargando || _error != null
+          ? const SizedBox.shrink()
+          : const Center(
+              child: T('Sin resultados. Prueba con otro título o canal.'),
+            );
+    }
+    final filas = <Object>[
+      if (programa.isNotEmpty) 'Episodios de este pódcast',
+      ...programa,
+      if (programa.isNotEmpty && resto.isNotEmpty) 'Otros resultados',
+      ...resto,
+    ];
+    return ListView.builder(
+      itemCount: filas.length,
+      itemBuilder: (context, i) => switch (filas[i]) {
+        final String titulo => Padding(
+          padding: const EdgeInsets.fromLTRB(6, 10, 6, 2),
+          child: T(titulo, style: tema.textTheme.titleSmall),
+        ),
+        final InnertubeTrackCandidate c => _opcion(c),
+        _ => const SizedBox.shrink(),
+      },
+    );
+  }
+
+  Widget _opcion(InnertubeTrackCandidate c) {
+    final actual = c.videoId == _actual?.videoId;
+    return ListTile(
+      key: ValueKey('version-${c.videoId}'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+      enabled: !_guardando,
+      selected: actual,
+      leading: Icon(actual ? Icons.check_circle : Icons.play_circle_outline),
+      title: Text(c.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        [c.autor, c.album].where((s) => s.isNotEmpty).join(' · '),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Text(c.durationMs == null ? '—' : formatMs(c.durationMs!)),
+      onTap: () => _elegir(c),
     );
   }
 }

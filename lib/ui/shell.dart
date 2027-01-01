@@ -58,6 +58,7 @@ import 'queue_screen.dart';
 import 'right_sidebar.dart';
 import 'search_screen.dart';
 import 'texto_traducido.dart';
+import 'version_audio.dart' show VersionesAudio;
 import 'track_tile.dart' show PillDeArrastre;
 
 enum _View {
@@ -212,6 +213,7 @@ class _AppShellState extends State<AppShell> {
     _estabaReqWebCatalog = widget.auth.webCatalogRequired.value;
     widget.auth.webCatalogRequired.addListener(_onCambioWebCatalogRequired);
     widget.player.episodioRestringido.addListener(_onEpisodioRestringido);
+    widget.player.elegirEpisodio.addListener(_onElegirEpisodio);
     _escuchaSidebar = Listenable.merge([
       widget.carpetas,
       widget.favoritos,
@@ -354,6 +356,7 @@ class _AppShellState extends State<AppShell> {
   void dispose() {
     widget.auth.webCatalogRequired.removeListener(_onCambioWebCatalogRequired);
     widget.player.episodioRestringido.removeListener(_onEpisodioRestringido);
+    widget.player.elegirEpisodio.removeListener(_onElegirEpisodio);
     if (_pantallaCompleta &&
         !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -633,45 +636,26 @@ class _AppShellState extends State<AppShell> {
     await widget.carpetas.moverPlaylist(pl.id, elegida == fuera ? null : elegida);
   }
 
-  /// Spotify no deja sonar el episodio aquí ni dentro de su programa: se
-  /// explica el motivo y se ofrece abrirlo en la app oficial.
-  void _onEpisodioRestringido() {
-    final uri = widget.player.episodioRestringido.value;
-    if (uri == null || !mounted) return;
-    unawaited(() async {
-      final texto = await traducirTexto(
-        context,
-        PlayerController.avisoEpisodioRestringido,
-      );
-      if (!mounted) return;
-      final accion = textoFijoVisible(context, 'Abrir en Spotify');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          key: const ValueKey('aviso-episodio-restringido'),
-          content: Text(texto),
-          duration: const Duration(seconds: 8),
-          action: SnackBarAction(
-            label: accion,
-            onPressed: () => unawaited(_abrirEpisodioEnSpotify(uri)),
-          ),
-        ),
-      );
-    }());
+  /// Hay varios vídeos que podrían ser el episodio: lo decide la persona.
+  void _onElegirEpisodio() {
+    final episodio = widget.player.elegirEpisodio.value;
+    if (episodio == null || !mounted || _eligiendoEpisodio) return;
+    final versiones = VersionesAudio.de(context, episodio);
+    if (versiones == null) return;
+    _eligiendoEpisodio = true;
+    unawaited(
+      versiones
+          .mostrar(context, episodio)
+          .whenComplete(() => _eligiendoEpisodio = false),
+    );
   }
 
-  Future<void> _abrirEpisodioEnSpotify(String uri) async {
-    try {
-      if (await launchUrl(Uri.parse(uri), mode: LaunchMode.externalApplication)) {
-        return;
-      }
-    } catch (_) {
-      // Sin el protocolo spotify: registrado se prueba el enlace web.
-    }
-    final id = uri.split(':').last;
-    await launchUrl(
-      Uri.parse('https://open.spotify.com/episode/$id'),
-      mode: LaunchMode.externalApplication,
-    );
+  bool _eligiendoEpisodio = false;
+
+  /// Ni Spotify ni YouTube pueden con el episodio: se explica el motivo.
+  void _onEpisodioRestringido() {
+    if (widget.player.episodioRestringido.value == null) return;
+    _avisar(PlayerController.avisoEpisodioRestringido);
   }
 
   void _avisar(String mensaje) {
@@ -879,7 +863,7 @@ class _AppShellState extends State<AppShell> {
                                 _SelectorDeReproductor<(String?, bool, bool)>(
                               player: widget.player,
                               selector: (p) =>
-                                  (p.state.contextUri, p.state.isPlaying, p.descargas != null),
+                                  (p.state.contextUri, p.state.isPlaying, p.descargasGuardadas != null),
                               builder: (context, estadoRepro) {
                                 final (playingContextUri, isPlaying, _) =
                                     estadoRepro;
@@ -1481,6 +1465,15 @@ class _AppShellState extends State<AppShell> {
         ),
       );
     }
+    if (uri.startsWith('spotify:show:') && track != null) {
+      final programa = widget.api.fichas.conocida(track.uri)?.programa;
+      return (
+        titulo: programa?.name ?? track.album,
+        onTap: programa == null || !conPodcasts
+            ? null
+            : () => _navegar(_View.podcast, podcast: programa),
+      );
+    }
     if (uri.startsWith('spotify:artist:') && track != null) {
       final a = track.listaDeArtistas.firstOrNull;
       return (
@@ -2068,8 +2061,10 @@ class _AppShellState extends State<AppShell> {
                       onIniciar: widget.player.iniciarSesionYouTube,
                       onCerrar: widget.player.cerrarSesionYouTube,
                     ),
-                  if (widget.player.descargas case final descargas?)
+                  if (widget.player.descargasGuardadas case final descargas?)
                     EspacioDeDescargas(descargas: descargas),
+                  if (conPodcasts && widget.player.puedeUsarYouTube)
+                    BorrarEpisodiosAlTerminar(config: widget.player.config),
                   ReiniciarAudioDeNeoFy(onReiniciar: widget.onReiniciarAudio),
                   if (datos.isPremium)
                     CacheDeAudio(
@@ -3052,8 +3047,10 @@ class _Sidebar extends StatelessWidget {
           const ConectarMovil(),
           if (player.puedeReproducir) ...[
             ConfiguracionDeTransiciones(settings: settings),
-            if (player.descargas case final descargas?)
+            if (player.descargasGuardadas case final descargas?)
               EspacioDeDescargas(descargas: descargas),
+            if (conPodcasts && player.puedeUsarYouTube)
+              BorrarEpisodiosAlTerminar(config: player.config),
             ReiniciarAudioDeNeoFy(onReiniciar: onReiniciarAudio),
           ],
         ],
@@ -3117,7 +3114,7 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
           ),
-        if (player.descargas != null)
+        if (player.descargasGuardadas != null)
           _NavTile(
             icon: Icons.download_done_rounded,
             label: 'Descargas',
@@ -4386,7 +4383,7 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onSelectView(_View.search),
           ),
         ],
-      if (player.descargas != null)
+      if (player.descargasGuardadas != null)
         _IconoRail(
           icon: Icons.download_done_rounded,
           label: 'Descargas',
@@ -4492,7 +4489,7 @@ class _Sidebar extends StatelessWidget {
     final albumes = albumesBiblioteca;
 
     final elementos = <Widget>[
-      if (player.descargas != null)
+      if (player.descargasGuardadas != null)
         _IconoRail(
           icon: Icons.download_done_rounded,
           label: 'Descargas',
