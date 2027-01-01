@@ -182,7 +182,7 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     _charla?.dispose();
     final suena = reproduccion?.call();
     // Cualquier versión posterior a esta trae un instalador que sabe trabajar
-    // con NeoFy abierto. Al volver a una estable más antigua, no.
+    // con NeoFy abierto. Al volver a una anterior puede que no.
     _sinCerrar =
         Platform.isWindows &&
         ceder != null &&
@@ -190,8 +190,14 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
           peticion.updater.versionDisponible ?? '',
           peticion.updater.versionActual,
         );
+    final haciaAtras = Updater.esMasNueva(
+      peticion.updater.versionActual,
+      peticion.updater.versionDisponible ?? '',
+    );
     _charla = CharlaActualizacion(
       memoria: peticion.memoria,
+      haciaAtras: haciaAtras,
+      indice: haciaAtras ? 1 : 0,
       sinPremium: suena?.sinPremium ?? false,
       sonando: suena?.sonando ?? false,
       sinCerrar: _sinCerrar,

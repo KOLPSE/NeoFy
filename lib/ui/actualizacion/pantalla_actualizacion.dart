@@ -104,6 +104,7 @@ class CharlaActualizacion extends ChangeNotifier {
     required this.sinPremium,
     required this.sonando,
     this.sinCerrar = false,
+    this.haciaAtras = false,
     this._indice = 0,
   });
 
@@ -113,6 +114,9 @@ class CharlaActualizacion extends ChangeNotifier {
 
   /// NeoFy sigue abierto durante la instalación.
   final bool sinCerrar;
+
+  /// Se vuelve a una versión anterior: no trae funciones nuevas.
+  final bool haciaAtras;
 
   String get _sobreLaMusica => switch ((sinCerrar, sonando)) {
     (true, true) => _conMusicaAbierto,
@@ -146,6 +150,7 @@ class CharlaActualizacion extends ChangeNotifier {
   }
 
   bool _procede(int i) => switch (i) {
+    0 => !haciaAtras,
     _conMemoria => memoria.megas.isNotEmpty,
     5 => sinPremium,
     _ => true,

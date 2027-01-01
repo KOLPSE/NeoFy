@@ -10,6 +10,7 @@ import '../../core/relevo_actualizacion.dart';
 import '../../core/settings.dart';
 import '../../core/tema_store.dart';
 import '../../core/traductor.dart';
+import '../../core/updater.dart';
 import 'anfitrion_actualizacion.dart' show fondoDeActualizacion;
 import 'pantalla_actualizacion.dart';
 import 'ventana.dart';
@@ -101,6 +102,10 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
     memoria: widget.datos.memoria,
     sinPremium: widget.datos.sinPremium,
     sonando: false,
+    haciaAtras: Updater.esMasNueva(
+      widget.datos.versionActual,
+      widget.datos.version,
+    ),
     indice: widget.datos.mensaje,
   );
   PasoActualizacion _paso = PasoActualizacion.instalando;
@@ -180,7 +185,7 @@ class _InstalacionState extends State<_Instalacion> with WindowListener {
     });
     _charla.parar();
     dejarPasoAOtraVentana();
-    // Un instalador antiguo, al volver de Preview a Estable, no avisa.
+    // Un instalador antiguo, al volver a una versión anterior, no avisa.
     final avisa = await relevo.progreso.exists();
     await Relevo.esperarA(
       relevo.neofyAbierto,

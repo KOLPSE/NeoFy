@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,25 @@ enum EstadoActualizacion {
   descargando,
   listaParaInstalar,
   fallo,
+}
+
+/// Una versión de NeoFy que se puede instalar desde Ajustes.
+class VersionPublicada {
+  const VersionPublicada({
+    required this.version,
+    required this.instalador,
+    this.fecha,
+    this.notas,
+  });
+
+  final String version;
+  final String instalador;
+  final DateTime? fecha;
+  final String? notas;
+
+  /// Antes de la 1.5.9 las actualizaciones se buscaban en GitHub, donde ya no
+  /// se publica: desde ellas no se vuelve a una versión nueva sin descargarla.
+  bool get seActualizaSola => !Updater.esMasNueva('1.5.9', version);
 }
 
 class Updater extends ChangeNotifier {
@@ -67,6 +87,9 @@ class Updater extends ChangeNotifier {
   String? _urlDescarga;
   File? _instalador;
 
+  /// La versión a instalar la ha elegido el usuario en la lista.
+  bool _elegida = false;
+
   File? get instalador => _instalador;
 
   CanalActualizacion get canal => _canal;
@@ -112,6 +135,7 @@ class Updater extends ChangeNotifier {
     notas = null;
     _urlDescarga = null;
     _instalador = null;
+    _elegida = false;
     _cambiar(EstadoActualizacion.buscando);
     try {
       Map<String, dynamic>? seleccionada;
@@ -168,31 +192,93 @@ class Updater extends ChangeNotifier {
         return;
       }
 
-      final assets = j['assets'] as Map<String, dynamic>?;
-      final enlaces = (assets?['links'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>();
-      final exe = enlaces.where((enlace) {
-        final url = enlace['url'] as String?;
-        final uri = url == null ? null : Uri.tryParse(url);
-        return uri != null && uri.path.toLowerCase().endsWith('.exe');
-      });
-      if (exe.isEmpty) throw 'La release no trae instalador';
-
-      final url = exe.first['url'] as String;
-      final uriDescarga = Uri.tryParse(url);
-      if (uriDescarga == null ||
-          uriDescarga.scheme != 'https' ||
-          uriDescarga.host != _hostFiable) {
-        throw 'La descarga no viene de $_hostFiable';
-      }
-
-      _urlDescarga = url;
+      _urlDescarga = _instaladorDe(j);
       _cambiar(EstadoActualizacion.disponible);
     } catch (e) {
       if (_disposed || generacion != _generacionBusqueda) return;
       error = '$e';
       _cambiar(EstadoActualizacion.fallo);
     }
+  }
+
+  /// Dirección del instalador de Windows de una release.
+  static String _instaladorDe(Map<String, dynamic> release) {
+    final assets = release['assets'] as Map<String, dynamic>?;
+    final enlaces = (assets?['links'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>();
+    final exe = enlaces.where((enlace) {
+      final url = enlace['url'] as String?;
+      final uri = url == null ? null : Uri.tryParse(url);
+      return uri != null && uri.path.toLowerCase().endsWith('.exe');
+    });
+    if (exe.isEmpty) throw 'La release no trae instalador';
+
+    final url = exe.first['url'] as String;
+    final uri = Uri.parse(url);
+    if (uri.scheme != 'https' || uri.host != _hostFiable) {
+      throw 'La descarga no viene de $_hostFiable';
+    }
+    return url;
+  }
+
+  /// Las versiones de la rama elegida que se pueden instalar, de la más nueva a
+  /// la más antigua y sin la que ya está puesta.
+  Future<List<VersionPublicada>> otrasVersiones() async {
+    final canal = _canal;
+    final uri = uriUltimaReleasePara(canal);
+    final versiones = <String, VersionPublicada>{};
+    for (var pagina = 1; pagina <= 10; pagina++) {
+      final res = await _http.get(
+        uri.replace(queryParameters: {'per_page': '100', 'page': '$pagina'}),
+        headers: {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 404) break;
+      if (res.statusCode != 200) {
+        throw 'El servidor de actualizaciones respondió ${res.statusCode}';
+      }
+      final releases = jsonDecode(res.body);
+      if (releases is! List) {
+        throw 'Respuesta inesperada del servidor de actualizaciones';
+      }
+      for (final j in releases.whereType<Map<String, dynamic>>()) {
+        final version = ((j['tag_name'] as String?)?.trim() ?? '')
+            .replaceFirst(_rePrefijoV, '');
+        if (version == _versionActual || !canal.coincideVersion(version)) {
+          continue;
+        }
+        final String instalador;
+        try {
+          instalador = _instaladorDe(j);
+        } catch (_) {
+          // Sin un instalador fiable no se puede ofrecer.
+          continue;
+        }
+        versiones[version] = VersionPublicada(
+          version: version,
+          instalador: instalador,
+          fecha: DateTime.tryParse(j['released_at'] as String? ?? ''),
+          notas: j['description'] as String?,
+        );
+      }
+      if (releases.length < 100) break;
+    }
+    return versiones.values.toList()
+      ..sort((a, b) => esMasNueva(a.version, b.version) ? -1 : 1);
+  }
+
+  /// Deja [elegida] lista para descargarse, aunque sea anterior a la instalada.
+  bool elegir(VersionPublicada elegida) {
+    if (ocupado || !_instalaSolo) return false;
+    // Una búsqueda a medias no debe cambiar lo elegido.
+    _generacionBusqueda++;
+    versionDisponible = elegida.version;
+    notas = elegida.notas;
+    _urlDescarga = elegida.instalador;
+    _instalador = null;
+    progreso = 0;
+    _elegida = true;
+    _cambiar(EstadoActualizacion.disponible);
+    return true;
   }
 
   Future<void> descargar() async {
@@ -256,6 +342,12 @@ class Updater extends ChangeNotifier {
   /// Vuelve a ofrecer la versión tras un fallo o si no se llegó a instalar.
   void volverAOfrecer() {
     if (_urlDescarga == null || estado == EstadoActualizacion.descargando) {
+      return;
+    }
+    if (_elegida) {
+      // La elegida a mano no es una novedad: se vuelve a mirar si hay alguna.
+      _cambiar(EstadoActualizacion.reposo);
+      unawaited(buscar());
       return;
     }
     _cambiar(EstadoActualizacion.disponible);

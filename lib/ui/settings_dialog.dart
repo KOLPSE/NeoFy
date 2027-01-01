@@ -16,8 +16,10 @@ import '../core/traductor.dart' show TraductorScope;
 import '../core/updater.dart';
 import 'actualizacion/anfitrion_actualizacion.dart';
 import 'controles_neofy.dart';
+import 'movimiento.dart';
 import 'paneles_neofy.dart';
 import 'texto_traducido.dart';
+import 'versiones_dialog.dart';
 
 Future<void> mostrarAjustes(
   BuildContext context, {
@@ -726,6 +728,18 @@ class _Actualizaciones extends StatelessWidget {
   final ResourceMonitor monitor;
   final Future<void> Function() onSalirParaActualizar;
 
+  Future<void> _elegirVersion(BuildContext context) async {
+    final version = await elegirVersionDeNeoFy(context, updater);
+    if (version == null || !context.mounted) return;
+    // La animación parte de una foto de NeoFy: que no salga el panel a medio
+    // cerrar.
+    await Future<void>.delayed(
+      duracionNeoFy(context, kDuracionPanel) + const Duration(milliseconds: 40),
+    );
+    if (!context.mounted || !updater.elegir(version)) return;
+    await _actualizar(context);
+  }
+
   Future<void> _actualizar(BuildContext context) async {
     final anfitrion = AnfitrionActualizacion.de(context);
     if (anfitrion != null) {
@@ -882,6 +896,40 @@ class _Actualizaciones extends StatelessWidget {
                 ),
               ],
             ),
+            if (updater.instalaSolo) ...[
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        T(
+                          'Instalar otra versión',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                        const SizedBox(height: 2),
+                        T(
+                          'Vuelve a una versión anterior de la rama elegida.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    key: const ValueKey('elegir-version'),
+                    onPressed: updater.ocupado
+                        ? null
+                        : () => unawaited(_elegirVersion(context)),
+                    child: const T('Elegir'),
+                  ),
+                ],
+              ),
+            ],
           ],
         );
       },
