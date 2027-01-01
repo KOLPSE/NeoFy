@@ -66,7 +66,6 @@ class Updater extends ChangeNotifier {
 
   String? _urlDescarga;
   File? _instalador;
-  bool _cancelada = false;
 
   File? get instalador => _instalador;
 
@@ -200,12 +199,10 @@ class Updater extends ChangeNotifier {
     final url = _urlDescarga;
     if (url == null) return;
     progreso = 0;
-    _cancelada = false;
     _cambiar(EstadoActualizacion.descargando);
     try {
       final req = http.Request('GET', Uri.parse(url));
       final res = await _http.send(req).timeout(const Duration(seconds: 30));
-      if (_cancelada) throw 'Cancelada';
       if (res.statusCode != 200) throw 'La descarga falló (${res.statusCode})';
       final tipo = (res.headers['content-type'] ?? '').toLowerCase();
       if (tipo.startsWith('text/html')) {
@@ -224,7 +221,6 @@ class Updater extends ChangeNotifier {
         await for (final trozo in res.stream.timeout(
           const Duration(seconds: 30),
         )) {
-          if (_cancelada) throw 'Cancelada';
           sink.add(trozo);
           recibidos += trozo.length;
           if (total > 0) {
@@ -252,18 +248,9 @@ class Updater extends ChangeNotifier {
       _instalador = destino;
       _cambiar(EstadoActualizacion.listaParaInstalar);
     } catch (e) {
-      if (_cancelada) {
-        progreso = 0;
-        _cambiar(EstadoActualizacion.disponible);
-        return;
-      }
       error = '$e';
       _cambiar(EstadoActualizacion.fallo);
     }
-  }
-
-  void cancelarDescarga() {
-    if (estado == EstadoActualizacion.descargando) _cancelada = true;
   }
 
   /// Vuelve a ofrecer la versión tras un fallo o si no se llegó a instalar.

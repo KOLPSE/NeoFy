@@ -334,10 +334,10 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
     unawaited(updater.descargar());
   }
 
-  void _cancelar() {
+  /// Tras un fallo se sigue en la versión de antes.
+  void _volverANeoFy() {
     final updater = _peticion?.updater;
     updater?.removeListener(_alCambiarUpdater);
-    updater?.cancelarDescarga();
     updater?.volverAOfrecer();
     _charla?.parar();
     _limite?.cancel();
@@ -480,9 +480,8 @@ class AnfitrionActualizacionState extends State<AnfitrionActualizacion>
               entrando: _entrando,
               verLogo: _fase == _Fase.pantalla,
               verTextos: !_yendo,
-              alCancelar: _relevando ? null : _cancelar,
               alReintentar: _reintentar,
-              alVolver: _cancelar,
+              alVolver: _volverANeoFy,
             ),
         ],
       ),

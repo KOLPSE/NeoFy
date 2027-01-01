@@ -64,7 +64,6 @@ Future<void> traducirPantallaDeActualizacion(Traductor traductor) async {
       ..._notas.values,
       'Abrir NeoFy {v}',
       'Volver a NeoFy',
-      'Cancelar',
       'Reintentar',
     ])
       traductor.traducirUi(t),
@@ -151,7 +150,6 @@ class PantallaActualizacion extends StatelessWidget {
     this.entrando = false,
     this.verLogo = true,
     this.verTextos = true,
-    this.alCancelar,
     this.alReintentar,
     this.alVolver,
   });
@@ -169,7 +167,6 @@ class PantallaActualizacion extends StatelessWidget {
   final bool entrando;
   final bool verLogo;
   final bool verTextos;
-  final VoidCallback? alCancelar;
   final VoidCallback? alReintentar;
   final VoidCallback? alVolver;
 
@@ -364,8 +361,8 @@ class PantallaActualizacion extends StatelessWidget {
       spacing: 12,
       runSpacing: 12,
       children: [
-        if (paso == PasoActualizacion.descargando)
-          secundario('Cancelar', alCancelar),
+        // Mientras todo va bien no hay nada que pulsar: la descarga acaba antes
+        // de que dé tiempo a cancelarla.
         if (paso.esFallo) ...[
           if (alVolver != null)
             secundario(

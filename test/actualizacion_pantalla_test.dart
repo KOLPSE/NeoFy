@@ -180,7 +180,7 @@ void main() {
       salir: () async {},
     );
 
-    testWidgets('se traga NeoFy, descarga y al cancelar lo devuelve', (t) async {
+    testWidgets('se traga NeoFy, descarga sin botones y si se corta lo devuelve', (t) async {
       final anfitrion = await montar(t);
       final trozos = StreamController<List<int>>();
       final updater = _updater(
@@ -200,20 +200,16 @@ void main() {
       }
       expect(find.text('Descargando'), findsOneWidget);
       expect(find.text('30 %'), findsOneWidget);
-      // El botón es lo último en entrar y solo entra una vez.
-      final opacidad = find.ancestor(
-        of: find.text('Cancelar'),
-        matching: find.byType(Opacity),
-      );
-      expect(t.widget<Opacity>(opacidad.first).opacity, 1);
+      expect(find.bySubtype<ButtonStyleButton>(), findsNothing);
 
-      await t.tap(find.text('Cancelar'));
+      trozos.addError('se ha cortado');
+      await respirar(t);
+      expect(updater.estado, EstadoActualizacion.fallo);
+      await t.tap(find.text('Volver a NeoFy'));
       await t.pump();
       expect(find.text('Inicio'), findsOneWidget);
       expect(anfitrion.ocupado.value, isFalse);
       expect(LogoNeoFy.aparte.value, isFalse);
-      trozos.add(const [0]);
-      await respirar(t);
       expect(updater.estado, EstadoActualizacion.disponible);
       unawaited(trozos.close());
     });
